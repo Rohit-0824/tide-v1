@@ -4,9 +4,21 @@
   "current_mission": "M01",
   "status": "BLOCKED",
   "last_verified_at": null,
+  "default_branch_revision": "390f7aa04448669b9a0776722faad4bc89a45c76",
+  "pull_request": {
+    "number": 1,
+    "state": "MERGED",
+    "url": "https://github.com/Rohit-0824/tide-v1/pull/1"
+  },
+  "windows_workflow": {
+    "id": 461845122,
+    "name": "Windows verification",
+    "runs_observed": 0,
+    "dispatch_status": "BLOCKED"
+  },
   "completed_missions": ["M00"],
   "next_mission": null,
-  "next_executable_task": "Merge PR 1, trigger the manual Windows workflow on main, and record its actual receipt; then continue M02.",
+  "next_executable_task": "Confirm free-run availability, dispatch Windows workflow 461845122 once, record the run receipt, and continue M02 only after M01 acceptance passes.",
   "verified_scope": [
     "Requirements and architecture baseline",
     "Pinned Rust workspace manifests",

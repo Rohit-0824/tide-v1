@@ -13,5 +13,8 @@ after an observed run completes.
 | M00/M01 | Direct application execution | BLOCKED | Platform denied execution outside the build/test scope |
 | M00/M01 | Pinned-toolchain component installation | BLOCKED | Platform denied user-level toolchain installation |
 | M00/M01 | Pull request verification | PASS (PR 1 open) | `https://github.com/Rohit-0824/tide-v1/pull/1` |
-| M00/M01 | Windows GitHub Actions workflow discovery | BLOCKED | Default-branch discovery returned 0 workflows; the workflow file currently exists only on PR branch `m00-m01-foundation` |
+| M00/M01 | Pull request merge | PASS (merged) | PR 1 merge commit `390f7aa04448669b9a0776722faad4bc89a45c76` at 2026-12-20T23:12:00Z |
+| M00/M01 | Default-branch workflow discovery | PASS (1 workflow) | Workflow `Windows verification`, ID `461845122` |
+| M00/M01 | Workflow run history | PASS (0 prior runs) | Read-only Actions discovery returned no runs for workflow `461845122` |
+| M00/M01 | Windows workflow dispatch | BLOCKED | Platform denied dispatch until default-branch revision and free-run availability are confirmed; no run ID exists |
 
