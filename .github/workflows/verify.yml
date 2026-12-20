@@ -1,0 +1,55 @@
+name: Windows verification
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Build, test, audit (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
+          components: rustfmt, clippy
+
+      - name: Record versions
+        shell: pwsh
+        run: |
+          rustc --version *>&1 | Tee-Object -FilePath test-receipt.txt
+          cargo --version *>&1 | Tee-Object -FilePath test-receipt.txt -Append
+
+      - name: Check formatting
+        shell: pwsh
+        run: cargo fmt --all -- --check *>&1 | Tee-Object -FilePath test-receipt.txt -Append
+
+      - name: Run component and regression tests
+        shell: pwsh
+        run: cargo test --workspace --all-targets *>&1 | Tee-Object -FilePath test-receipt.txt -Append
+
+      - name: Build Windows release targets
+        shell: pwsh
+        run: cargo build --workspace --all-targets --release *>&1 | Tee-Object -FilePath test-receipt.txt -Append
+
+      - name: Audit Rust dependencies
+        shell: pwsh
+        run: |
+          cargo install cargo-audit --locked --version 0.22.0
+          cargo audit *>&1 | Tee-Object -FilePath test-receipt.txt -Append
+
+      - name: Upload verification receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tide-windows-verification-${{ github.run_id }}
+          path: test-receipt.txt
+          if-no-files-found: warn
+          retention-days: 14

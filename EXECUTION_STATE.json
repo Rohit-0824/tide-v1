@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "project": "TIDE",
+  "current_mission": "M01",
+  "status": "BLOCKED",
+  "last_verified_at": null,
+  "completed_missions": ["M00"],
+  "next_mission": null,
+  "next_executable_task": "Merge PR 1, trigger the manual Windows workflow on main, and record its actual receipt; then continue M02.",
+  "verified_scope": [
+    "Requirements and architecture baseline",
+    "Pinned Rust workspace manifests",
+    "Paper-only execution policy tests",
+    "Formatting check",
+    "Workspace test suite",
+    "Windows and Linux-independent release workspace build"
+  ],
+  "not_implemented": [
+    "Real or simulated order execution",
+    "Market data, replay, trading, and account ledger",
+    "Authentication, durable storage, and recovery",
+    "Desktop UI, strategy research, and reports"
+  ],
+  "evidence_index": "EVIDENCE_INDEX.md"
+}
+
