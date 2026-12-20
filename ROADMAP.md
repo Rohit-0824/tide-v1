@@ -6,7 +6,7 @@ are implemented and verified. Each change should remain small and reviewable.
 | Mission | Scope | Status |
 | --- | --- | --- |
 | M00 | Project initialization and requirements | VERIFIED |
-| M01 | Architecture and build infrastructure | PARTIAL |
+| M01 | Architecture and build infrastructure | BLOCKED |
 | M02 | Core financial types | NOT_RUN |
 | M03 | Market data and replay | NOT_RUN |
 | M04 | Risk engine | NOT_RUN |
