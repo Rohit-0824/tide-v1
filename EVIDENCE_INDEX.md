@@ -2,8 +2,12 @@
 
 Sanitized historical receipts live under `reports/master/evidence/`. **Historical receipts only certify the exact input/lock/artifact fingerprints recorded inside them — they do NOT certify newer source edits.**
 
-## Cloud CI verification (pending post-merge)
-No cloud Windows GNU workflow run has executed on `Rohit-0824/tide-v1` for the migrated Tide V5 source yet. After merging this integration PR, run `tide-rust-ci`, `tide-python-tests`, and `verify`, then record run URLs, commit SHAs, exit codes, and test counts here and in `EXECUTION_STATE.json`.
+## Cloud CI verification (active on `Rohit-0824/tide-v1`)
+| Receipt / Run | Scope / Result | Classification |
+|---|---|---|
+| `cloud-T01-oms-50760104555.json` ([run 50760104555](https://github.com/Rohit-0824/tide-v1/actions/runs/50760104555)) | `fix/ci-windows-gnu-mingw` @ `7654657a`: `oms --lib` **74/74 passed** (3.09s, incl. all 3 crash-barrier tests with prebuilt `crash_test_helper --features test-barrier`), `cargo_lock_sha256` exact match (`03109aca...`), offline RustSec audit `0` target findings (`4` off-target unmaintained, `0` unsupported) | CLOUD_VERIFIED_OMS |
+
+*Note: Remote CI passes certify cloud compilation/tests only; native Windows GUI, `Win+L` session-lock, Authenticode signing, and clean-machine install acceptance remain owner-side gates.*
 
 ## Key sanitized historical receipts retained (`reports/master/evidence/`)
 | Receipt | Scope / Result | Classification |

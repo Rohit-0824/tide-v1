@@ -234,13 +234,10 @@ impl GuiBridge {
                 if !matches!(request, BridgeRequest::EngageEmergencyLock) {
                     continue;
                 }
-                let reply = match hft_app::request_emergency_stop(&emergency_config) {
-                    Ok(()) => BridgeReply::EmergencyAcknowledged { id, locked: true },
-                    Err(error) => BridgeReply::Error {
-                        id,
-                        message: error.to_string(),
-                    },
-                };
+                let reply = format_emergency_stop_reply(
+                    id,
+                    hft_app::request_emergency_stop(&emergency_config),
+                );
                 if emergency_replies.send(reply).is_err() {
                     break;
                 }
@@ -594,9 +591,48 @@ fn map_response(id: u64, response: ControlResponse) -> BridgeReply {
     }
 }
 
+const REDACTED_EMERGENCY_ERROR: &str = "Emergency lock could not be confirmed";
+
+fn format_emergency_stop_reply(id: u64, result: Result<(), hft_app::AppError>) -> BridgeReply {
+    match result {
+        Ok(()) => BridgeReply::EmergencyAcknowledged { id, locked: true },
+        Err(_) => BridgeReply::Error {
+            id,
+            message: REDACTED_EMERGENCY_ERROR.into(),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn emergency_stop_error_is_redacted() {
+        assert!(matches!(
+            format_emergency_stop_reply(7, Ok(())),
+            BridgeReply::EmergencyAcknowledged {
+                id: 7,
+                locked: true
+            }
+        ));
+        let reply = format_emergency_stop_reply(
+            8,
+            Err(hft_app::AppError::Internal(
+                "sqlite path C:\\secret\\journal.sqlite balance=5000600".into(),
+            )),
+        );
+        match reply {
+            BridgeReply::Error { id, message } => {
+                assert_eq!(id, 8);
+                assert_eq!(message, REDACTED_EMERGENCY_ERROR);
+                assert!(!message.contains("sqlite"));
+                assert!(!message.contains("secret"));
+                assert!(!message.contains("5000600"));
+            }
+            other => panic!("expected redacted error reply, got {other:?}"),
+        }
+    }
 
     #[test]
     fn emergency_keeps_its_slot_and_reply_when_routine_channels_are_full() {

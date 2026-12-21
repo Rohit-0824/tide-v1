@@ -3,7 +3,7 @@
   "updated": "2026-12-21",
   "revision": "1c5c2087f387e4aeddfcc7c78eead83aef73f379",
   "working_tree": "PARTIAL, uncommitted Gate B/C/D/K source preserved; inventory integrity and replay/auth changes await guarded Rust verification",
-  "commander_model": "Antigravity Commander (Gemini Hydrogen Medium)",
+  "commander_model": "Antigravity Commander (Gemini Neon High)",
   "worker_receipts": [
     {"task": "W-FEE-CONTRACT", "model": "opencode/deepseek-v4.1-flash-free", "status": "BLOCKED_QUOTA", "session": "ses_d715aedaeffeNyJpipBluCAwIq"},
     {"task": "W-FEE-CONTRACT-ALT", "model": "opencode/hy4-flash-free", "status": "BLOCKED_QUOTA", "session": "ses_d7150b3d9ffeozZUgrMvlb1gWT"},
@@ -36,9 +36,9 @@
     {
       "id": "T-INVENTORY-INTEGRITY",
       "objective": "Reserve outstanding sells against confirmed FIFO-lot inventory; preserve reduce-only safety and reject inconsistent reservations on recovery",
-      "status": "IMPLEMENTED_UNVERIFIED",
-      "evidence": "Source checks only. Existing OMS orders are the reservation owner; unresolved SELL remainders are retained. Checked subtraction rejects over-reservation on admission/recovery, and the quantity view returns zero on invalid state. Added restart/over-reservation coverage; existing hft-app scenario now asserts remaining 60 shares and final latch.",
-      "next": "When admitted, from Tide run .\\scripts\\Invoke-TideLabBuild.ps1 -Target oms -UniqueReceipt. Verify the recorded harness hash and, under the shared lock, run the exact focused tests in continuation.focused_tests; then affected suites."
+      "status": "CLOUD_VERIFIED_OMS",
+      "evidence": "Cloud CI run 50760104555 (reports/master/evidence/cloud-T01-oms-50760104555.json, commit 7654657a6814c75db0727e0e84deeedc5ca6d1a2, lock 03109aca...): oms --lib 74/74 passed incl. sellable_quantity, second_sell, reduce_only_exits, sell_reservations_recover, versioned_fee_recovers, replay_match_plan, and all 3 crash-barrier tests. hft-app reduce-only test pending Cloud Job A.",
+      "next": "Run hft-app --lib in Cloud Job A to verify tests::reduce_only_command_is_bounded_and_keeps_lock."
     },
     {
       "id": "T-SQLITE-ACQUIRE",
@@ -223,6 +223,14 @@
     "M02": {
       "status": "VERIFIED",
       "evidence": "reports/master/UPSTREAM_EVALUATION.md — all 7 required candidates evaluated (5 REFERENCE_ONLY: barter-rs, nautilus_trader, hftbacktest, flowsurface, Lean; 2 REJECT: marketcalls/openalgo, KartikBuilds/ai-trade-india)."
+    },
+    "T01_T02_T03_T06_OMS": {
+      "status": "VERIFIED_CLOUD_OMS",
+      "run_id": 50760104555,
+      "url": "https://github.com/Rohit-0824/tide-v1/actions/runs/50760104555",
+      "commit": "7654657a6814c75db0727e0e84deeedc5ca6d1a2",
+      "result": "oms --lib 74/74 passed (3.09s) with prebuilt crash_test_helper; offline RustSec audit 0 target findings (4 off-target informational, 0 unsupported); Cargo.lock SHA-256 03109aca...",
+      "evidence": "reports/master/evidence/cloud-T01-oms-50760104555.json"
     }
   },
   "owner_pause_handover": {"status":"RESUMED","report":"reports/master/CODEX_WORK_HANDOVER.md","interrupted_drafts":["desktop/Cargo.toml release profile","scripts/New-TideReleasePackage.ps1","scripts/release/Install-Tide.ps1.in","desktop/src/market-data/src/feed_supervisor.rs"],"verification":"scripts/release/operator-guide.md created; scripts/Test-TideReleasePackage.ps1 7/7 passed; W11 reviewed feed_supervisor.rs (unregistered in lib.rs). Cargo builds blocked at 0.997 GiB free physical RAM (<1.0 GiB guard)."},

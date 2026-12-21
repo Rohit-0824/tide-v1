@@ -193,12 +193,10 @@ impl FeedSupervisor {
                 };
                 FeedAction::Subscribe { generation }
             }
-            (State::Streaming { ref mut eligible, .. }, FeedEvent::MarketEligible(true)) => {
-                // Match against a copy of State; mutate the authoritative field.
+            (State::Streaming { .. }, FeedEvent::MarketEligible(true)) => {
                 if let State::Streaming { eligible, .. } = &mut self.state {
                     *eligible = true;
                 }
-                let _ = eligible;
                 FeedAction::None
             }
             (State::Streaming { eligible: true, ready, heartbeat_deadline_ms, .. },
@@ -410,5 +408,79 @@ mod tests {
         assert_eq!(supervisor.stop(), FeedAction::DisconnectAndReset { generation: 2 });
         assert_eq!(supervisor.poll(CONNECT_TIMEOUT_MS + 10_000, 0), FeedAction::None);
         assert_eq!(supervisor.status(), FeedStatus::Stopped);
+    }
+
+    #[test]
+    fn retry_after_shorter_than_backoff_uses_backoff_floor() {
+        let mut supervisor = FeedSupervisor::new();
+        assert_eq!(supervisor.start(0), FeedAction::Authorize { generation: 1 });
+        assert_eq!(
+            supervisor.event(1, FeedEvent::Failed(FeedFailure::Transport), 0, 0),
+            FeedAction::DisconnectAndReset { generation: 1 }
+        );
+        assert_eq!(supervisor.status(), FeedStatus::Waiting { retry_at_ms: 1_000 });
+        assert_eq!(supervisor.poll(1_000, 0), FeedAction::Authorize { generation: 2 });
+        // Second attempt has base backoff 2_000 ms; shorter retry_after_ms=500 must not shrink it.
+        assert_eq!(
+            supervisor.event(
+                2,
+                FeedEvent::Failed(FeedFailure::RateLimited { retry_after_ms: 500 }),
+                1_000,
+                0
+            ),
+            FeedAction::DisconnectAndReset { generation: 2 }
+        );
+        assert_eq!(supervisor.status(), FeedStatus::Waiting { retry_at_ms: 3_000 });
+    }
+
+    #[test]
+    fn reconnect_attempt_resets_after_validated_book_recovery() {
+        let mut supervisor = FeedSupervisor::new();
+        assert_eq!(supervisor.start(0), FeedAction::Authorize { generation: 1 });
+        assert_eq!(
+            supervisor.event(1, FeedEvent::Failed(FeedFailure::Transport), 0, 0),
+            FeedAction::DisconnectAndReset { generation: 1 }
+        );
+        assert_eq!(supervisor.poll(1_000, 0), FeedAction::Authorize { generation: 2 });
+        assert_eq!(
+            supervisor.event(2, FeedEvent::Failed(FeedFailure::Transport), 1_000, 0),
+            FeedAction::DisconnectAndReset { generation: 2 }
+        );
+        // Backoff reached 2_000 ms (attempt index 2 -> next base would be 4_000 ms).
+        assert_eq!(supervisor.poll(3_000, 0), FeedAction::Authorize { generation: 3 });
+        connect(&mut supervisor, 3, 3_000);
+        assert_eq!(supervisor.event(3, validated(true, 0), 3_010, 0), FeedAction::None);
+        assert!(supervisor.book_ready_at(3_010));
+        assert_eq!(
+            supervisor.event(3, FeedEvent::Failed(FeedFailure::Transport), 3_020, 0),
+            FeedAction::DisconnectAndReset { generation: 3 }
+        );
+        assert_eq!(supervisor.status(), FeedStatus::Waiting { retry_at_ms: 4_020 });
+    }
+
+    #[test]
+    fn invalid_market_data_disconnects_and_retries() {
+        let mut supervisor = FeedSupervisor::new();
+        assert_eq!(supervisor.start(0), FeedAction::Authorize { generation: 1 });
+        connect(&mut supervisor, 1, 0);
+        assert_eq!(supervisor.event(1, validated(true, 0), 10, 0), FeedAction::None);
+        assert_eq!(
+            supervisor.event(1, FeedEvent::Failed(FeedFailure::InvalidMarketData), 20, 0),
+            FeedAction::DisconnectAndReset { generation: 1 }
+        );
+        assert_eq!(supervisor.status(), FeedStatus::Waiting { retry_at_ms: 1_020 });
+        assert!(!supervisor.book_ready_at(20));
+    }
+
+    #[test]
+    fn event_after_expired_deadline_triggers_retry() {
+        let mut supervisor = FeedSupervisor::new();
+        assert_eq!(supervisor.start(0), FeedAction::Authorize { generation: 1 });
+        connect(&mut supervisor, 1, 0);
+        assert_eq!(supervisor.event(1, validated(true, 0), 100, 0), FeedAction::None);
+        // Book deadline is 100 + 500 = 600; an event arriving at 600 must retry instead of renewing.
+        assert_eq!(supervisor.event(1, validated(false, 0), 600, 0), FeedAction::DisconnectAndReset { generation: 1 });
+        assert_eq!(supervisor.status(), FeedStatus::Waiting { retry_at_ms: 1_600 });
+        assert!(!supervisor.book_ready_at(600));
     }
 }
