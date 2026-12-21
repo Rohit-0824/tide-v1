@@ -67,6 +67,8 @@ jobs:
           CARGO_TERM_COLOR: never
           CARGO_INCREMENTAL: '0'
         run: |
+          cargo build --locked --manifest-path desktop/Cargo.toml --target x86_64-pc-windows-gnu -j 2 -p oms --bin crash_test_helper --features test-barrier *>&1 | Tee-Object -FilePath test-receipt.txt -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path desktop/Cargo.toml --target x86_64-pc-windows-gnu -j 2 -p core-types -p oms --lib -- --test-threads=1 *>&1 | Tee-Object -FilePath test-receipt.txt -Append
           exit $LASTEXITCODE
 
