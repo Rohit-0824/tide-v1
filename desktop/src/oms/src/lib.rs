@@ -6638,7 +6638,7 @@ mod tests {
         }
 
         // Reopen and verify committed prefix and duplicate protection persist.
-        let mut recovered = OrderManager::recover(cfg, path.clone(), 202, 2_000_000).unwrap();
+        let mut recovered = OrderManager::recover(cfg, path.clone(), 202, 6102, 2_000_000).unwrap();
         assert_eq!(recovered.max_matcher_run_id(), 3);
         assert_eq!(recovered.get_order(id1).unwrap().filled_qty, Qty(4));
         let dup_after_restart = recovered

@@ -1128,6 +1128,7 @@ impl ControlService {
             InstrumentRegistry::new(),
         );
 
+        let replay_run_id = oms.max_matcher_run_id();
         let mut svc = Self {
             config,
             oms,
@@ -1145,7 +1146,7 @@ impl ControlService {
             dropped_event_count: 0,
             event_sink: None,
             replay: None,
-            replay_run_id: oms.max_matcher_run_id(),
+            replay_run_id,
         };
 
         svc.reconcile_emergency(current_timestamp_ms())?;
