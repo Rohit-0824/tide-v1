@@ -1,0 +1,84 @@
+{
+  "wave": "Wave 2 (T01-T07 cloud verification)",
+  "updated": "2026-12-21",
+  "repository": "Rohit-0824/tide-v1",
+  "branch": "feat/wave2-t04-t07-verify",
+  "cargo_lock_sha256": "03109acacdff569111fda805fbf79fedc15c8c0e7f72a76823f7886235471319",
+  "advisory_snapshot_sha256": "e794591a53abce8da52228cae0ca136ddb8e194a1c2f2e126a25266ea91064b6",
+  "target": "x86_64-pc-windows-gnu",
+  "total_passed": 408,
+  "total_failed": 0,
+  "total_ignored": 0,
+  "focused_tests_verified": "16/16",
+  "runs": [
+    {
+      "id": 50760104555,
+      "workflow": "tide-rust-ci.yml",
+      "commit": "7654657a6814c75db0727e0e84deeedc5ca6d1a2",
+      "url": "https://github.com/Rohit-0824/tide-v1/actions/runs/50760104555",
+      "scope": "oms --lib (with prebuilt crash_test_helper --features test-barrier) + offline RustSec audit",
+      "exit_code": 0,
+      "passed": 74,
+      "failed": 0,
+      "rustsec_target_findings": 0,
+      "rustsec_off_target_informational": 4
+    },
+    {
+      "id": 50762458755,
+      "workflow": "tide-rust-ci.yml",
+      "commit": "3951649ddcca47c5c23e3781f848f8920a1b2fd9",
+      "url": "https://github.com/Rohit-0824/tide-v1/actions/runs/50762458755",
+      "scope": "core-types (20), desktop-ui (30), event-journal (27), hft-app (45), market-data (120, incl. 11 feed_supervisor), risk-engine (44), session-lock (4), simulator (8) --lib + cargo build -p hft-app -p desktop-ui",
+      "exit_code": 0,
+      "passed": 298,
+      "failed": 0,
+      "build_passed": true
+    },
+    {
+      "id": 50765037642,
+      "workflow": "tide-rust-ci.yml",
+      "commit": "3951649ddcca47c5c23e3781f848f8920a1b2fd9",
+      "url": "https://github.com/Rohit-0824/tide-v1/actions/runs/50765037642",
+      "scope": "desktop-ui --bins (1) + hft-app --bins (2)",
+      "exit_code": 0,
+      "passed": 3,
+      "failed": 0
+    },
+    {
+      "id": 50765041910,
+      "workflow": "tide-python-tests.yml",
+      "commit": "3951649ddcca47c5c23e3781f848f8920a1b2fd9",
+      "url": "https://github.com/Rohit-0824/tide-v1/actions/runs/50765041910",
+      "scope": "feed (Python 3.11 unittest discover -s feed -v)",
+      "exit_code": 0,
+      "passed": 10,
+      "failed": 0
+    },
+    {
+      "id": 50766247026,
+      "workflow": "tide-rust-ci.yml",
+      "commit": "3951649ddcca47c5c23e3781f848f8920a1b2fd9",
+      "url": "https://github.com/Rohit-0824/tide-v1/actions/runs/50766247026",
+      "scope": "lab --all-targets (lib 12 + replay integration 10)",
+      "exit_code": 0,
+      "passed": 22,
+      "failed": 0
+    },
+    {
+      "id": 50766252785,
+      "workflow": "tide-python-tests.yml",
+      "commit": "3951649ddcca47c5c23e3781f848f8920a1b2fd9",
+      "url": "https://github.com/Rohit-0824/tide-v1/actions/runs/50766252785",
+      "scope": "agent-memory Python test",
+      "exit_code": 0,
+      "passed": 1,
+      "failed": 0
+    }
+  ],
+  "owner_side_gates_remaining": [
+    "Native Windows GUI workflow & replay step verification",
+    "Native Windows Win+L workstation lock/unlock reauthentication on current release candidate",
+    "Authenticode code signing and clean-machine Windows install/upgrade/rollback verification",
+    "Eligible real-market dataset strategy holdout qualification (optional/separate from synthetic)"
+  ]
+}

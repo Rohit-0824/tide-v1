@@ -22,10 +22,24 @@ jobs:
       - name: Install Rust GNU target and MinGW
         shell: pwsh
         run: |
-          rustup target add x86_64-pc-windows-gnu
-          $mingw = 'C:\msys64\mingw64\bin'
-          if (-not (Test-Path (Join-Path $mingw 'gcc.exe'))) { throw "MinGW gcc not found at $mingw" }
-          $mingw | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          rustup toolchain install 1.100.1-x86_64-pc-windows-gnu --profile minimal --no-self-update
+          "RUSTUP_TOOLCHAIN=1.100.1-x86_64-pc-windows-gnu" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $env:RUSTUP_TOOLCHAIN = '1.100.1-x86_64-pc-windows-gnu'
+          $gccCmd = Get-Command gcc.exe -ErrorAction SilentlyContinue
+          $mingwDir = if ($gccCmd) { Split-Path -Parent $gccCmd.Source } else {
+            @('C:\ProgramData\mingw64\mingw64\bin', 'C:\msys64\mingw64\bin', 'C:\msys64\ucrt64\bin', 'C:\mingw64\bin') |
+              Where-Object { Test-Path (Join-Path $_ 'gcc.exe') } | Select-Object -First 1
+          }
+          if (-not $mingwDir) {
+            Write-Output 'gcc.exe not preinstalled; installing mingw via choco...'
+            choco install mingw -y --no-progress | Out-Null
+            $mingwDir = @('C:\ProgramData\chocolatey\lib\mingw\tools\install\mingw64\bin', 'C:\ProgramData\mingw64\mingw64\bin', 'C:\msys64\mingw64\bin') |
+              Where-Object { Test-Path (Join-Path $_ 'gcc.exe') } | Select-Object -First 1
+          }
+          if (-not $mingwDir) { throw 'MinGW gcc.exe not found on PATH or standard install directories.' }
+          $mingwDir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          $env:PATH = "$mingwDir;$env:PATH"
+          Write-Output "Using MinGW dir: $mingwDir"
           rustc --version *>&1 | Tee-Object -FilePath test-receipt.txt
           cargo --version *>&1 | Tee-Object -FilePath test-receipt.txt -Append
 
@@ -53,6 +67,8 @@ jobs:
           CARGO_TERM_COLOR: never
           CARGO_INCREMENTAL: '0'
         run: |
+          cargo build --locked --manifest-path desktop/Cargo.toml --target x86_64-pc-windows-gnu -j 2 -p oms --bin crash_test_helper --features test-barrier *>&1 | Tee-Object -FilePath test-receipt.txt -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path desktop/Cargo.toml --target x86_64-pc-windows-gnu -j 2 -p core-types -p oms --lib -- --test-threads=1 *>&1 | Tee-Object -FilePath test-receipt.txt -Append
           exit $LASTEXITCODE
 

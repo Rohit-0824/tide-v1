@@ -1,0 +1,47 @@
+{
+  "mission": "T01",
+  "status": "VERIFIED",
+  "run_id": 50760104555,
+  "url": "https://github.com/Rohit-0824/tide-v1/actions/runs/50760104555",
+  "branch": "fix/ci-windows-gnu-mingw",
+  "git_sha": "7654657a6814c75db0727e0e84deeedc5ca6d1a2",
+  "target": "x86_64-pc-windows-gnu",
+  "manifest": "desktop/Cargo.toml",
+  "prebuild_command": "cargo build --locked --manifest-path desktop/Cargo.toml --target x86_64-pc-windows-gnu -j 2 -p oms --bin crash_test_helper --features test-barrier",
+  "command": "cargo test --locked --manifest-path desktop/Cargo.toml --target x86_64-pc-windows-gnu -j 2 -p oms --lib -- --test-threads=1",
+  "cargo_lock_sha256": "03109acacdff569111fda805fbf79fedc15c8c0e7f72a76823f7886235471319",
+  "advisory_snapshot_sha256": "e794591a53abce8da52228cae0ca136ddb8e194a1c2f2e126a25266ea91064b6",
+  "exit_code": 0,
+  "passed": 74,
+  "failed": 0,
+  "ignored": 0,
+  "duration_seconds": 3.09,
+  "workflow_duration": "1m46s",
+  "recorded_at_utc": "2026-12-21T08:28:21.5590115Z",
+  "focused_tests_verified": [
+    "tests::sellable_quantity_derives_from_confirmed_position_not_active_orders",
+    "tests::second_sell_cannot_claim_reserved_inventory",
+    "tests::reduce_only_exits_are_bounded_by_inventory_and_keep_lock",
+    "tests::sell_reservations_recover_and_excess_reservations_fail_closed",
+    "tests::versioned_fee_recovers_partial_buy_and_settles_exactly",
+    "replay_match_plan::replay_match_plan_consumes_each_side_once_in_price_time_order",
+    "tests::crash_after_commit_preserves_exactly_once_effects",
+    "tests::crash_recovery_process_termination_no_partial_fill",
+    "tests::versioned_fee_survives_both_crash_barriers"
+  ],
+  "rustsec_audit": {
+    "lock_packages": 449,
+    "registry_packages": 439,
+    "snapshot_advisories": 1643,
+    "target_resolved_findings": 0,
+    "off_target_informational": 4,
+    "off_target_advisories": [
+      "RUSTSEC-2026-0192 (ttf-parser 0.25.1, unmaintained)",
+      "RUSTSEC-2026-0370 (zvariant 5.15.1, unmaintained)",
+      "RUSTSEC-2026-0371 (zbus_names 4.3.5, unmaintained)",
+      "RUSTSEC-2026-0372 (zvariant_derive 5.15.1, unmaintained)"
+    ],
+    "unsupported_ranges": 0,
+    "classification": "PRELIMINARY_REVIEW_REQUIRED"
+  }
+}

@@ -41,6 +41,7 @@ pub mod analytics;
 pub mod book;
 pub mod contracts;
 pub mod feed;
+pub mod feed_supervisor;
 pub mod instrument;
 pub mod replay;
 
@@ -59,6 +60,10 @@ pub use contracts::{
     MAX_DEPTH_LEVELS_PER_SIDE, MAX_INPUT_LEVELS_PER_SIDE, MAX_INSTRUMENTS, MAX_STREAMS,
 };
 pub use feed::{SyntheticClock, SyntheticFeed, MAX_EPISODES, MAX_RECORD_BYTES};
+pub use feed_supervisor::{
+    FeedAction, FeedEvent, FeedFailure, FeedStatus, FeedSupervisor, BOOK_FRESHNESS_MS,
+    CONNECT_TIMEOUT_MS, HEARTBEAT_TIMEOUT_MS, MAX_JITTER_MS, MAX_RECONNECT_MS,
+};
 pub use instrument::{
     InstrumentError, InstrumentMetadata, InstrumentRegistry, RawInstrumentMetadata,
 };

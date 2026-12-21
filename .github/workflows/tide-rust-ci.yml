@@ -78,13 +78,27 @@ jobs:
       - name: Rust GNU target and MinGW
         shell: pwsh
         run: |
-          rustup target add x86_64-pc-windows-gnu
-          $mingw = 'C:\msys64\mingw64\bin'
-          if (-not (Test-Path (Join-Path $mingw 'gcc.exe'))) { throw "MinGW gcc not found at $mingw" }
-          $mingw | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          rustup toolchain install 1.100.1-x86_64-pc-windows-gnu --profile minimal --no-self-update
+          "RUSTUP_TOOLCHAIN=1.100.1-x86_64-pc-windows-gnu" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $env:RUSTUP_TOOLCHAIN = '1.100.1-x86_64-pc-windows-gnu'
+          $gccCmd = Get-Command gcc.exe -ErrorAction SilentlyContinue
+          $mingwDir = if ($gccCmd) { Split-Path -Parent $gccCmd.Source } else {
+            @('C:\ProgramData\mingw64\mingw64\bin', 'C:\msys64\mingw64\bin', 'C:\msys64\ucrt64\bin', 'C:\mingw64\bin') |
+              Where-Object { Test-Path (Join-Path $_ 'gcc.exe') } | Select-Object -First 1
+          }
+          if (-not $mingwDir) {
+            Write-Output 'gcc.exe not preinstalled; installing mingw via choco...'
+            choco install mingw -y --no-progress | Out-Null
+            $mingwDir = @('C:\ProgramData\chocolatey\lib\mingw\tools\install\mingw64\bin', 'C:\ProgramData\mingw64\mingw64\bin', 'C:\msys64\mingw64\bin') |
+              Where-Object { Test-Path (Join-Path $_ 'gcc.exe') } | Select-Object -First 1
+          }
+          if (-not $mingwDir) { throw 'MinGW gcc.exe not found on PATH or standard install directories.' }
+          $mingwDir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          $env:PATH = "$mingwDir;$env:PATH"
+          Write-Output "Using MinGW dir: $mingwDir"
           rustc --version
           cargo --version
-          & (Join-Path $mingw 'gcc.exe') --version | Select-Object -First 1
+          & (Join-Path $mingwDir 'gcc.exe') --version | Select-Object -First 1
 
       - name: Cargo registry cache (bounded, no target dir)
         uses: actions/cache@v4
@@ -108,7 +122,12 @@ jobs:
           $pkgs = @($env:INPUT_PACKAGES.Split(' ', [StringSplitOptions]::RemoveEmptyEntries))
           $isLab = ($pkgs.Count -eq 1 -and $pkgs[0] -eq 'lab')
           $manifest = if ($isLab) { 'lab/Cargo.toml' } else { 'desktop/Cargo.toml' }
-          $cargoArgs = @('test', '--locked', '--manifest-path', $manifest, '--target', 'x86_64-pc-windows-gnu', '-j', '2')
+          if ($pkgs -contains 'oms') {
+            Write-Output 'Building oms crash_test_helper (--features test-barrier)...'
+            & cargo build --locked --manifest-path desktop/Cargo.toml --target x86_64-pc-windows-gnu -j 2 -p oms --bin crash_test_helper --features test-barrier 2>&1 | Tee-Object -FilePath build-helper.log
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $cargoArgs = @('test', '--locked', '--no-fail-fast', '--manifest-path', $manifest, '--target', 'x86_64-pc-windows-gnu', '-j', '2')
           if (-not $isLab) {
             foreach ($p in $pkgs) { $cargoArgs += @('-p', $p) }
           }
@@ -147,6 +166,12 @@ jobs:
           cargo build --locked --manifest-path desktop/Cargo.toml --target x86_64-pc-windows-gnu -j 2 -p hft-app -p desktop-ui 2>&1 | Tee-Object -FilePath build.log
           exit $LASTEXITCODE
 
+      - name: Setup Python 3.11 for lockfile audit
+        if: ${{ inputs.run_audit }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
       - name: Verify pinned RustSec archive and audit lockfile
         if: ${{ inputs.run_audit }}
         shell: pwsh
@@ -168,6 +193,7 @@ jobs:
           name: tide-rust-logs-${{ github.run_id }}
           path: |
             test.log
+            build-helper.log
             build.log
             audit.log
             audit-report.json

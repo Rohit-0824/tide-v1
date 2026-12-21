@@ -2,8 +2,18 @@
 
 Sanitized historical receipts live under `reports/master/evidence/`. **Historical receipts only certify the exact input/lock/artifact fingerprints recorded inside them — they do NOT certify newer source edits.**
 
-## Cloud CI verification (pending post-merge)
-No cloud Windows GNU workflow run has executed on `Rohit-0824/tide-v1` for the migrated Tide V5 source yet. After merging this integration PR, run `tide-rust-ci`, `tide-python-tests`, and `verify`, then record run URLs, commit SHAs, exit codes, and test counts here and in `EXECUTION_STATE.json`.
+## Cloud CI verification (active on `Rohit-0824/tide-v1`)
+| Receipt / Run | Scope / Result | Classification |
+|---|---|---|
+| `cloud-wave2-verification.json` | Wave 2 rollup across **all 9 desktop crates + `hft-app`/`desktop-ui` bins + `lab` + `feed` + `agent-memory`**: **408/408 passed, 0 failed, 0 ignored**, **16/16 `continuation.focused_tests` green**, `cargo_lock_sha256` exact match (`03109aca...`) | CLOUD_VERIFIED_WAVE2 |
+| `cloud-T01-oms-50760104555.json` ([run 50760104555](https://github.com/Rohit-0824/tide-v1/actions/runs/50760104555)) | `fix/ci-windows-gnu-mingw` @ `7654657a`: `oms --lib` **74/74 passed** (incl. all 3 crash barriers w/ `crash_test_helper`), RustSec audit `0` target findings (`4` off-target unmaintained, `0` unsupported) | CLOUD_VERIFIED_OMS |
+| [run 50762458755](https://github.com/Rohit-0824/tide-v1/actions/runs/50762458755) | `feat/wave2-t04-t07-verify` @ `3951649d`: `core-types` 20/20, `event-journal` 27/27 (backup/restore fix), `risk-engine` 44/44, `simulator` 8/8, `market-data` 120/120 (incl. 11/11 `feed_supervisor`), `session-lock` 4/4, `hft-app` 45/45, `desktop-ui` 30/30 (incl. `emergency_stop_error_is_redacted`) + `cargo build -p hft-app -p desktop-ui` PASSED | CLOUD_VERIFIED_LIBS_BUILD |
+| [run 50765037642](https://github.com/Rohit-0824/tide-v1/actions/runs/50765037642) | `desktop-ui --bins` 1/1 (`matching_replay_reply_clears_timeout_but_preserves_command_error`), `hft-app --bins` 2/2 (`cli_config_modes_are_mutually_exclusive`) | CLOUD_VERIFIED_BINS |
+| [run 50765041910](https://github.com/Rohit-0824/tide-v1/actions/runs/50765041910) | `feed` Python 3.11: **10/10 passed** (0.752s) | CLOUD_VERIFIED_FEED |
+| [run 50766247026](https://github.com/Rohit-0824/tide-v1/actions/runs/50766247026) | `lab --all-targets`: **22/22 passed** (lib 12 + replay integration 10) | CLOUD_VERIFIED_LAB |
+| [run 50766252785](https://github.com/Rohit-0824/tide-v1/actions/runs/50766252785) | `agent-memory` Python 3.11: **1/1 passed** (0.282s) | CLOUD_VERIFIED_INDEXER |
+
+*Note: Remote CI passes certify cloud compilation/tests only; native Windows GUI, `Win+L` session-lock, Authenticode signing, and clean-machine install acceptance remain owner-side gates.*
 
 ## Key sanitized historical receipts retained (`reports/master/evidence/`)
 | Receipt | Scope / Result | Classification |

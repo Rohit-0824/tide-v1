@@ -29,7 +29,8 @@ impl EventJournal {
     /// Existing files, including the operational journal, are never overwritten.
     pub fn restore_to_new(backup: &Path, destination: &Path) -> Result<()> {
         validate_path(backup)?;
-        let owner = OwnershipGuard::acquire(backup)?;
+        let canonical = fs::canonicalize(backup)?;
+        let owner = OwnershipGuard::acquire(&canonical)?;
         let source =
             Connection::open_with_flags(owner.canonical_db(), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         source.pragma_update(None, "trusted_schema", "OFF")?;
