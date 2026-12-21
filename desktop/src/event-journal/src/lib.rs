@@ -32,7 +32,7 @@ fn checked_read_id(id: i64) -> rusqlite::Result<u64> {
 
 use core_types::fees::{FeeBreakdown, FeePolicyVersion};
 
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 pub const MONEY_SCALE: i64 = 100;
 pub const PRICE_SCALE: i64 = 100;
 pub const CLASSIFICATION_SIMULATION_ONLY: &str = "SIMULATION_ONLY";
@@ -240,6 +240,26 @@ pub struct RiskStateRecord {
     pub cumulative_fees: i64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MatcherCohortRecord {
+    pub run_id: u64,
+    pub cohort_seq: u64,
+    pub dataset_sha256: String,
+    pub receive_ms: u64,
+    pub symbol: String,
+    pub fills_committed: u64,
+}
+
+pub struct CohortFillBundle<'a> {
+    pub fill: &'a FillRecord,
+    pub ledger: &'a LedgerEntry,
+    pub order_update: &'a OrderStateUpdate,
+    pub account: &'a AccountSnapshot,
+    pub lots_symbol: &'a str,
+    pub lots_for_symbol: &'a [LotRecord],
+    pub risk: Option<&'a RiskStateRecord>,
+}
+
 pub struct EventJournal {
     conn: Connection,
     _owner: OwnershipGuard,
@@ -282,7 +302,7 @@ impl EventJournal {
             None | Some(2) => Self::create_schema_v2(&conn)?,
             Some(1) => Self::migrate_v1_to_v2(&conn)?,
             // v3 is a supported prior schema: the versioned block below upgrades it.
-            Some(3..=5) => {}
+            Some(3..=6) => {}
             Some(SCHEMA_VERSION) => {}
             Some(v) => return Err(JournalError::BadSchema(v)),
         }
@@ -319,6 +339,18 @@ impl EventJournal {
                 "INTEGER NOT NULL DEFAULT 0 CHECK(fee_policy IN (0,1))",
             )?;
             Self::add_column_if_missing(&tx, "fills", "fee_components", "TEXT")?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS matcher_cohorts (
+                    run_id INTEGER NOT NULL CHECK(run_id > 0),
+                    cohort_seq INTEGER NOT NULL CHECK(cohort_seq > 0),
+                    dataset_sha256 TEXT NOT NULL CHECK(length(dataset_sha256) = 64),
+                    receive_ms INTEGER NOT NULL CHECK(receive_ms >= 0),
+                    symbol TEXT NOT NULL,
+                    fills_committed INTEGER NOT NULL CHECK(fills_committed >= 0),
+                    classification TEXT NOT NULL CHECK(classification='SIMULATION_ONLY'),
+                    PRIMARY KEY (run_id, cohort_seq)
+                );",
+            )?;
             tx.execute(
                 "INSERT OR IGNORE INTO schema_meta (version, applied_at) VALUES (?1, datetime('now'))",
                 params![SCHEMA_VERSION],
@@ -389,6 +421,16 @@ impl EventJournal {
             classification TEXT NOT NULL CHECK(classification='SIMULATION_ONLY'),
             FOREIGN KEY(session_id) REFERENCES sessions(id),
             FOREIGN KEY(fill_id) REFERENCES fills(id)
+        );
+        CREATE TABLE IF NOT EXISTS matcher_cohorts (
+            run_id INTEGER NOT NULL CHECK(run_id > 0),
+            cohort_seq INTEGER NOT NULL CHECK(cohort_seq > 0),
+            dataset_sha256 TEXT NOT NULL CHECK(length(dataset_sha256) = 64),
+            receive_ms INTEGER NOT NULL CHECK(receive_ms >= 0),
+            symbol TEXT NOT NULL,
+            fills_committed INTEGER NOT NULL CHECK(fills_committed >= 0),
+            classification TEXT NOT NULL CHECK(classification='SIMULATION_ONLY'),
+            PRIMARY KEY (run_id, cohort_seq)
         );
         "#,
         )?;
@@ -861,6 +903,129 @@ impl EventJournal {
             Self::apply_risk_state_tx(tx, r)?;
         }
         Ok(())
+    }
+
+    pub fn load_matcher_cohorts(&self) -> Result<Vec<MatcherCohortRecord>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT run_id, cohort_seq, dataset_sha256, receive_ms, symbol, fills_committed
+             FROM matcher_cohorts
+             ORDER BY run_id ASC, cohort_seq ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let run_id = sql_id_from(r, 0)?;
+            let cohort_seq = sql_id_from(r, 1)?;
+            let dataset_sha256: String = r.get(2)?;
+            let receive_ms_i64: i64 = r.get(3)?;
+            let receive_ms = u64::try_from(receive_ms_i64)
+                .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(3, receive_ms_i64))?;
+            let symbol: String = r.get(4)?;
+            let fills_i64: i64 = r.get(5)?;
+            let fills_committed = u64::try_from(fills_i64)
+                .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(5, fills_i64))?;
+            Ok(MatcherCohortRecord {
+                run_id,
+                cohort_seq,
+                dataset_sha256,
+                receive_ms,
+                symbol,
+                fills_committed,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn max_matcher_run_id(&self) -> Result<u64> {
+        let max_id: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(run_id), 0) FROM matcher_cohorts",
+            [],
+            |r| r.get(0),
+        )?;
+        u64::try_from(max_id)
+            .map_err(|_| JournalError::Constraint(format!("invalid max matcher run_id: {max_id}")))
+    }
+
+    /// Commit a replay cohort cursor together with all of its fills inside one
+    /// IMMEDIATE SQLite transaction. Returns Ok(true) when newly committed or
+    /// Ok(false) when an identical cursor is already durable.
+    pub fn record_matcher_cohort_and_fills(
+        &mut self,
+        cohort: &MatcherCohortRecord,
+        fills: &[CohortFillBundle<'_>],
+    ) -> Result<bool> {
+        let digest = cohort.dataset_sha256.to_ascii_lowercase();
+        if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(JournalError::Constraint(
+                "matcher cohort dataset_sha256 must be 64 hex characters".into(),
+            ));
+        }
+        let fills_len = u64::try_from(fills.len())
+            .map_err(|_| JournalError::Constraint("matcher cohort fill count overflow".into()))?;
+        if cohort.fills_committed != fills_len {
+            return Err(JournalError::Constraint(
+                "matcher cohort fills_committed mismatch".into(),
+            ));
+        }
+        let run_id_sql = sql_id(cohort.run_id)?;
+        let seq_sql = sql_id(cohort.cohort_seq)?;
+        let receive_ms_sql = i64::try_from(cohort.receive_ms)
+            .map_err(|_| JournalError::Constraint("matcher cohort receive_ms overflow".into()))?;
+        let fills_sql = i64::try_from(fills.len())
+            .map_err(|_| JournalError::Constraint("matcher cohort fill count overflow".into()))?;
+
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing: Option<(String, i64, String)> = tx
+            .query_row(
+                "SELECT dataset_sha256, receive_ms, symbol FROM matcher_cohorts WHERE run_id=?1 AND cohort_seq=?2",
+                params![run_id_sql, seq_sql],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        if let Some((ex_sha, ex_receive_ms, ex_symbol)) = existing {
+            if ex_sha.eq_ignore_ascii_case(&digest)
+                && ex_receive_ms == receive_ms_sql
+                && ex_symbol == cohort.symbol
+            {
+                return Ok(false);
+            }
+            return Err(JournalError::Constraint(
+                "matcher cohort identity mismatch".into(),
+            ));
+        }
+        let max_seq: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(cohort_seq), 0) FROM matcher_cohorts WHERE run_id=?1",
+            params![run_id_sql],
+            |r| r.get(0),
+        )?;
+        if seq_sql <= max_seq {
+            return Err(JournalError::Constraint(
+                "non-monotonic matcher cohort_seq".into(),
+            ));
+        }
+        for b in fills {
+            Self::apply_fill_txn_body(
+                &tx,
+                b.fill,
+                b.ledger,
+                b.order_update,
+                b.account,
+                b.lots_symbol,
+                b.lots_for_symbol,
+                b.risk,
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO matcher_cohorts (run_id, cohort_seq, dataset_sha256, receive_ms, symbol, fills_committed, classification)
+             VALUES (?1,?2,?3,?4,?5,?6,'SIMULATION_ONLY')",
+            params![run_id_sql, seq_sql, digest, receive_ms_sql, cohort.symbol, fills_sql],
+        )?;
+        tx.commit()?;
+        Ok(true)
     }
 
     pub fn save_risk_state(&mut self, s: &RiskStateRecord) -> Result<()> {
@@ -2043,5 +2208,199 @@ mod tests {
         assert!(!j.load_emergency_lock().unwrap());
         drop(j);
         cleanup(&p);
+    }
+
+    #[test]
+    fn matcher_cohort_commits_atomically_and_rejects_duplicate_or_tamper() {
+        let path = tmpdb();
+        let mut journal = EventJournal::open(&path).unwrap();
+        let v: i64 = journal
+            .conn
+            .query_row("SELECT MAX(version) FROM schema_meta", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, SCHEMA_VERSION);
+        assert_eq!(journal.max_matcher_run_id().unwrap(), 0);
+
+        journal
+            .record_account(&AccountRecord {
+                id: 50,
+                name: "matcher".into(),
+                starting_capital: 100_000,
+                cash_balance: 100_000,
+                realized_pnl: 0,
+                cumulative_fees: 0,
+                reserved_funds: 0,
+            })
+            .unwrap();
+        journal
+            .record_session(SessionRecord {
+                id: 9,
+                name: "paper".into(),
+                account_id: Some(50),
+            })
+            .unwrap();
+        journal
+            .record_order_and_idempotency(
+                &OrderRecord {
+                    id: 1,
+                    session_id: 9,
+                    symbol: "TCS".into(),
+                    qty: 10,
+                    price: 100,
+                    status: "Accepted".into(),
+                    side: Some("Buy".into()),
+                    idempotency_key: Some("k1".into()),
+                    filled_qty: 0,
+                    reserved_amount: 1200,
+                    created_at_ns: 1,
+                    updated_at_ns: 1,
+                    reduce_only: None,
+                    fee_policy: FeePolicyVersion::LegacyShare20V1,
+                },
+                None,
+                Some(&AccountSnapshot {
+                    account_id: 50,
+                    cash_balance: 100_000,
+                    realized_pnl: 0,
+                    cumulative_fees: 0,
+                    reserved_funds: 1200,
+                }),
+            )
+            .unwrap();
+
+        let digest = "a".repeat(64);
+        let fill1 = FillRecord {
+            id: PersistentEventIdentity(1001),
+            order_id: 1,
+            qty: 4,
+            price: 100,
+            classification: "SIMULATION_ONLY".into(),
+            side: Some("Buy".into()),
+            fee_amount: Some(80),
+            cumulative_qty: Some(4),
+            fee_components: None,
+        };
+        let ledger1 = LedgerEntry {
+            id: 1001,
+            fill_id: 1001,
+            amount: 400,
+            classification: "SIMULATION_ONLY".into(),
+            fee_amount: Some(80),
+            cash_delta: Some(-480),
+            realized_pnl_delta: Some(0),
+            entry_kind: "BuyFill".into(),
+        };
+        let upd1 = OrderStateUpdate {
+            order_id: 1,
+            status: "PartiallyFilled".into(),
+            filled_qty: 4,
+            reserved_amount: 720,
+            updated_at_ns: 100,
+        };
+        let snap1 = AccountSnapshot {
+            account_id: 50,
+            cash_balance: 99_520,
+            realized_pnl: 0,
+            cumulative_fees: 80,
+            reserved_funds: 720,
+        };
+        let lot1 = LotRecord {
+            fill_id: 1001,
+            session_id: 9,
+            account_id: 50,
+            symbol: "TCS".into(),
+            qty_remaining: 4,
+            unit_cost: 120,
+            sequence: 1,
+            extra_cost_qty: 0,
+        };
+        let cohort = MatcherCohortRecord {
+            run_id: 1,
+            cohort_seq: 1,
+            dataset_sha256: digest,
+            receive_ms: 100,
+            symbol: "TCS".into(),
+            fills_committed: 1,
+        };
+        let bad_fill = FillRecord {
+            id: PersistentEventIdentity(1001),
+            ..fill1.clone()
+        };
+        let bad_cohort = MatcherCohortRecord {
+            fills_committed: 2,
+            ..cohort.clone()
+        };
+        assert!(journal
+            .record_matcher_cohort_and_fills(
+                &bad_cohort,
+                &[
+                    CohortFillBundle {
+                        fill: &fill1,
+                        ledger: &ledger1,
+                        order_update: &upd1,
+                        account: &snap1,
+                        lots_symbol: "TCS",
+                        lots_for_symbol: &[lot1.clone()],
+                        risk: None,
+                    },
+                    CohortFillBundle {
+                        fill: &bad_fill,
+                        ledger: &ledger1,
+                        order_update: &upd1,
+                        account: &snap1,
+                        lots_symbol: "TCS",
+                        lots_for_symbol: &[lot1.clone()],
+                        risk: None,
+                    },
+                ],
+            )
+            .is_err());
+        assert!(journal.load_fills().unwrap().is_empty());
+        assert!(journal.load_matcher_cohorts().unwrap().is_empty());
+
+        let committed = journal
+            .record_matcher_cohort_and_fills(
+                &cohort,
+                &[CohortFillBundle {
+                    fill: &fill1,
+                    ledger: &ledger1,
+                    order_update: &upd1,
+                    account: &snap1,
+                    lots_symbol: "TCS",
+                    lots_for_symbol: &[lot1],
+                    risk: None,
+                }],
+            )
+            .unwrap();
+        assert!(committed);
+        assert_eq!(journal.max_matcher_run_id().unwrap(), 1);
+        assert_eq!(journal.load_fills().unwrap().len(), 1);
+
+        // Idempotent duplicate returns Ok(false) with zero extra fills.
+        assert!(journal.record_matcher_cohort_and_fills(&cohort, &[]).is_err());
+        let dup_ok = journal
+            .record_matcher_cohort_and_fills(
+                &MatcherCohortRecord {
+                    fills_committed: 0,
+                    ..cohort.clone()
+                },
+                &[],
+            )
+            .unwrap();
+        assert!(!dup_ok);
+        assert_eq!(journal.load_fills().unwrap().len(), 1);
+
+        // Tampered digest fails closed.
+        let tampered = MatcherCohortRecord {
+            dataset_sha256: "b".repeat(64),
+            fills_committed: 0,
+            ..cohort
+        };
+        assert!(journal
+            .record_matcher_cohort_and_fills(&tampered, &[])
+            .is_err());
+
+        drop(journal);
+        cleanup(&path);
     }
 }
