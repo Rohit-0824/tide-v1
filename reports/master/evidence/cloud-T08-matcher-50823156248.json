@@ -1,0 +1,62 @@
+{
+  "mission": "T08 / R08 (Wave 3 — Market-Aware Paper Matcher)",
+  "status": "VERIFIED_CLOUD",
+  "run_id": 50823156248,
+  "url": "https://github.com/Rohit-0824/tide-v1/actions/runs/50823156248",
+  "branch": "feat/t08-market-aware-matcher",
+  "git_sha": "43f3b9afbc2a85474e569d9eb8d1d55a1c312202",
+  "base_main_sha": "45cd50df44d08ad548d8b81da6b2a34d18b9ed04",
+  "target": "x86_64-pc-windows-gnu",
+  "manifest": "desktop/Cargo.toml",
+  "cargo_lock_sha256": "03109acacdff569111fda805fbf79fedc15c8c0e7f72a76823f7886235471319",
+  "command": "cargo test --locked --no-fail-fast --manifest-path desktop/Cargo.toml --target x86_64-pc-windows-gnu -j 2 -p event-journal -p oms -p hft-app --lib -- --test-threads=1",
+  "prebuild_command": "cargo build --locked --manifest-path desktop/Cargo.toml --target x86_64-pc-windows-gnu -j 2 -p oms --bin crash_test_helper --features test-barrier",
+  "exit_code": 0,
+  "total_passed": 151,
+  "total_failed": 0,
+  "total_ignored": 0,
+  "recorded_at_utc": "2026-12-21T14:34:44.1542891Z",
+  "crates": {
+    "event-journal": {
+      "passed": 28,
+      "failed": 0,
+      "duration_seconds": 6.03,
+      "key_tests": [
+        "tests::matcher_cohort_commits_atomically_and_rejects_duplicate_or_tamper",
+        "tests::online_backup_and_restore_preserve_committed_financial_state",
+        "tests::runtime_sqlite_is_patched_and_configured",
+        "tests::schema_v4_buy_lot_keeps_its_legacy_basis"
+      ]
+    },
+    "oms": {
+      "passed": 77,
+      "failed": 0,
+      "duration_seconds": 3.36,
+      "key_tests": [
+        "replay_match_plan::replay_match_plan_consumes_each_side_once_in_price_time_order",
+        "tests::match_replay_cohort_enforces_price_time_partial_fills_and_single_use_liquidity",
+        "tests::match_replay_cohort_prevents_duplicates_and_recovers_committed_prefix",
+        "tests::match_replay_cohort_respects_gap_stale_session_and_emergency_lock",
+        "tests::crash_after_commit_preserves_exactly_once_effects",
+        "tests::crash_recovery_process_termination_no_partial_fill",
+        "tests::versioned_fee_survives_both_crash_barriers",
+        "tests::sellable_quantity_derives_from_confirmed_position_not_active_orders",
+        "tests::second_sell_cannot_claim_reserved_inventory",
+        "tests::reduce_only_exits_are_bounded_by_inventory_and_keep_lock",
+        "tests::sell_reservations_recover_and_excess_reservations_fail_closed",
+        "tests::versioned_fee_recovers_partial_buy_and_settles_exactly"
+      ]
+    },
+    "hft-app": {
+      "passed": 46,
+      "failed": 0,
+      "duration_seconds": 17.27,
+      "key_tests": [
+        "replay_control::tests::replay_paper_matching_persists_run_id_and_respects_session_window",
+        "replay_control::tests::replay_control_checks_provenance_cohorts_and_calendar",
+        "tests::reduce_only_command_is_bounded_and_keeps_lock"
+      ]
+    }
+  },
+  "notes": "Single current-revision acceptance run covering schema v7 matcher_cohorts, OrderManager::match_replay_cohort, replay_control integration, and all OMS crash-barrier/inventory/fee regressions after PR #4 merge and schema v7 change. Dead OrderManager::match_order_against_book remains queued for removal in the next PR after PR #5 merges."
+}
