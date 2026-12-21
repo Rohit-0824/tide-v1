@@ -1,0 +1,15 @@
+test_age_regression_and_repeated_snapshot (test_capture.CaptureTest.test_age_regression_and_repeated_snapshot) ... ok
+test_bad_frame_and_symbol (test_capture.CaptureTest.test_bad_frame_and_symbol) ... ok
+test_clock_and_session (test_capture.CaptureTest.test_clock_and_session) ... ok
+test_invalid_levels (test_capture.CaptureTest.test_invalid_levels) ... ok
+test_open_full_snapshot_and_later_close (test_capture.CaptureTest.test_open_full_snapshot_and_later_close) ... ok
+test_private_authorization_and_no_redirect (test_capture.CaptureTest.test_private_authorization_and_no_redirect) ... ok
+test_silence_disconnect_and_redaction (test_capture.CaptureTest.test_silence_disconnect_and_redaction) ... ok
+test_stream_csv (test_capture.CaptureTest.test_stream_csv) ... ok
+test_uri (test_capture.CaptureTest.test_uri) ... ok
+test_wire_and_duplicate (test_capture.CaptureTest.test_wire_and_duplicate) ... ok
+
+----------------------------------------------------------------------
+Ran 10 tests in 0.703s
+
+OK

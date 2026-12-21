@@ -1,0 +1,64 @@
+﻿COMMAND: cargo test --locked --offline -j 1 -p desktop-ui --lib -- --test-threads=1
+EXIT=0
+   Compiling market-data v0.1.0 (E:\Tide-Workspace\Tide\desktop\src\market-data)
+warning: variant `SIMULATION_ONLY` should have an upper camel case name
+  --> src\simulator\src\lib.rs:32:5
+   |
+32 |     SIMULATION_ONLY,
+   |     ^^^^^^^^^^^^^^^ help: convert the identifier to upper camel case: `SimulationOnly`
+   |
+   = note: `#[warn(non_camel_case_types)]` (part of `#[warn(nonstandard_style)]`) on by default
+System.Management.Automation.RemoteException
+warning: `simulator` (lib) generated 1 warning
+   Compiling oms v0.1.0 (E:\Tide-Workspace\Tide\desktop\src\oms)
+   Compiling hft-app v0.1.0 (E:\Tide-Workspace\Tide\desktop\src\hft-app)
+   Compiling session-lock v0.1.0 (E:\Tide-Workspace\Tide\desktop\src\session-lock)
+   Compiling desktop-ui v0.1.0 (E:\Tide-Workspace\Tide\desktop\src\desktop-ui)
+warning: field `session_monitor` is never read
+   --> src\desktop-ui\src\bridge.rs:204:5
+    |
+195 | pub struct GuiBridge {
+    |            --------- field in this struct
+...
+204 |     session_monitor: Option<session_lock::SessionLockMonitor>,
+    |     ^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+System.Management.Automation.RemoteException
+warning: `desktop-ui` (lib test) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 51.42s
+     Running unittests src\lib.rs (target\debug\build\desktop-ui/bbc58e82cff77666\out\desktop_ui-bbc58e82cff77666.exe)
+
+running 29 tests
+test bridge::tests::emergency_keeps_its_slot_and_reply_when_routine_channels_are_full ... ok
+test components::feedback::tests::activity_display_is_bounded ... ok
+test components::shell::tests::default_shell_state_is_home_without_emergency ... ok
+test components::shell::tests::primary_navigation_matches_home_reference ... ok
+test components::status::tests::every_status_has_text_symbol_and_word_not_colour_only ... ok
+test components::status::tests::status_colours_come_from_active_tokens ... ok
+test evaluation::tests::bad_header_and_empty_data_are_rejected ... ok
+test evaluation::tests::bundled_fixture_paper_matches_lab_oracle ... ok
+test evaluation::tests::cancellation_is_honoured_before_any_row ... ok
+test evaluation::tests::certainty_policy_abstains ... ok
+test evaluation::tests::deterministic_results_for_identical_inputs ... ok
+test evaluation::tests::duplicate_submit_is_rejected_until_the_reply_is_polled ... ok
+test evaluation::tests::invalid_tick_is_rejected ... ok
+test evaluation::tests::missing_dataset_is_rejected ... ok
+test evaluation::tests::open_exposure_is_reported_not_hidden ... ok
+test evaluation::tests::oversized_dataset_is_rejected_before_parsing ... ok
+test format::tests::indian_grouping ... ok
+test format::tests::pnl_sign_is_text_not_colour_only ... ok
+test format::tests::price_and_qty_formatting ... ok
+test screens::tests::home_renders_distinct_balances ... ok
+test screens::tests::home_renders_generation_book_analytics_without_invented_bid_ask ... ok
+test screens::tests::home_renders_offline_feed_demo_result ... ok
+test screens::tests::home_renders_provided_market_status_without_inference ... ok
+test screens::tests::order_filters_never_treat_unknown_as_active_or_completed ... ok
+test screens::tests::orders_view_marks_unknown_unresolved_and_shows_checked_remaining ... ok
+test theme::tests::dark_tokens_match_design_system ... ok
+test theme::tests::layout_tokens_match_design_system ... ok
+test theme::tests::light_tokens_match_design_system ... ok
+test theme::tests::themes_are_distinct_and_dark_is_default ... ok
+
+test result: ok. 29 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.48s
+

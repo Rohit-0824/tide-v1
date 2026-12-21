@@ -1,68 +1,30 @@
-# TIDE architecture
+# Tide V5 Architecture
 
-## Product and trust boundaries
+Tide V5 is a modular Rust monolith (`desktop/`) with an independent deterministic oracle (`lab/`), offline strategy evaluator (`agents/`), optional read-only Python feed capture (`feed/`), and guarded build/packaging automation (`scripts/`).
 
-TIDE is a standalone Windows 10/11 application for NSE cash-equity paper
-trading, historical replay, and local strategy research. Real-money execution
-is prohibited. Market-data inputs must be labeled synthetic, historical, or
-authorized read-only. Strategies are experimental and cannot bypass the risk
-engine or emergency interlock.
+## Desktop workspace (`desktop/Cargo.toml` — 9 crates)
+| Crate | Path | Responsibility |
+|---|---|---|
+| `core-types` | `desktop/src/core-types` | Checked integer-paise money/qty types, instruments, versioned fee policies (`fees.rs`). |
+| `event-journal` | `desktop/src/event-journal` | Bundled SQLite 3.55.0 event journal (WAL, `synchronous=FULL`, `foreign_keys=1`), schema v6 migration, online backup/restore (`backup.rs`), single-owner file lock. |
+| `risk-engine` | `desktop/src/risk-engine` | Independent risk checks, loss/exposure limits, reduce-only exit evaluation. |
+| `oms` | `desktop/src/oms` | Authoritative `OrderManager`, confirmed FIFO lot inventory (`ledger.rs`), sell reservations, `process_fill`, recovery, test-only `replay_match_plan.rs`. |
+| `simulator` | `desktop/src/simulator` | Deterministic paper simulator (legacy oracle: cash `5,000,600`, fees `400`, net `+600` paise). |
+| `market-data` | `desktop/src/market-data` | Market contracts, order book, normalizer, analytics, streaming CSV replay & clock (`replay.rs`), draft `feed_supervisor.rs` (unregistered pending W11 integration). |
+| `hft-app` | `desktop/src/hft-app` | Serial `ControlService` actor, local owner auth (`auth.rs`, Argon2id), `authenticated_control.rs`, `replay_control.rs`, CLI (`main.rs`, `--desktop-config` / legacy `--config`). |
+| `desktop-ui` | `desktop/src/desktop-ui` | Native `eframe/egui` desktop application, bridge (`bridge.rs`), screens, `replay_panel.rs`, sign-in & emergency controls. |
+| `session-lock` | `desktop/src/session-lock` | Isolated Windows workstation lock/unlock (`WTS`) monitor. **Sole approved FFI boundary (`platform.rs`).** |
 
-The target machine has 8 GB RAM. Prefer bounded, local workloads, SQLite for
-durable state, and no required cloud service or paid API. The GUI is planned
-with eframe/egui. Python may be used for research only when it materially helps;
-Rust remains the application core.
+## Supporting packages
+- **`lab/` (`tide-lab`):** Dependency-free standalone Rust oracle (`fixtures/rounds.csv`, `expected.txt`: explicit paper run `-2,533` paise; default flat).
+- **`agents/`:** Offline Python strategy evaluation, 10,000-resample whole-session bootstrap intervals, immutable experiment registry.
+- **`feed/`:** Optional read-only Python Upstox V3 capture (mocked tests only; no order endpoints; live feed disabled by default).
+- **`scripts/`:** Guarded local build wrapper (`Invoke-TideLabBuild.ps1`), native replay fixture builder, offline RustSec audit (`audit-lockfile.py`), release packaging (`New-TideReleasePackage.ps1`, `release/Install-Tide.ps1.in`, `release/operator-guide.md`).
+- **`archive/v1-foundation-scaffold/`:** Superseded PR #1 minimal scaffold retained for history only.
 
-## Planned dependency direction
-
-```text
-apps/tide-app (egui UI, composition root)
-  -> application control service
-       -> domain modules (types, market data, replay, risk, OMS, execution,
-          ledger, journal, strategy, backtest, auth, recovery)
-       -> infrastructure ports (SQLite, backup, file system, clock)
-```
-
-The application control service is the single owner of mutable account state.
-The UI submits commands and renders snapshots; it does not mutate balances,
-positions, reservations, or execution records. The independent risk engine
-authorizes orders and emergency reduction without relying on AI or UI
-responsiveness. Persistence changes use transactions and durable journal
-records; startup reconciliation rejects unresolved discrepancies.
-
-## Financial and safety invariants
-
-- Monetary accounting uses checked integer paise, never floating point.
-- FIFO cost basis, order reservations, partial fills, and versioned fees must
-  reconcile through one ledger.
-- Duplicate executions are idempotently rejected; fills cannot exceed the
-  remaining order quantity.
-- Position/loss limits, stale-data rejection, reduce-only orders, and an
-  independent emergency interlock are enforced outside the strategy layer.
-- No strategy is activated without chronological training, validation, and
-  untouched holdout evaluation against both baseline and no-trade controls,
-  with costs, partial fills, latency, slippage, and adverse conditions.
-- Authentication secrets and private account data stay local. Backups must not
-  contain credentials or be uploaded to CI.
-
-## Module plan
-
-1. Core financial types
-2. Market-data normalizer
-3. Historical replay engine
-4. Order book
-5. Risk engine
-6. Order management system
-7. Paper execution simulator
-8. Financial ledger
-9. Event journal
-10. Strategy engine
-11. Backtesting engine
-12. Authentication
-13. Application control service
-14. Native desktop interface
-15. Backup and recovery
-
-The current workspace contains only a minimal app shell and a paper-only
-execution policy; the modules above are planned, not implemented.
-
+## Core safety invariants
+1. **No live trading:** Live broker order routing does not exist anywhere in Tide.
+2. **Unsafe boundary:** `#![forbid(unsafe_code)]` in app crates; FFI isolated in `session-lock/src/platform.rs`.
+3. **Single authoritative owner:** One OMS, risk engine, ledger, normalizer, and serial `ControlService` actor.
+4. **Fail-closed recovery & emergency:** Checked FIFO lots minus unresolved sell remainders; emergency stop cancels active orders and latches journal + independent mirror; `Win+L` revokes authorization with no auto-resume.
+5. **Versioned fee & SQLite durability:** Immutable per-order fee policy, cumulative fee deltas, `extra_cost_qty` exact basis, transactional fills/lots/account/risk/migrations.

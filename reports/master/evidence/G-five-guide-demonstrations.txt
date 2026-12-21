@@ -1,0 +1,7 @@
+Synthetic 0 | baseline 1080p | agents 0p | wins 0/0
+Synthetic 1 | baseline -6519p | agents -373p | wins 3/4
+Synthetic 2 | baseline -2980p | agents -2980p | wins 9/10
+Synthetic 3 | baseline -6146p | agents -7226p | wins 0/2
+Synthetic 4 | baseline -1453p | agents -3613p | wins 0/1
+generated_report_sha256=254b7fc98ff8c78cda10b2b03a43ea7d8d37d54f0dbcde20c37db348bbc07786
+exit=0

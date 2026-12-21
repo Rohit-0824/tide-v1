@@ -1,0 +1,41 @@
+{
+  "timestamp": "2026-12-20T20:46:35.3353106+05:30",
+  "log": "reports/master/evidence/G-evaluator-runtime-561676fb03584841afd6207ec7ec250f.txt",
+  "exit_code": 0,
+  "command": "python -B -m unittest discover -s agents -v",
+  "resources": {
+    "profile": "direct-execution (bounded prebuilt lab executable)",
+    "temp_free_gib": 6.372283935546875,
+    "commit_gib": 1.8432502746582031,
+    "physical_gib": 0.7884979248046875
+  },
+  "source_and_artifact_fingerprints": [
+    {
+      "path": "agents/evaluate.py",
+      "sha256": "4bf7a0d8101c3f6aa426897f6691eab7ac459cffd00feefc83f1b999b19e2cab"
+    },
+    {
+      "path": "agents/test_evaluate.py",
+      "sha256": "67a03f3935fd8e40d3e7450070c99782c3f0acbddee4ed1095fad0cdca37e477"
+    },
+    {
+      "path": "agents/experiments.py",
+      "sha256": "4f0efefcc074588b15acac9460d3307682fe5244f097ae837db67ad681605867"
+    },
+    {
+      "path": "agents/test_experiments.py",
+      "sha256": "7d86c5b701ca59766ad4dc210a3f87ce9714424f0464877e301c39e12e3f83d0"
+    },
+    {
+      "path": "agents/demo.py",
+      "sha256": "cf693fe9cb1931e10aa0c85c4b60b28a7d34a735f927a35a00c281fe9cb15219"
+    },
+    {
+      "path": "lab/target/debug/agents.exe",
+      "sha256": "edee05044a3553f8374b5e1780994b254392a34594f9cd7fee05bb253c59ddbf"
+    }
+  ],
+  "unchanged": true,
+  "scope": "synthetic evaluator integration using prebuilt lab agents executable; executable-to-source build provenance unverified",
+  "revision": "1c5c2087f387e4aeddfcc7c78eead83aef73f379"
+}

@@ -1,0 +1,40 @@
+RAM_GiB=0.64007568359375 commit_GiB=1.87111663818359 C_GiB=7.49189758300781 E_GiB=2.13652038574219
+cargo test --locked --offline -j 1 -p event-journal --lib -- --test-threads=1
+   Compiling rusqlite v0.39.0
+   Compiling event-journal v0.1.0 (E:\Tide-Workspace\Tide\desktop\src\event-journal)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 18.87s
+     Running unittests src\lib.rs (target\debug\build\event-journal/57e043f2d6609ce4\out\event_journal-57e043f2d6609ce4.exe)
+
+running 26 tests
+test ownership::tests::acquire_accepts_canonical_file ... ok
+test ownership::tests::acquire_rejects_nonexistent ... ok
+test ownership::tests::checked_conversion_rejects_overflow ... ok
+test ownership::tests::competing_process_acquire_rejected_until_child_exits ... 
+running 1 test
+ok
+test ownership::tests::competing_process_child_holds_guard ... ok
+test ownership::tests::rejects_both_names_of_a_hardlinked_database ... ok
+test ownership::tests::second_acquire_rejected_while_held_and_reacquire_after_drop ... ok
+test tests::account_bound_once_and_session_reopen_idempotent ... ok
+test tests::committed_events_survive_reopen_without_duplication ... ok
+test tests::dup_fill ... ok
+test tests::emergency_commit_blocks_later_admission_and_survives_reopen ... ok
+test tests::future_schema_version_rejected ... ok
+test tests::identity_load_rejects_non_positive_persisted_account_id ... ok
+test tests::identity_rejects_account_id_above_i64_domain_on_record ... ok
+test tests::identity_rejects_account_id_zero_on_record ... ok
+test tests::identity_rejects_bad_ids_on_record_session ... ok
+test tests::invalid_backup_is_rejected_before_creating_restore ... ok
+test tests::online_backup_and_restore_preserve_committed_financial_state ... ok
+test tests::reduce_only_order_accepted_while_locked_and_ordinary_blocked ... ok
+test tests::release_emergency_lock_is_explicit_and_audited ... ok
+test tests::runtime_sqlite_is_patched_and_configured ... ok
+test tests::schema_migration_failure_rolls_back_atomically ... ok
+test tests::schema_reopen ... ok
+test tests::schema_v1_migrates_to_current_version ... ok
+test tests::schema_v3_migrates_to_current_version_preserving_data ... ok
+test tests::wal_verify ... ok
+
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.14s
+
+exit=0

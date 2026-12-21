@@ -1,0 +1,103 @@
+//! Inactive planner for one normalized top-of-book level in a replay cohort.
+//! Only the OMS settlement path may commit these proposals.
+
+use super::{Order, OrderState, Price, Qty, Side};
+use market_data::DepthLevel;
+
+#[derive(Debug, PartialEq, Eq)]
+struct ProposedFill {
+    order_id: u64,
+    price: Price,
+    cumulative_qty: Qty,
+}
+
+fn plan_level<'a>(
+    orders: impl Iterator<Item = &'a Order>,
+    symbol: &str,
+    side: Side,
+    level: DepthLevel,
+) -> Vec<ProposedFill> {
+    let mut eligible: Vec<_> = orders
+        .filter(|order| {
+            order.symbol == symbol
+                && order.side == side
+                && matches!(order.state, OrderState::Accepted | OrderState::PartiallyFilled)
+                && match side {
+                    Side::Buy => order.price >= level.price,
+                    Side::Sell => order.price <= level.price,
+                }
+        })
+        .collect();
+    eligible.sort_unstable_by(|left, right| {
+        let price_priority = match side {
+            Side::Buy => right.price.cmp(&left.price),
+            Side::Sell => left.price.cmp(&right.price),
+        };
+        price_priority.then_with(|| left.order_id.cmp(&right.order_id))
+    });
+    let mut liquidity = level.qty.0;
+    let mut fills = Vec::new();
+    for order in eligible {
+        if liquidity == 0 {
+            break;
+        }
+        // The OMS supplies validated orders with 0 <= filled < qty and the
+        // normalizer supplies the positive-price, positive-size level.
+        let fill_qty = order.remaining_qty().0.min(liquidity);
+        fills.push(ProposedFill {
+            order_id: order.order_id,
+            price: level.price,
+            cumulative_qty: Qty(order.filled_qty.0 + fill_qty),
+        });
+        liquidity -= fill_qty;
+    }
+    fills
+}
+
+fn order(id: u64, side: Side, price: i64, qty: i64, filled: i64) -> Order {
+    Order {
+        order_id: id,
+        idempotency_key: id.to_string(),
+        symbol: "RELIANCE".into(),
+        side,
+        price: Price(price),
+        qty: Qty(qty),
+        filled_qty: Qty(filled),
+        state: if filled == 0 { OrderState::Accepted } else { OrderState::PartiallyFilled },
+        fee_policy: Default::default(),
+        executed_turnover: Default::default(),
+        reserved_capital: Default::default(),
+        created_at_ns: 0,
+        updated_at_ns: 0,
+        reduce_only: false,
+    }
+}
+
+#[test]
+fn replay_match_plan_consumes_each_side_once_in_price_time_order() {
+    let mut unresolved = order(1, Side::Buy, 120, 10, 0);
+    unresolved.state = OrderState::Unknown;
+    let orders = [
+        order(9, Side::Buy, 105, 10, 0),
+        order(4, Side::Buy, 105, 8, 0),
+        order(6, Side::Buy, 110, 6, 2),
+        unresolved,
+        order(7, Side::Buy, 99, 10, 0),
+        order(8, Side::Sell, 99, 10, 0),
+        order(5, Side::Sell, 97, 4, 0),
+    ];
+    let ask = DepthLevel { price: Price(100), qty: Qty(13) };
+    let expected = vec![
+        ProposedFill { order_id: 6, price: Price(100), cumulative_qty: Qty(6) },
+        ProposedFill { order_id: 4, price: Price(100), cumulative_qty: Qty(8) },
+        ProposedFill { order_id: 9, price: Price(100), cumulative_qty: Qty(1) },
+    ];
+    assert_eq!(plan_level(orders.iter(), "RELIANCE", Side::Buy, ask), expected);
+    assert_eq!(plan_level(orders.iter().rev(), "RELIANCE", Side::Buy, ask), expected);
+    let bid = DepthLevel { price: Price(98), qty: Qty(2) };
+    assert_eq!(
+        plan_level(orders.iter(), "RELIANCE", Side::Sell, bid),
+        vec![ProposedFill { order_id: 5, price: Price(98), cumulative_qty: Qty(2) }]
+    );
+    assert!(plan_level(orders.iter(), "TCS", Side::Buy, ask).is_empty());
+}

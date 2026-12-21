@@ -1,0 +1,799 @@
+{
+    "generated_at":  "2026-12-19T18:14:34.7900204+05:30",
+    "project_root":  "E:\\Tide-Workspace\\Tide",
+    "target_dir":  "E:\\Tide-Workspace\\Tide\\desktop\\target",
+    "total_generated_bytes":  3720849654,
+    "total_generated_files":  5592,
+    "area_totals":  {
+                        "debug":  {
+                                      "bytes":  3720610633,
+                                      "files":  5588
+                                  },
+                        "CACHEDIR.TAG":  {
+                                             "bytes":  177,
+                                             "files":  1
+                                         },
+                        "flycheck0":  {
+                                          "bytes":  236428,
+                                          "files":  2
+                                      },
+                        ".rustc_info.json":  {
+                                                 "bytes":  2416,
+                                                 "files":  1
+                                             }
+                    },
+    "required_root_executables":  [
+                                      {
+                                          "kind":  "required-root",
+                                          "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\hft-app.exe",
+                                          "relative_path":  "desktop\\target\\debug\\hft-app.exe",
+                                          "bytes":  41127660,
+                                          "sha256":  "0b9431037c965baa7f822e0d3dd4fb7d51013bee5ad8cba3e59a5d394f0e06d0",
+                                          "evidence_references":  [
+                                                                      "E:\\Tide-Workspace\\Tide\\reports\\m04\\hft-app-cargo.jsonl",
+                                                                      "E:\\Tide-Workspace\\Tide\\reports\\m04\\hft-app-evidence.json",
+                                                                      "E:\\Tide-Workspace\\Tide\\reports\\m04\\M04_1_HANDOFF.md",
+                                                                      "E:\\Tide-Workspace\\Tide\\reports\\master\\evidence\\build-storage-current.json"
+                                                                  ]
+                                      },
+                                      {
+                                          "kind":  "required-root",
+                                          "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\desktop-ui.exe",
+                                          "relative_path":  "desktop\\target\\debug\\desktop-ui.exe",
+                                          "bytes":  386327455,
+                                          "sha256":  "6726ae3877e86473ec34890ffdf75cc4d4691501be3bf1521576b59f07b5e523",
+                                          "evidence_references":  [
+                                                                      "E:\\Tide-Workspace\\Tide\\reports\\m05\\M05_1_HANDOFF.md",
+                                                                      "E:\\Tide-Workspace\\Tide\\reports\\m05\\M05_2_HANDOFF.md",
+                                                                      "E:\\Tide-Workspace\\Tide\\reports\\m05\\M05_3A_HANDOFF.md",
+                                                                      "E:\\Tide-Workspace\\Tide\\reports\\m05\\M05_FINAL_RUNTIME_EVIDENCE_INDEX.md",
+                                                                      "E:\\Tide-Workspace\\Tide\\reports\\m05\\M05_MASTER_HANDOFF.md",
+                                                                      "E:\\Tide-Workspace\\Tide\\reports\\m05\\evidence\\desktop-ui-build.txt",
+                                                                      "E:\\Tide-Workspace\\Tide\\reports\\master\\evidence\\A-cache-cleanup-3.txt",
+                                                                      "E:\\Tide-Workspace\\Tide\\reports\\master\\evidence\\build-storage-current.json"
+                                                                  ]
+                                      },
+                                      {
+                                          "kind":  "required-root",
+                                          "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\crash_test_helper.exe",
+                                          "relative_path":  "desktop\\target\\debug\\crash_test_helper.exe",
+                                          "bytes":  26601693,
+                                          "sha256":  "e93f2b94123baa3802b9d9079841bc32ce82c8ab5ecf16dfe1d84734383567af",
+                                          "evidence_references":  [
+                                                                      "E:\\Tide-Workspace\\Tide\\reports\\m04\\M04_MASTER_HANDOFF.md",
+                                                                      "E:\\Tide-Workspace\\Tide\\reports\\m04f1\\crash-helper-cargo.jsonl",
+                                                                      "E:\\Tide-Workspace\\Tide\\reports\\m04f1\\crash-helper-evidence.json",
+                                                                      "E:\\Tide-Workspace\\Tide\\reports\\master\\evidence\\build-storage-current.json"
+                                                                  ]
+                                      }
+                                  ],
+    "current_build_copies":  [
+                                 {
+                                     "kind":  "required-current-copy",
+                                     "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\oms\\34b5e41188e08ddb\\out\\crash_test_helper.exe",
+                                     "relative_path":  "desktop\\target\\debug\\build\\oms\\34b5e41188e08ddb\\out\\crash_test_helper.exe",
+                                     "bytes":  26601693,
+                                     "sha256":  "e93f2b94123baa3802b9d9079841bc32ce82c8ab5ecf16dfe1d84734383567af",
+                                     "matches_root":  [
+                                                          "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\crash_test_helper.exe"
+                                                      ],
+                                     "evidence_references":  [
+                                                                 "E:\\Tide-Workspace\\Tide\\reports\\m04\\M04_MASTER_HANDOFF.md",
+                                                                 "E:\\Tide-Workspace\\Tide\\reports\\m04f1\\crash-helper-cargo.jsonl",
+                                                                 "E:\\Tide-Workspace\\Tide\\reports\\m04f1\\crash-helper-evidence.json",
+                                                                 "E:\\Tide-Workspace\\Tide\\reports\\master\\evidence\\build-storage-current.json"
+                                                             ],
+                                     "evidence_dependent":  true
+                                 },
+                                 {
+                                     "kind":  "required-current-copy",
+                                     "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\desktop-ui\\2a6687c862c5588f\\out\\desktop_ui.exe",
+                                     "relative_path":  "desktop\\target\\debug\\build\\desktop-ui\\2a6687c862c5588f\\out\\desktop_ui.exe",
+                                     "bytes":  386327455,
+                                     "sha256":  "6726ae3877e86473ec34890ffdf75cc4d4691501be3bf1521576b59f07b5e523",
+                                     "matches_root":  [
+                                                          "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\desktop-ui.exe"
+                                                      ],
+                                     "evidence_references":  [
+                                                                 "E:\\Tide-Workspace\\Tide\\reports\\master\\evidence\\A-cache-cleanup-3.txt",
+                                                                 "E:\\Tide-Workspace\\Tide\\reports\\master\\evidence\\build-storage-current.json"
+                                                             ],
+                                     "evidence_dependent":  true
+                                 },
+                                 {
+                                     "kind":  "required-current-copy",
+                                     "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\hft-app\\e613cec3afc26d2e\\out\\hft_app.exe",
+                                     "relative_path":  "desktop\\target\\debug\\build\\hft-app\\e613cec3afc26d2e\\out\\hft_app.exe",
+                                     "bytes":  41127660,
+                                     "sha256":  "0b9431037c965baa7f822e0d3dd4fb7d51013bee5ad8cba3e59a5d394f0e06d0",
+                                     "matches_root":  [
+                                                          "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\hft-app.exe"
+                                                      ],
+                                     "evidence_references":  "E:\\Tide-Workspace\\Tide\\reports\\master\\evidence\\build-storage-current.json",
+                                     "evidence_dependent":  true
+                                 }
+                             ],
+    "superseded_candidates":  [
+                                  {
+                                      "kind":  "superseded-candidate",
+                                      "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\risk-engine\\a6e9a76d768b761e\\out\\risk_engine-a6e9a76d768b761e.exe",
+                                      "relative_path":  "desktop\\target\\debug\\build\\risk-engine\\a6e9a76d768b761e\\out\\risk_engine-a6e9a76d768b761e.exe",
+                                      "bytes":  9769958,
+                                      "sha256":  "d051b0f9dbfc82b14314477377819a8daa6962f8ba973b34ef50e9585c7c77cd",
+                                      "matches_root":  [
+                                                           null
+                                                       ],
+                                      "evidence_references":  [
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04\\M04_MODULE_REGISTRY.md",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04b\\artifact-receipt.json",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04b\\M04B_HANDOFF.md",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04b\\risk-engine-cargo.jsonl",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04b\\risk-engine-evidence.json",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04f2\\M04F2_HANDOFF.md",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04f2\\safety-scenario-matrix.md",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04f2\\evidence\\artifact-receipt.json",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04f2\\recovery\\artifact-receipt.json",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04f2\\recovery\\final-safety-matrix.md",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04r\\artifact-receipt.json",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04r\\M04R_HANDOFF.md",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04r\\risk-engine-cargo-raw.jsonl",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04r\\risk-engine-evidence-raw.json",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\master\\evidence\\build-storage-current.json"
+                                                              ],
+                                      "evidence_dependent":  true
+                                  },
+                                  {
+                                      "kind":  "superseded-candidate",
+                                      "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\market-data\\da5d0e5836e13da9\\out\\market_data-da5d0e5836e13da9.exe",
+                                      "relative_path":  "desktop\\target\\debug\\build\\market-data\\da5d0e5836e13da9\\out\\market_data-da5d0e5836e13da9.exe",
+                                      "bytes":  14376104,
+                                      "sha256":  "939570c707cc36bda61fc973c0fa4aefdbda657cf74a76f0b520b80514264f17",
+                                      "matches_root":  [
+                                                           null
+                                                       ],
+                                      "evidence_references":  [
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04\\M04_MODULE_REGISTRY.md",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04c\\M04C_R_HANDOFF.md",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04c\\recovery\\artifact-receipt.json",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04c\\recovery\\market-data-cargo.jsonl",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04c\\recovery\\market-data-evidence.json",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04c\\recovery\\market-data-test-results.json",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04d\\M04D_HANDOFF.md",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\master\\evidence\\build-storage-current.json"
+                                                              ],
+                                      "evidence_dependent":  true
+                                  },
+                                  {
+                                      "kind":  "superseded-candidate",
+                                      "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\oms\\b1325c927d734010\\out\\oms-b1325c927d734010.exe",
+                                      "relative_path":  "desktop\\target\\debug\\build\\oms\\b1325c927d734010\\out\\oms-b1325c927d734010.exe",
+                                      "bytes":  31733622,
+                                      "sha256":  "73cbb8cd3cb6015e85ffb2b64a4886f8ad46cfca7b36c9e023b8b6af5f753ae2",
+                                      "matches_root":  [
+                                                           null
+                                                       ],
+                                      "evidence_references":  [
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04\\evidence\\oms-tests-raw-m04-2b.txt",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04f1\\M04F1_R_HANDOFF.md",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04f1\\oms-cargo.jsonl",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04f1\\oms-evidence.json",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04f1\\recovery\\artifact-receipt.json",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04f2\\evidence\\artifact-receipt.json",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\master\\evidence\\build-storage-current.json"
+                                                              ],
+                                      "evidence_dependent":  true
+                                  },
+                                  {
+                                      "kind":  "superseded-candidate",
+                                      "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\simulator\\e2785b99d546792f\\out\\simulator-e2785b99d546792f.exe",
+                                      "relative_path":  "desktop\\target\\debug\\build\\simulator\\e2785b99d546792f\\out\\simulator-e2785b99d546792f.exe",
+                                      "bytes":  8883816,
+                                      "sha256":  "ee96fe32a33feb766f0eda182912992c90791639214f81551c9de51bfd63894e",
+                                      "matches_root":  [
+                                                           null
+                                                       ],
+                                      "evidence_references":  [
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04\\M04_MODULE_REGISTRY.md",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04d\\artifact-receipt.json",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04d\\M04D_HANDOFF.md",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04d\\simulator-cargo.jsonl",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04d\\simulator-coverage.json",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04d\\simulator-evidence.json",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04d\\simulator-test-results.json",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\master\\evidence\\build-storage-current.json"
+                                                              ],
+                                      "evidence_dependent":  true
+                                  },
+                                  {
+                                      "kind":  "superseded-candidate",
+                                      "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\session-lock\\bb0aaf4eb98aea67\\out\\session_lock-bb0aaf4eb98aea67.exe",
+                                      "relative_path":  "desktop\\target\\debug\\build\\session-lock\\bb0aaf4eb98aea67\\out\\session_lock-bb0aaf4eb98aea67.exe",
+                                      "bytes":  10168500,
+                                      "sha256":  "c89d0b7317df4054af56571d9fa9897b706b236ef0314949b4f30850ed5d5e4c",
+                                      "matches_root":  [
+                                                           null
+                                                       ],
+                                      "evidence_references":  [
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\master\\evidence\\B-session-lock-tests.txt",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\master\\evidence\\build-storage-current.json"
+                                                              ],
+                                      "evidence_dependent":  true
+                                  },
+                                  {
+                                      "kind":  "superseded-candidate",
+                                      "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\event-journal\\57e043f2d6609ce4\\out\\event_journal-57e043f2d6609ce4.exe",
+                                      "relative_path":  "desktop\\target\\debug\\build\\event-journal\\57e043f2d6609ce4\\out\\event_journal-57e043f2d6609ce4.exe",
+                                      "bytes":  20357615,
+                                      "sha256":  "b4401920ba7f6145381bdce7b0f3b8bb70a405b943ff943697d2b83b056c5ab6",
+                                      "matches_root":  [
+                                                           null
+                                                       ],
+                                      "evidence_references":  [
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\master\\evidence\\B-journal-backup-tests.txt",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\master\\evidence\\build-storage-current.json"
+                                                              ],
+                                      "evidence_dependent":  true
+                                  },
+                                  {
+                                      "kind":  "superseded-candidate",
+                                      "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\event-journal\\a219e969053659c4\\out\\event_journal-a219e969053659c4.exe",
+                                      "relative_path":  "desktop\\target\\debug\\build\\event-journal\\a219e969053659c4\\out\\event_journal-a219e969053659c4.exe",
+                                      "bytes":  20035980,
+                                      "sha256":  "061144d3f612eab675741b2c5c695f3720d4181212119b51f9040106a8172489",
+                                      "matches_root":  [
+                                                           null
+                                                       ],
+                                      "evidence_references":  [
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04\\evidence\\event-journal-tests-raw-m04-2.txt",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04e\\artifact-receipt.json",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04e\\event-journal-cargo.jsonl",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04e\\event-journal-evidence.json",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04e\\M04E_HANDOFF.md",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\master\\evidence\\build-storage-current.json",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\master\\evidence\\K-prior-event-journal-cargo.jsonl",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\master\\evidence\\K-prior-event-journal-evidence.json"
+                                                              ],
+                                      "evidence_dependent":  true
+                                  },
+                                  {
+                                      "kind":  "superseded-candidate",
+                                      "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\core-types\\d13427ddf23b7379\\out\\core_types-d13427ddf23b7379.exe",
+                                      "relative_path":  "desktop\\target\\debug\\build\\core-types\\d13427ddf23b7379\\out\\core_types-d13427ddf23b7379.exe",
+                                      "bytes":  10693693,
+                                      "sha256":  "ed2b9451c0ae253dcec6bd963f3ff2c6e4b59c7802d1cf24d61c212030c84194",
+                                      "matches_root":  [
+                                                           null
+                                                       ],
+                                      "evidence_references":  [
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04\\M04_MODULE_REGISTRY.md",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04a\\artifact-receipt.json",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04a\\core-tests-results.json",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04a\\core-types-cargo.jsonl",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04a\\core-types-evidence.json",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04a\\M04A_HANDOFF.md",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04c\\resource-evidence.json",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\master\\evidence\\build-storage-current.json"
+                                                              ],
+                                      "evidence_dependent":  true
+                                  },
+                                  {
+                                      "kind":  "superseded-candidate",
+                                      "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\hft-app\\bf0554dd88ce1f24\\out\\hft_app-bf0554dd88ce1f24.exe",
+                                      "relative_path":  "desktop\\target\\debug\\build\\hft-app\\bf0554dd88ce1f24\\out\\hft_app-bf0554dd88ce1f24.exe",
+                                      "bytes":  41859446,
+                                      "sha256":  "99eeae3cba348f944b1c00c86b7399a6cbfc3bf87a8ea84db3fa8a92f3ab065c",
+                                      "matches_root":  [
+                                                           null
+                                                       ],
+                                      "evidence_references":  [
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04\\hft-app-cargo.jsonl",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04\\hft-app-evidence.json",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\master\\evidence\\build-storage-current.json"
+                                                              ],
+                                      "evidence_dependent":  true
+                                  },
+                                  {
+                                      "kind":  "superseded-candidate",
+                                      "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\hft-app\\af98e889d3af6218\\out\\hft_app-af98e889d3af6218.exe",
+                                      "relative_path":  "desktop\\target\\debug\\build\\hft-app\\af98e889d3af6218\\out\\hft_app-af98e889d3af6218.exe",
+                                      "bytes":  36330656,
+                                      "sha256":  "317eb4c6b343f34d84588900e642325793f2860f0d433da14cf14a9828e4ebd3",
+                                      "matches_root":  [
+                                                           null
+                                                       ],
+                                      "evidence_references":  [
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\master\\evidence\\B-auth-module-tests.txt",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\master\\evidence\\build-storage-current.json"
+                                                              ],
+                                      "evidence_dependent":  true
+                                  },
+                                  {
+                                      "kind":  "superseded-candidate",
+                                      "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\hft-app\\535d8e4019c57757\\out\\emergency_interlock-535d8e4019c57757.exe",
+                                      "relative_path":  "desktop\\target\\debug\\build\\hft-app\\535d8e4019c57757\\out\\emergency_interlock-535d8e4019c57757.exe",
+                                      "bytes":  33271750,
+                                      "sha256":  "dbd92a81870d8c6ceee7580d45415e0cd90ab92b0040ff821b13e8ddc9bb6e76",
+                                      "matches_root":  [
+                                                           null
+                                                       ],
+                                      "evidence_references":  [
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04\\hft-app-cargo.jsonl",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04\\hft-app-evidence.json",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\master\\evidence\\build-storage-current.json"
+                                                              ],
+                                      "evidence_dependent":  true
+                                  },
+                                  {
+                                      "kind":  "superseded-candidate",
+                                      "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\hft-app\\fc49969fd32825db\\out\\hft_app-fc49969fd32825db.exe",
+                                      "relative_path":  "desktop\\target\\debug\\build\\hft-app\\fc49969fd32825db\\out\\hft_app-fc49969fd32825db.exe",
+                                      "bytes":  33299676,
+                                      "sha256":  "97efcfae320c30181f481140e5dc787bf9fc230a6eb25abb0b3622c7301eba12",
+                                      "matches_root":  [
+                                                           null
+                                                       ],
+                                      "evidence_references":  [
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04\\hft-app-cargo.jsonl",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04\\hft-app-evidence.json",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m04\\evidence\\hft-app-control-service-tests-m04-2.txt",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\m05\\evidence\\hft-app-tests-m05-1.txt",
+                                                                  "E:\\Tide-Workspace\\Tide\\reports\\master\\evidence\\build-storage-current.json"
+                                                              ],
+                                      "evidence_dependent":  true
+                                  }
+                              ],
+    "superseded_candidate_count":  12,
+    "superseded_candidate_bytes":  270780816,
+    "required_build_tools":  [
+                                 {
+                                     "kind":  "required-build-tool",
+                                     "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\quote\\5939c4593ab04c23\\out\\build_script_build.exe",
+                                     "relative_path":  "desktop\\target\\debug\\build\\quote\\5939c4593ab04c23\\out\\build_script_build.exe",
+                                     "bytes":  5071947,
+                                     "sha256":  "e6dd6438011dcb0f198e5d6a2fa1c85dad575c71d49c695f82e0febb0e29fe1b",
+                                     "matches_root":  [
+                                                          null
+                                                      ],
+                                     "evidence_references":  {
+
+                                                             },
+                                     "evidence_dependent":  false
+                                 },
+                                 {
+                                     "kind":  "required-build-tool",
+                                     "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\proc-macro2\\00d6b7e86b88001e\\out\\build_script_build.exe",
+                                     "relative_path":  "desktop\\target\\debug\\build\\proc-macro2\\00d6b7e86b88001e\\out\\build_script_build.exe",
+                                     "bytes":  5103107,
+                                     "sha256":  "fce02e9fbeef18ab16430fea914e7ab95a2cef2ab960dfa7c25836e2e8d4a88b",
+                                     "matches_root":  [
+                                                          null
+                                                      ],
+                                     "evidence_references":  {
+
+                                                             },
+                                     "evidence_dependent":  false
+                                 },
+                                 {
+                                     "kind":  "required-build-tool",
+                                     "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\serde_json\\0b73593710b268b1\\out\\build_script_build.exe",
+                                     "relative_path":  "desktop\\target\\debug\\build\\serde_json\\0b73593710b268b1\\out\\build_script_build.exe",
+                                     "bytes":  5068619,
+                                     "sha256":  "0f20f83a1373e894d3e38b7e28f7e8fe406ee5b11221f735e7b72d615601cebe",
+                                     "matches_root":  [
+                                                          null
+                                                      ],
+                                     "evidence_references":  {
+
+                                                             },
+                                     "evidence_dependent":  false
+                                 },
+                                 {
+                                     "kind":  "required-build-tool",
+                                     "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\serde_core\\5bdc8bfbe8866f35\\out\\build_script_build.exe",
+                                     "relative_path":  "desktop\\target\\debug\\build\\serde_core\\5bdc8bfbe8866f35\\out\\build_script_build.exe",
+                                     "bytes":  5100752,
+                                     "sha256":  "5d1c584f3ab1d60a3e983b091ece400e204279c3cefb3c1e752e81375a1d4a74",
+                                     "matches_root":  [
+                                                          null
+                                                      ],
+                                     "evidence_references":  {
+
+                                                             },
+                                     "evidence_dependent":  false
+                                 },
+                                 {
+                                     "kind":  "required-build-tool",
+                                     "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\serde\\5f6ca608332cba09\\out\\build_script_build.exe",
+                                     "relative_path":  "desktop\\target\\debug\\build\\serde\\5f6ca608332cba09\\out\\build_script_build.exe",
+                                     "bytes":  5100752,
+                                     "sha256":  "accb20fe0f209ef7fad75b6901cecabc2575764495a1cc70a2f9ccba42b8abcb",
+                                     "matches_root":  [
+                                                          null
+                                                      ],
+                                     "evidence_references":  {
+
+                                                             },
+                                     "evidence_dependent":  false
+                                 },
+                                 {
+                                     "kind":  "required-build-tool",
+                                     "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\num-traits\\528892a8d92f7c4b\\out\\build_script_build.exe",
+                                     "relative_path":  "desktop\\target\\debug\\build\\num-traits\\528892a8d92f7c4b\\out\\build_script_build.exe",
+                                     "bytes":  5296118,
+                                     "sha256":  "066c2948d6873be814f86b7f7533ca191342df8ae0957e9adc89110923e93dc5",
+                                     "matches_root":  [
+                                                          null
+                                                      ],
+                                     "evidence_references":  {
+
+                                                             },
+                                     "evidence_dependent":  false
+                                 },
+                                 {
+                                     "kind":  "required-build-tool",
+                                     "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\naga\\238229784b4ada1a\\out\\build_script_build.exe",
+                                     "relative_path":  "desktop\\target\\debug\\build\\naga\\238229784b4ada1a\\out\\build_script_build.exe",
+                                     "bytes":  5098705,
+                                     "sha256":  "8528f55255df216fce6df7f569d927e18fceff17d33d44405bfe68d5da33b1b5",
+                                     "matches_root":  [
+                                                          null
+                                                      ],
+                                     "evidence_references":  {
+
+                                                             },
+                                     "evidence_dependent":  false
+                                 },
+                                 {
+                                     "kind":  "required-build-tool",
+                                     "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\parking_lot_core\\e344fba9bf2b6b0a\\out\\build_script_build.exe",
+                                     "relative_path":  "desktop\\target\\debug\\build\\parking_lot_core\\e344fba9bf2b6b0a\\out\\build_script_build.exe",
+                                     "bytes":  5062025,
+                                     "sha256":  "697806517be9f0ed7eaaa40f140bf8d4e117ec35921ea520a293eacbb703b4ee",
+                                     "matches_root":  [
+                                                          null
+                                                      ],
+                                     "evidence_references":  {
+
+                                                             },
+                                     "evidence_dependent":  false
+                                 },
+                                 {
+                                     "kind":  "required-build-tool",
+                                     "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\windows_x86_64_gnu\\0f2cce9a401023b6\\out\\build_script_build.exe",
+                                     "relative_path":  "desktop\\target\\debug\\build\\windows_x86_64_gnu\\0f2cce9a401023b6\\out\\build_script_build.exe",
+                                     "bytes":  5035806,
+                                     "sha256":  "f915556a6e359df948a0872a7ef8a3b97d713410c92b17eabf572076eba0cac7",
+                                     "matches_root":  [
+                                                          null
+                                                      ],
+                                     "evidence_references":  {
+
+                                                             },
+                                     "evidence_dependent":  false
+                                 },
+                                 {
+                                     "kind":  "required-build-tool",
+                                     "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\wgpu-hal\\8e83d3528d2c140a\\out\\build_script_build.exe",
+                                     "relative_path":  "desktop\\target\\debug\\build\\wgpu-hal\\8e83d3528d2c140a\\out\\build_script_build.exe",
+                                     "bytes":  5147863,
+                                     "sha256":  "b15c832100a3e318e71ec2bcbb753fb040369dda6c8f15e721d6219cb3f0a199",
+                                     "matches_root":  [
+                                                          null
+                                                      ],
+                                     "evidence_references":  {
+
+                                                             },
+                                     "evidence_dependent":  false
+                                 },
+                                 {
+                                     "kind":  "required-build-tool",
+                                     "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\wgpu-core\\ebd22af4bea9d093\\out\\build_script_build.exe",
+                                     "relative_path":  "desktop\\target\\debug\\build\\wgpu-core\\ebd22af4bea9d093\\out\\build_script_build.exe",
+                                     "bytes":  5150330,
+                                     "sha256":  "05674afe6cec8527bfe7fc839a67fbe3bf13f38c300bbafe795de5322a994c62",
+                                     "matches_root":  [
+                                                          null
+                                                      ],
+                                     "evidence_references":  {
+
+                                                             },
+                                     "evidence_dependent":  false
+                                 },
+                                 {
+                                     "kind":  "required-build-tool",
+                                     "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\zmij\\e37ede81d7fdff08\\out\\build_script_build.exe",
+                                     "relative_path":  "desktop\\target\\debug\\build\\zmij\\e37ede81d7fdff08\\out\\build_script_build.exe",
+                                     "bytes":  5073662,
+                                     "sha256":  "8904bc7efd607d9d9f82e0d343594550cee96a92055b82c61924cc47d8c3e5d7",
+                                     "matches_root":  [
+                                                          null
+                                                      ],
+                                     "evidence_references":  {
+
+                                                             },
+                                     "evidence_dependent":  false
+                                 },
+                                 {
+                                     "kind":  "required-build-tool",
+                                     "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\zerocopy\\129c98919738bb76\\out\\build_script_build.exe",
+                                     "relative_path":  "desktop\\target\\debug\\build\\zerocopy\\129c98919738bb76\\out\\build_script_build.exe",
+                                     "bytes":  5160067,
+                                     "sha256":  "7f34f701f7e6a10b80e3054d43be8b67b305ebbba602a85b16101e80de2dae37",
+                                     "matches_root":  [
+                                                          null
+                                                      ],
+                                     "evidence_references":  {
+
+                                                             },
+                                     "evidence_dependent":  false
+                                 },
+                                 {
+                                     "kind":  "required-build-tool",
+                                     "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\winit\\d6f3d086dfd2bdd6\\out\\build_script_build.exe",
+                                     "relative_path":  "desktop\\target\\debug\\build\\winit\\d6f3d086dfd2bdd6\\out\\build_script_build.exe",
+                                     "bytes":  5134361,
+                                     "sha256":  "328a78a752b11100afa63a4279dc3c3ede389e8e14ce34b1dffd6b969a0dd6d5",
+                                     "matches_root":  [
+                                                          null
+                                                      ],
+                                     "evidence_references":  {
+
+                                                             },
+                                     "evidence_dependent":  false
+                                 },
+                                 {
+                                     "kind":  "required-build-tool",
+                                     "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\thiserror\\048c2fa30a3b9f5c\\out\\build_script_build.exe",
+                                     "relative_path":  "desktop\\target\\debug\\build\\thiserror\\048c2fa30a3b9f5c\\out\\build_script_build.exe",
+                                     "bytes":  5149552,
+                                     "sha256":  "eb898187751a31163c8023c0ed09065ebf3adb2a0c03cbe17f210e36f28946f4",
+                                     "matches_root":  [
+                                                          null
+                                                      ],
+                                     "evidence_references":  {
+
+                                                             },
+                                     "evidence_dependent":  false
+                                 },
+                                 {
+                                     "kind":  "required-build-tool",
+                                     "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\wgpu\\b374b92e5c46092f\\out\\build_script_build.exe",
+                                     "relative_path":  "desktop\\target\\debug\\build\\wgpu\\b374b92e5c46092f\\out\\build_script_build.exe",
+                                     "bytes":  5242704,
+                                     "sha256":  "40ff0afa0f351e369b9907b1bcd8b4d9fa14b2b9d799e1388c9767963cd55776",
+                                     "matches_root":  [
+                                                          null
+                                                      ],
+                                     "evidence_references":  {
+
+                                                             },
+                                     "evidence_dependent":  false
+                                 },
+                                 {
+                                     "kind":  "required-build-tool",
+                                     "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\unicode-general-category\\f312426f7690540d\\out\\build_script_build.exe",
+                                     "relative_path":  "desktop\\target\\debug\\build\\unicode-general-category\\f312426f7690540d\\out\\build_script_build.exe",
+                                     "bytes":  5149651,
+                                     "sha256":  "efb6bd48fce009f3521e996fd13250f52d14510701c949ceda2e3b87a2c98bef",
+                                     "matches_root":  [
+                                                          null
+                                                      ],
+                                     "evidence_references":  {
+
+                                                             },
+                                     "evidence_dependent":  false
+                                 },
+                                 {
+                                     "kind":  "required-build-tool",
+                                     "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\thiserror\\8b4b237580b66739\\out\\build_script_build.exe",
+                                     "relative_path":  "desktop\\target\\debug\\build\\thiserror\\8b4b237580b66739\\out\\build_script_build.exe",
+                                     "bytes":  5093183,
+                                     "sha256":  "6bced0d0763161ac5702b4aba3e8b1015389103c2548ea87a821406641600bca",
+                                     "matches_root":  [
+                                                          null
+                                                      ],
+                                     "evidence_references":  {
+
+                                                             },
+                                     "evidence_dependent":  false
+                                 },
+                                 {
+                                     "kind":  "required-build-tool",
+                                     "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\libsqlite3-sys\\e33ca8670e58b7de\\out\\build_script_build.exe",
+                                     "relative_path":  "desktop\\target\\debug\\build\\libsqlite3-sys\\e33ca8670e58b7de\\out\\build_script_build.exe",
+                                     "bytes":  7793879,
+                                     "sha256":  "9c48e2596d7050a74d17ec5e67a3a7361866615a13bf47970d25a21be0651a73",
+                                     "matches_root":  [
+                                                          null
+                                                      ],
+                                     "evidence_references":  {
+
+                                                             },
+                                     "evidence_dependent":  false
+                                 },
+                                 {
+                                     "kind":  "required-build-tool",
+                                     "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\crc32fast\\3703257adf6ca99f\\out\\build_script_build.exe",
+                                     "relative_path":  "desktop\\target\\debug\\build\\crc32fast\\3703257adf6ca99f\\out\\build_script_build.exe",
+                                     "bytes":  5073453,
+                                     "sha256":  "93f4306bd41a530c5f49abb944d4a2500d0f429290029d4a84b670121d3e0065",
+                                     "matches_root":  [
+                                                          null
+                                                      ],
+                                     "evidence_references":  {
+
+                                                             },
+                                     "evidence_dependent":  false
+                                 },
+                                 {
+                                     "kind":  "required-build-tool",
+                                     "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\glutin_wgl_sys\\99421913a38dd735\\out\\build_script_build.exe",
+                                     "relative_path":  "desktop\\target\\debug\\build\\glutin_wgl_sys\\99421913a38dd735\\out\\build_script_build.exe",
+                                     "bytes":  9645864,
+                                     "sha256":  "699c94756ca395b3dd942743636247988976bce2e8357968e7c580fad390e50e",
+                                     "matches_root":  [
+                                                          null
+                                                      ],
+                                     "evidence_references":  {
+
+                                                             },
+                                     "evidence_dependent":  false
+                                 },
+                                 {
+                                     "kind":  "required-build-tool",
+                                     "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\generic-array\\0ad82455da9c0499\\out\\build_script_build.exe",
+                                     "relative_path":  "desktop\\target\\debug\\build\\generic-array\\0ad82455da9c0499\\out\\build_script_build.exe",
+                                     "bytes":  5175887,
+                                     "sha256":  "6f6aad66692bca9bc0778d5c689013cb850f375f6021b8317304a0dd822a1c39",
+                                     "matches_root":  [
+                                                          null
+                                                      ],
+                                     "evidence_references":  {
+
+                                                             },
+                                     "evidence_dependent":  false
+                                 },
+                                 {
+                                     "kind":  "required-build-tool",
+                                     "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\ash\\e241713e3dd7c552\\out\\build_script_build.exe",
+                                     "relative_path":  "desktop\\target\\debug\\build\\ash\\e241713e3dd7c552\\out\\build_script_build.exe",
+                                     "bytes":  5029522,
+                                     "sha256":  "9f2827bb11e36f7a0f9c7eae52c9de36b57d226b2a951cdf97905f038aa693a1",
+                                     "matches_root":  [
+                                                          null
+                                                      ],
+                                     "evidence_references":  {
+
+                                                             },
+                                     "evidence_dependent":  false
+                                 },
+                                 {
+                                     "kind":  "required-build-tool",
+                                     "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\ahash\\3aa79b02e5875369\\out\\build_script_build.exe",
+                                     "relative_path":  "desktop\\target\\debug\\build\\ahash\\3aa79b02e5875369\\out\\build_script_build.exe",
+                                     "bytes":  5190024,
+                                     "sha256":  "7510f1145c1a6f163c45f40aa0a0e40c16e94711cff11cd924ba735ed7ef0a98",
+                                     "matches_root":  [
+                                                          null
+                                                      ],
+                                     "evidence_references":  {
+
+                                                             },
+                                     "evidence_dependent":  false
+                                 },
+                                 {
+                                     "kind":  "required-build-tool",
+                                     "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\khronos_api\\0afe99fef07d8762\\out\\build_script_build.exe",
+                                     "relative_path":  "desktop\\target\\debug\\build\\khronos_api\\0afe99fef07d8762\\out\\build_script_build.exe",
+                                     "bytes":  5059514,
+                                     "sha256":  "ea0fb9e98bc94d3b688f69792a12d76fe03320e71886a3d68ce43e9e88b73178",
+                                     "matches_root":  [
+                                                          null
+                                                      ],
+                                     "evidence_references":  {
+
+                                                             },
+                                     "evidence_dependent":  false
+                                 },
+                                 {
+                                     "kind":  "required-build-tool",
+                                     "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\khronos-egl\\a6ee9b4d8fc68f68\\out\\build_script_build.exe",
+                                     "relative_path":  "desktop\\target\\debug\\build\\khronos-egl\\a6ee9b4d8fc68f68\\out\\build_script_build.exe",
+                                     "bytes":  5029522,
+                                     "sha256":  "9f4bbcb46eb1ddaee32380daf52724164abd05bd96cbb0c0a10d1ff88585c2ec",
+                                     "matches_root":  [
+                                                          null
+                                                      ],
+                                     "evidence_references":  {
+
+                                                             },
+                                     "evidence_dependent":  false
+                                 },
+                                 {
+                                     "kind":  "required-build-tool",
+                                     "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\icu_properties_data\\9bd7a96e3bb824a6\\out\\build_script_build.exe",
+                                     "relative_path":  "desktop\\target\\debug\\build\\icu_properties_data\\9bd7a96e3bb824a6\\out\\build_script_build.exe",
+                                     "bytes":  5032899,
+                                     "sha256":  "6dbf777c75da880aeace841c3b496f37105a2a0fda668c5fba8a44b122c781d5",
+                                     "matches_root":  [
+                                                          null
+                                                      ],
+                                     "evidence_references":  {
+
+                                                             },
+                                     "evidence_dependent":  false
+                                 },
+                                 {
+                                     "kind":  "required-build-tool",
+                                     "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\libsqlite3-sys\\81eb2c89591a27ca\\out\\build_script_build.exe",
+                                     "relative_path":  "desktop\\target\\debug\\build\\libsqlite3-sys\\81eb2c89591a27ca\\out\\build_script_build.exe",
+                                     "bytes":  7788202,
+                                     "sha256":  "4d4fc1ddb50266eab3ccdbcd2d78aa804767873be161bd568da9d6b0f007b22b",
+                                     "matches_root":  [
+                                                          null
+                                                      ],
+                                     "evidence_references":  {
+
+                                                             },
+                                     "evidence_dependent":  false
+                                 },
+                                 {
+                                     "kind":  "required-build-tool",
+                                     "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\libm\\f5f2a4ce808e0e26\\out\\build_script_build.exe",
+                                     "relative_path":  "desktop\\target\\debug\\build\\libm\\f5f2a4ce808e0e26\\out\\build_script_build.exe",
+                                     "bytes":  5127117,
+                                     "sha256":  "2e857e1e89bd593fdc099d2f2dab22d1b2e96fb825724f93b25a7a8c24cae877",
+                                     "matches_root":  [
+                                                          null
+                                                      ],
+                                     "evidence_references":  {
+
+                                                             },
+                                     "evidence_dependent":  false
+                                 },
+                                 {
+                                     "kind":  "required-build-tool",
+                                     "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\libc\\b6ba40c2b349e604\\out\\build_script_build.exe",
+                                     "relative_path":  "desktop\\target\\debug\\build\\libc\\b6ba40c2b349e604\\out\\build_script_build.exe",
+                                     "bytes":  5198391,
+                                     "sha256":  "6c3cf8d9db8aa076047c23168fb89b0eb1240004694cd71e7714ef570adeace1",
+                                     "matches_root":  [
+                                                          null
+                                                      ],
+                                     "evidence_references":  {
+
+                                                             },
+                                     "evidence_dependent":  false
+                                 },
+                                 {
+                                     "kind":  "required-build-tool",
+                                     "path":  "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\icu_normalizer_data\\372bdbbe35cb13e8\\out\\build_script_build.exe",
+                                     "relative_path":  "desktop\\target\\debug\\build\\icu_normalizer_data\\372bdbbe35cb13e8\\out\\build_script_build.exe",
+                                     "bytes":  5032899,
+                                     "sha256":  "629d63f9fce20b7249680fc5d4d23546e5cb1d4b8f54fdcbe9105e879c2cf447",
+                                     "matches_root":  [
+                                                          null
+                                                      ],
+                                     "evidence_references":  {
+
+                                                             },
+                                     "evidence_dependent":  false
+                                 }
+                             ],
+    "other_generated_executables":  [
+
+                                    ],
+    "drive_free_bytes":  {
+                             "C":  19005988864,
+                             "E":  3391340544
+                         },
+    "evidence_files_scanned":  236,
+    "baseline":  {
+                     "path":  "E:\\Tide-Workspace\\Tide\\reports\\master\\evidence\\build-storage-current.json",
+                     "generated_at":  "2026-12-19T18:13:59.0664012+05:30",
+                     "total_delta_bytes":  0,
+                     "candidate_delta_bytes":  0,
+                     "candidate_count_delta":  0,
+                     "e_free_delta_bytes":  229376
+                 }
+}

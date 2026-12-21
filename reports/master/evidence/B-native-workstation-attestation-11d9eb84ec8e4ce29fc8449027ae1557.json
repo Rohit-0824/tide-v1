@@ -1,0 +1,16 @@
+﻿{
+    "revision":  "1c5c2087f387e4aeddfcc7c78eead83aef73f379",
+    "verified_at":  "2026-12-19T20:19:18.3745404+05:30",
+    "artifact_sha256":  "B979D89F15D01838A23D57AE4FC274CACB3C174894AA85B831234A205315E53B",
+    "fixture_config_sha256":  "DF964D314EB8A909B44D394FCF493B3BBCF579558159A3E8B0990E5A168AA8C2",
+    "process_id":  37812,
+    "session_id":  1,
+    "process_start":  "2026-12-19T20:14:52.8309496+05:30",
+    "process_title":  "Tide Paper Trading - Simulation UI",
+    "fixture_database_exists":  true,
+    "owner_attestation":  "Actual Windows lock/unlock returned Tide to sign-in with no account panels. Fresh sign-in and explicit Resume were required; all coordinated checks passed.",
+    "windows_audit_query":  "NoMatchingEventsFound,Microsoft.PowerShell.Commands.GetWinEventCommand",
+    "windows_audit_events":  [
+
+                             ]
+}

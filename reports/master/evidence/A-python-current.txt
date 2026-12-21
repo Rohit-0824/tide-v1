@@ -1,0 +1,32 @@
+Python offline tests, no credentials or network
+{'protobuf': '7.36.0', 'websockets': '16.0', 'tzdata': '2025.1'}
+AB896E3FDCF8ACA731AA4193C383D70F7B366F5BD1D4372125B6020B282120F6 E:\Tide-Workspace\Tide\agents\demo.py
+4B86E6184C7438B4DACAD22C358BE23A770818931446F6D87A20E81BDA356B1B E:\Tide-Workspace\Tide\agents\evaluate.py
+4CC8456C147C972A4EC029EE2165F5791061B365B40BA815F627E89376B6E8B3 E:\Tide-Workspace\Tide\agents\test_evaluate.py
+C0D78FB501DDDCB0F51ADFFF1E72F4B4E04DEEE1671BD34809E3046677064B55 E:\Tide-Workspace\Tide\feed\capture.py
+417CFC562D393C8A7CDF655EC04F87CFBF86C9D59A30DCCDB3E5A12FE828701C E:\Tide-Workspace\Tide\feed\test_capture.py
+AC27B867652E6781564874509EF23FEA1B5C080290FA6580D6BE5D87779B651A E:\Tide-Workspace\Tide\feed\wire.py
+test_period (test_evaluate.TestPeriods.test_period) ... ok
+test_win_is_not_return (test_evaluate.TestPeriods.test_win_is_not_return) ... ok
+test_zero_trades (test_evaluate.TestPeriods.test_zero_trades) ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 1.089s
+
+OK
+test_age_regression_and_repeated_snapshot (test_capture.CaptureTest.test_age_regression_and_repeated_snapshot) ... ok
+test_bad_frame_and_symbol (test_capture.CaptureTest.test_bad_frame_and_symbol) ... ok
+test_clock_and_session (test_capture.CaptureTest.test_clock_and_session) ... ok
+test_invalid_levels (test_capture.CaptureTest.test_invalid_levels) ... ok
+test_open_full_snapshot_and_later_close (test_capture.CaptureTest.test_open_full_snapshot_and_later_close) ... ok
+test_private_authorization_and_no_redirect (test_capture.CaptureTest.test_private_authorization_and_no_redirect) ... ok
+test_silence_disconnect_and_redaction (test_capture.CaptureTest.test_silence_disconnect_and_redaction) ... ok
+test_stream_csv (test_capture.CaptureTest.test_stream_csv) ... ok
+test_uri (test_capture.CaptureTest.test_uri) ... ok
+test_wire_and_duplicate (test_capture.CaptureTest.test_wire_and_duplicate) ... ok
+
+----------------------------------------------------------------------
+Ran 10 tests in 0.659s
+
+OK
+agents_exit=0 feed_exit=0

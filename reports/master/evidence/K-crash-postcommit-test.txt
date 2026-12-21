@@ -1,0 +1,12 @@
+﻿COMMAND: oms harness tests::crash_after_commit_preserves_exactly_once_effects --exact --test-threads=1
+OMS_ARTIFACT: E:\Tide-Workspace\Tide\desktop\target\debug\build\oms\42278b30fb8e5347\out\oms-42278b30fb8e5347.exe
+OMS_SHA256: de2368db245cc4770a9124753d7b9b791fd24ce5e9b2b6e03c308254f532e5e0
+CRASH_HELPER: E:\Tide-Workspace\Tide\desktop\target\debug\crash_test_helper.exe
+CRASH_HELPER_SHA256: cbc8b5f1a050061e0cea8f2e889f08218a565933a84a5a146180882f4c9161b3
+EXIT=0
+
+running 1 test
+test tests::crash_after_commit_preserves_exactly_once_effects ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 67 filtered out; finished in 0.19s
+

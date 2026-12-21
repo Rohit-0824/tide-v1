@@ -1,0 +1,2047 @@
+#![forbid(unsafe_code)]
+
+mod backup;
+mod ownership;
+pub use ownership::{checked_u128_to_u64, reject_reparse_components, OwnershipError, OwnershipGuard};
+use core_types::Money;
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::fs::File;
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static CTR: AtomicU64 = AtomicU64::new(1);
+
+fn sql_id(id: u64) -> Result<i64> {
+    i64::try_from(id)
+        .ok()
+        .filter(|id| *id > 0)
+        .ok_or_else(|| JournalError::Constraint(format!("invalid persistent identity: {id}")))
+}
+
+fn sql_id_from(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<u64> {
+    checked_read_id(row.get(column)?)
+}
+
+fn checked_read_id(id: i64) -> rusqlite::Result<u64> {
+    u64::try_from(id).ok().filter(|id| *id > 0)
+        .ok_or(rusqlite::Error::IntegralValueOutOfRange(0, id))
+}
+
+use core_types::fees::{FeeBreakdown, FeePolicyVersion};
+
+pub const SCHEMA_VERSION: i64 = 6;
+pub const MONEY_SCALE: i64 = 100;
+pub const PRICE_SCALE: i64 = 100;
+pub const CLASSIFICATION_SIMULATION_ONLY: &str = "SIMULATION_ONLY";
+
+fn default_classification() -> String {
+    CLASSIFICATION_SIMULATION_ONLY.to_string()
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum JournalError {
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("json error: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("sqlite error: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("journal ownership error: {0}")]
+    Ownership(#[from] OwnershipError),
+    #[error("duplicate event id: {0}")]
+    Duplicate(u64),
+    #[error("not found")]
+    NotFound,
+    #[error("emergency lock engaged")]
+    EmergencyLocked,
+    #[error("insufficient funds")]
+    InsufficientFunds,
+    #[error("invalid schema version: {0}")]
+    BadSchema(i64),
+    #[error("constraint violation: {0}")]
+    Constraint(String),
+    #[error("test-barrier: stdin EOF (parent terminated / pipe closed); transaction rolled back")]
+    BarrierEof,
+    #[error("test-barrier: invalid directive {0:?}; transaction rolled back")]
+    BarrierInvalidInput(String),
+    #[error("test-barrier: timeout waiting for parent directive ({0}s); transaction rolled back")]
+    BarrierTimeout(u64),
+}
+
+pub type Result<T> = std::result::Result<T, JournalError>;
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PersistentEventIdentity(pub u64);
+
+impl PersistentEventIdentity {
+    pub fn new() -> Self {
+        Self::try_new().expect("persistent event identity exhausted")
+    }
+
+    pub fn try_new() -> Result<Self> {
+        CTR.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| {
+            sql_id(id).ok()?;
+            id.checked_add(1)
+        })
+        .map(Self)
+        .map_err(|_| JournalError::Constraint("persistent event identity exhausted".into()))
+    }
+}
+
+impl Default for PersistentEventIdentity {
+    fn default() -> Self {
+        Self(0)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SessionRecord {
+    pub id: u64,
+    pub name: String,
+    #[serde(default)]
+    pub account_id: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AccountRecord {
+    pub id: u64,
+    pub name: String,
+    pub starting_capital: i64,
+    pub cash_balance: i64,
+    pub realized_pnl: i64,
+    pub cumulative_fees: i64,
+    pub reserved_funds: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct OrderRecord {
+    pub id: u64,
+    pub session_id: u64,
+    pub symbol: String,
+    pub qty: i64,
+    pub price: i64,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub side: Option<String>,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+    #[serde(default)]
+    pub filled_qty: i64,
+    #[serde(default)]
+    pub reserved_amount: i64,
+    #[serde(default)]
+    pub created_at_ns: i64,
+    #[serde(default)]
+    pub updated_at_ns: i64,
+    /// Durable marker for an authorized reduce-only exit. Only such an
+    /// order may be recorded as `Accepted` while the emergency latch is set.
+    #[serde(default)]
+    pub reduce_only: Option<bool>,
+    #[serde(default)]
+    pub fee_policy: FeePolicyVersion,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FillRecord {
+    pub id: PersistentEventIdentity,
+    pub order_id: u64,
+    pub qty: i64,
+    pub price: i64,
+    #[serde(default = "default_classification")]
+    pub classification: String,
+    #[serde(default)]
+    pub side: Option<String>,
+    #[serde(default)]
+    pub fee_amount: Option<i64>,
+    #[serde(default)]
+    pub cumulative_qty: Option<i64>,
+    #[serde(default)]
+    pub fee_components: Option<FeeBreakdown>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LedgerEntry {
+    pub id: u64,
+    pub fill_id: u64,
+    pub amount: i64,
+    #[serde(default = "default_classification")]
+    pub classification: String,
+    #[serde(default)]
+    pub fee_amount: Option<i64>,
+    #[serde(default)]
+    pub cash_delta: Option<i64>,
+    #[serde(default)]
+    pub realized_pnl_delta: Option<i64>,
+    #[serde(default)]
+    pub entry_kind: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct OrderStateUpdate {
+    pub order_id: u64,
+    pub status: String,
+    pub filled_qty: i64,
+    pub reserved_amount: i64,
+    pub updated_at_ns: i64,
+}
+
+#[derive(Clone, Debug)]
+pub struct AccountSnapshot {
+    pub account_id: u64,
+    pub cash_balance: i64,
+    pub realized_pnl: i64,
+    pub cumulative_fees: i64,
+    pub reserved_funds: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct IdempotencyRecord {
+    pub scope: String,
+    pub key: String,
+    pub order_id: Option<u64>,
+    pub decision: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LotRecord {
+    pub fill_id: u64,
+    pub session_id: u64,
+    pub account_id: u64,
+    pub symbol: String,
+    pub qty_remaining: i64,
+    pub unit_cost: i64,
+    #[serde(default)]
+    pub extra_cost_qty: i64,
+    pub sequence: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AuditEventRecord {
+    pub id: i64,
+    pub event_type: String,
+    pub payload: String,
+    pub classification: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RiskStateRecord {
+    pub session_id: u64,
+    pub emergency_locked: bool,
+    pub daily_realized_pnl: i64,
+    pub realized_pnl: i64,
+    pub max_peak_equity: i64,
+    pub max_cost_basis_equity: i64,
+    pub cash_balance: i64,
+    pub reserved_funds: i64,
+    pub cumulative_fees: i64,
+}
+
+pub struct EventJournal {
+    conn: Connection,
+    _owner: OwnershipGuard,
+}
+
+impl EventJournal {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref().to_path_buf();
+        let db_path = path.with_extension("sqlite");
+        reject_reparse_components(&db_path)?;
+        if let Some(parent) = db_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(&db_path)?;
+        let canonical = std::fs::canonicalize(&db_path)?;
+        let owner = OwnershipGuard::acquire(&canonical)?;
+        let mut conn = Connection::open(owner.canonical_db())?;
+        conn.pragma_update(None, "journal_mode", "wal")?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.pragma_update(None, "busy_timeout", 5000)?;
+        conn.pragma_update(None, "synchronous", "FULL")?;
+        conn.pragma_update(None, "cache_size", -2000)?;
+        let jm: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
+        if jm.to_lowercase() != "wal" {
+            return Err(JournalError::Constraint(format!("wal not enabled: {}", jm)));
+        }
+        let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0))?;
+        if fk != 1 {
+            return Err(JournalError::Constraint("foreign_keys not enabled".into()));
+        }
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS schema_meta (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)")?;
+        let current: Option<i64> = conn
+            .query_row(
+                "SELECT version FROM schema_meta ORDER BY version DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match current {
+            None | Some(2) => Self::create_schema_v2(&conn)?,
+            Some(1) => Self::migrate_v1_to_v2(&conn)?,
+            // v3 is a supported prior schema: the versioned block below upgrades it.
+            Some(3..=5) => {}
+            Some(SCHEMA_VERSION) => {}
+            Some(v) => return Err(JournalError::BadSchema(v)),
+        }
+        if current != Some(SCHEMA_VERSION) {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let column_exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('risk_state') WHERE name='max_cost_basis_equity')",
+                [],
+                |row| row.get(0),
+            )?;
+            if !column_exists {
+                tx.execute_batch(
+                    "ALTER TABLE risk_state ADD COLUMN max_cost_basis_equity INTEGER NOT NULL DEFAULT 0;
+                     UPDATE risk_state SET max_cost_basis_equity=max_peak_equity;",
+                )?;
+            }
+            let reduce_only_exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('orders') WHERE name='reduce_only')",
+                [], |row| row.get(0))?;
+            if !reduce_only_exists {
+                tx.execute_batch("ALTER TABLE orders ADD COLUMN reduce_only INTEGER NOT NULL DEFAULT 0")?;
+            }
+            let lot_extra_cost_exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('position_lots') WHERE name='extra_cost_qty')",
+                [], |row| row.get(0))?;
+            if !lot_extra_cost_exists {
+                tx.execute_batch(
+                    "ALTER TABLE position_lots ADD COLUMN extra_cost_qty INTEGER NOT NULL DEFAULT 0
+                     CHECK(extra_cost_qty >= 0 AND extra_cost_qty <= qty_remaining);",
+                )?;
+            }
+            Self::add_column_if_missing(
+                &tx, "orders", "fee_policy",
+                "INTEGER NOT NULL DEFAULT 0 CHECK(fee_policy IN (0,1))",
+            )?;
+            Self::add_column_if_missing(&tx, "fills", "fee_components", "TEXT")?;
+            tx.execute(
+                "INSERT OR IGNORE INTO schema_meta (version, applied_at) VALUES (?1, datetime('now'))",
+                params![SCHEMA_VERSION],
+            )?;
+            tx.commit()?;
+        }
+        conn.execute(
+            "INSERT OR IGNORE INTO emergency_lock (id, locked, reason, classification)
+             SELECT 1, COALESCE(MAX(emergency_locked), 0), 'initialized from risk state', 'SIMULATION_ONLY' FROM risk_state",
+            [],
+        )?;
+        let max_fill: i64 = conn
+            .query_row("SELECT COALESCE(MAX(id),0) FROM fills", [], |r| r.get(0))?;
+        if max_fill > 0 {
+            CTR.fetch_max((max_fill as u64).saturating_add(1), Ordering::Relaxed);
+        }
+        Ok(Self { conn, _owner: owner })
+    }
+
+    fn table_columns(conn: &Connection, table: &str) -> Result<HashSet<String>> {
+        let mut stmt = conn.prepare(&format!("PRAGMA table_info({})", table))?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
+        let mut out = HashSet::new();
+        for r in rows {
+            out.insert(r?);
+        }
+        Ok(out)
+    }
+
+    fn add_column_if_missing(
+        conn: &Connection,
+        table: &str,
+        column: &str,
+        decl: &str,
+    ) -> Result<()> {
+        if !Self::table_columns(conn, table)?.contains(column) {
+            conn.execute_batch(&format!(
+                "ALTER TABLE {} ADD COLUMN {} {}",
+                table, column, decl
+            ))?;
+        }
+        Ok(())
+    }
+
+    fn create_aux_tables(conn: &Connection) -> Result<()> {
+        conn.execute_batch(
+            r#"
+        CREATE TABLE IF NOT EXISTS risk_state (
+            session_id INTEGER PRIMARY KEY,
+            emergency_locked INTEGER NOT NULL CHECK(emergency_locked IN (0,1)),
+            daily_realized_pnl INTEGER NOT NULL,
+            realized_pnl INTEGER NOT NULL,
+            max_peak_equity INTEGER NOT NULL,
+            cash_balance INTEGER NOT NULL,
+            reserved_funds INTEGER NOT NULL,
+            cumulative_fees INTEGER NOT NULL,
+            classification TEXT NOT NULL CHECK(classification='SIMULATION_ONLY'),
+            FOREIGN KEY(session_id) REFERENCES sessions(id)
+        );
+        CREATE TABLE IF NOT EXISTS position_lots (
+            fill_id INTEGER PRIMARY KEY,
+            session_id INTEGER NOT NULL,
+            account_id INTEGER NOT NULL,
+            symbol TEXT NOT NULL,
+            qty_remaining INTEGER NOT NULL CHECK(qty_remaining >= 0),
+            unit_cost INTEGER NOT NULL CHECK(unit_cost > 0),
+            sequence INTEGER NOT NULL,
+            classification TEXT NOT NULL CHECK(classification='SIMULATION_ONLY'),
+            FOREIGN KEY(session_id) REFERENCES sessions(id),
+            FOREIGN KEY(fill_id) REFERENCES fills(id)
+        );
+        "#,
+        )?;
+        Ok(())
+    }
+
+    fn migrate_v1_to_v2(conn: &Connection) -> Result<()> {
+        Self::add_column_if_missing(conn, "simulation_accounts", "starting_capital", "INTEGER")?;
+        Self::add_column_if_missing(conn, "simulation_accounts", "cash_balance", "INTEGER")?;
+        Self::add_column_if_missing(conn, "simulation_accounts", "realized_pnl", "INTEGER")?;
+        Self::add_column_if_missing(conn, "simulation_accounts", "cumulative_fees", "INTEGER")?;
+        Self::add_column_if_missing(conn, "simulation_accounts", "reserved_funds", "INTEGER")?;
+        Self::add_column_if_missing(conn, "orders", "side", "TEXT")?;
+        Self::add_column_if_missing(conn, "orders", "idempotency_key", "TEXT")?;
+        Self::add_column_if_missing(conn, "orders", "filled_qty", "INTEGER")?;
+        Self::add_column_if_missing(conn, "orders", "reserved_amount", "INTEGER")?;
+        Self::add_column_if_missing(conn, "orders", "created_at_ns", "INTEGER")?;
+        Self::add_column_if_missing(conn, "orders", "updated_at_ns", "INTEGER")?;
+        Self::add_column_if_missing(conn, "fills", "side", "TEXT")?;
+        Self::add_column_if_missing(conn, "fills", "fee_amount", "INTEGER")?;
+        Self::add_column_if_missing(conn, "fills", "cumulative_qty", "INTEGER")?;
+        Self::add_column_if_missing(conn, "ledger_entries", "fee_amount", "INTEGER")?;
+        Self::add_column_if_missing(conn, "ledger_entries", "cash_delta", "INTEGER")?;
+        Self::add_column_if_missing(conn, "ledger_entries", "realized_pnl_delta", "INTEGER")?;
+        Self::add_column_if_missing(conn, "ledger_entries", "entry_kind", "TEXT")?;
+        Self::add_column_if_missing(conn, "idempotency_keys", "order_id", "INTEGER")?;
+        Self::add_column_if_missing(conn, "idempotency_keys", "decision", "TEXT")?;
+        Self::create_aux_tables(conn)?;
+        Ok(())
+    }
+
+    fn create_schema_v2(conn: &Connection) -> Result<()> {
+        conn.execute_batch(
+            r#"
+        CREATE TABLE IF NOT EXISTS simulation_accounts (
+            id INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            classification TEXT NOT NULL CHECK(classification='SIMULATION_ONLY'),
+            starting_capital INTEGER,
+            cash_balance INTEGER,
+            realized_pnl INTEGER,
+            cumulative_fees INTEGER,
+            reserved_funds INTEGER
+        );
+        CREATE TABLE IF NOT EXISTS sessions (
+            id INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            account_id INTEGER,
+            classification TEXT NOT NULL CHECK(classification='SIMULATION_ONLY'),
+            FOREIGN KEY(account_id) REFERENCES simulation_accounts(id)
+        );
+        CREATE TABLE IF NOT EXISTS orders (
+            id INTEGER PRIMARY KEY,
+            session_id INTEGER NOT NULL,
+            symbol TEXT NOT NULL,
+            qty INTEGER NOT NULL CHECK(qty >= 0),
+            price INTEGER NOT NULL CHECK(price > 0),
+            status TEXT NOT NULL,
+            classification TEXT NOT NULL CHECK(classification='SIMULATION_ONLY'),
+            side TEXT,
+            idempotency_key TEXT,
+            filled_qty INTEGER,
+            reserved_amount INTEGER,
+            created_at_ns INTEGER,
+            updated_at_ns INTEGER,
+            reduce_only INTEGER NOT NULL DEFAULT 0,
+            FOREIGN KEY(session_id) REFERENCES sessions(id)
+        );
+        CREATE TABLE IF NOT EXISTS fills (
+            id INTEGER PRIMARY KEY,
+            order_id INTEGER NOT NULL,
+            qty INTEGER NOT NULL CHECK(qty >= 0),
+            price INTEGER NOT NULL CHECK(price > 0),
+            classification TEXT NOT NULL CHECK(classification='SIMULATION_ONLY'),
+            side TEXT,
+            fee_amount INTEGER,
+            cumulative_qty INTEGER,
+            FOREIGN KEY(order_id) REFERENCES orders(id)
+        );
+        CREATE TABLE IF NOT EXISTS positions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id INTEGER NOT NULL,
+            symbol TEXT NOT NULL,
+            qty INTEGER NOT NULL,
+            classification TEXT NOT NULL CHECK(classification='SIMULATION_ONLY'),
+            FOREIGN KEY(session_id) REFERENCES sessions(id)
+        );
+        CREATE TABLE IF NOT EXISTS ledger_entries (
+            id INTEGER PRIMARY KEY,
+            fill_id INTEGER NOT NULL UNIQUE,
+            amount INTEGER NOT NULL,
+            classification TEXT NOT NULL CHECK(classification='SIMULATION_ONLY'),
+            fee_amount INTEGER,
+            cash_delta INTEGER,
+            realized_pnl_delta INTEGER,
+            entry_kind TEXT,
+            FOREIGN KEY(fill_id) REFERENCES fills(id)
+        );
+        CREATE TABLE IF NOT EXISTS risk_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id INTEGER,
+            description TEXT NOT NULL,
+            classification TEXT NOT NULL CHECK(classification='SIMULATION_ONLY'),
+            FOREIGN KEY(session_id) REFERENCES sessions(id)
+        );
+        CREATE TABLE IF NOT EXISTS emergency_lock (
+            id INTEGER PRIMARY KEY CHECK(id=1),
+            locked INTEGER NOT NULL CHECK(locked IN (0,1)),
+            reason TEXT,
+            classification TEXT NOT NULL CHECK(classification='SIMULATION_ONLY')
+        );
+        CREATE TABLE IF NOT EXISTS audit_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_type TEXT NOT NULL,
+            payload TEXT NOT NULL,
+            classification TEXT NOT NULL CHECK(classification='SIMULATION_ONLY')
+        );
+        CREATE TABLE IF NOT EXISTS idempotency_keys (
+            scope TEXT NOT NULL,
+            key TEXT NOT NULL,
+            order_id INTEGER,
+            decision TEXT,
+            PRIMARY KEY(scope, key)
+        );
+        "#,
+        )?;
+        Self::create_aux_tables(conn)?;
+        Ok(())
+    }
+
+    pub fn record_session(&mut self, s: SessionRecord) -> Result<()> {
+        if s.id == 0 || s.id > i64::MAX as u64 {
+            return Err(JournalError::Constraint(format!(
+                "session_id {} outside positive i64 SQLite identity domain",
+                s.id
+            )));
+        }
+        if let Some(acct) = s.account_id {
+            if acct == 0 || acct > i64::MAX as u64 {
+                return Err(JournalError::Constraint(format!(
+                    "account_id {} outside positive i64 SQLite identity domain",
+                    acct
+                )));
+            }
+        }
+        let existing: Option<(String, Option<i64>)> = self
+            .conn
+            .query_row(
+                "SELECT name, account_id FROM sessions WHERE id=?1",
+                params![s.id as i64],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok();
+        if let Some((name, acct)) = existing {
+            if name != s.name || acct != s.account_id.map(|v| v as i64) {
+                return Err(JournalError::Constraint(
+                    "session identity mismatch on reopen".into(),
+                ));
+            }
+            return Ok(());
+        }
+        self.conn.execute(
+            "INSERT INTO sessions (id, name, account_id, classification) VALUES (?1,?2,?3,'SIMULATION_ONLY')",
+            params![s.id as i64, s.name, s.account_id.map(|v| v as i64)],
+        )?;
+        Ok(())
+    }
+
+    pub fn record_account(&mut self, a: &AccountRecord) -> Result<()> {
+        if a.id == 0 || a.id > i64::MAX as u64 {
+            return Err(JournalError::Constraint(format!(
+                "account_id {} outside positive i64 SQLite identity domain",
+                a.id
+            )));
+        }
+        let existing: Option<i64> = self
+            .conn
+            .query_row("SELECT id FROM simulation_accounts LIMIT 1", [], |r| {
+                r.get(0)
+            })
+            .ok();
+        if let Some(id) = existing {
+            if id != a.id as i64 {
+                return Err(JournalError::Constraint(format!(
+                    "database already bound to simulation account {}",
+                    id
+                )));
+            }
+            let cur = self.load_account()?.ok_or(JournalError::NotFound)?;
+            if cur.starting_capital != a.starting_capital {
+                return Err(JournalError::Constraint(
+                    "starting capital mismatch for existing account".into(),
+                ));
+            }
+            return Ok(());
+        }
+        self.conn.execute(
+            "INSERT INTO simulation_accounts (id, name, classification, starting_capital, cash_balance, realized_pnl, cumulative_fees, reserved_funds) VALUES (?1,?2,'SIMULATION_ONLY',?3,?4,?5,?6,?7)",
+            params![a.id as i64, a.name, a.starting_capital, a.cash_balance, a.realized_pnl, a.cumulative_fees, a.reserved_funds],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_account(&self) -> Result<Option<AccountRecord>> {
+        let row = self.conn.query_row(
+            "SELECT id, name, starting_capital, cash_balance, realized_pnl, cumulative_fees, reserved_funds FROM simulation_accounts LIMIT 1",
+            [], |r| Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+                r.get::<_, Option<i64>>(3)?,
+                r.get::<_, Option<i64>>(4)?,
+                r.get::<_, Option<i64>>(5)?,
+                r.get::<_, Option<i64>>(6)?,
+            )));
+        match row {
+            Ok((id, name, sc, cash, real, fees, reserved)) => {
+                if id <= 0 {
+                    return Err(JournalError::Constraint(format!(
+                        "persisted account_id {} outside positive i64 SQLite identity domain",
+                        id
+                    )));
+                }
+                Ok(Some(AccountRecord {
+                id: id as u64,
+                name,
+                starting_capital: sc.ok_or_else(|| {
+                    JournalError::Constraint("account starting_capital missing (legacy v1)".into())
+                })?,
+                cash_balance: cash.ok_or_else(|| {
+                    JournalError::Constraint("account cash_balance missing (legacy v1)".into())
+                })?,
+                realized_pnl: real.ok_or_else(|| {
+                    JournalError::Constraint("account realized_pnl missing (legacy v1)".into())
+                })?,
+                cumulative_fees: fees.ok_or_else(|| {
+                    JournalError::Constraint("account cumulative_fees missing (legacy v1)".into())
+                })?,
+                reserved_funds: reserved.ok_or_else(|| {
+                    JournalError::Constraint("account reserved_funds missing (legacy v1)".into())
+                })?,
+                }))
+            }
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn apply_account_snapshot_tx(tx: &rusqlite::Transaction, snap: &AccountSnapshot) -> Result<()> {
+        let n = tx.execute(
+            "UPDATE simulation_accounts SET cash_balance=?2, realized_pnl=?3, cumulative_fees=?4, reserved_funds=?5 WHERE id=?1",
+            params![sql_id(snap.account_id)?, snap.cash_balance, snap.realized_pnl, snap.cumulative_fees, snap.reserved_funds])?;
+        if n == 0 {
+            return Err(JournalError::NotFound);
+        }
+        Ok(())
+    }
+
+    pub fn save_account_snapshot(&mut self, snap: &AccountSnapshot) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        Self::apply_account_snapshot_tx(&tx, snap)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn record_order(&mut self, o: OrderRecord) -> Result<()> {
+        self.record_order_and_idempotency(&o, None, None)
+    }
+
+    pub fn record_order_and_idempotency(
+        &mut self,
+        o: &OrderRecord,
+        idem: Option<&IdempotencyRecord>,
+        snap: Option<&AccountSnapshot>,
+    ) -> Result<()> {
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if o.status == "Accepted" && !o.reduce_only.unwrap_or(false) && Self::read_emergency_lock(&tx)? {
+            return Err(JournalError::EmergencyLocked);
+        }
+        let fee_policy = match o.fee_policy {
+            FeePolicyVersion::LegacyShare20V1 => 0,
+            FeePolicyVersion::NseCashIntradayEstimate2026V1 => 1,
+        };
+        tx.execute(
+            "INSERT INTO orders (id, session_id, symbol, qty, price, status, classification, side, idempotency_key, filled_qty, reserved_amount, created_at_ns, updated_at_ns, reduce_only, fee_policy) VALUES (?1,?2,?3,?4,?5,?6,'SIMULATION_ONLY',?7,?8,?9,?10,?11,?12,?13,?14)",
+            params![sql_id(o.id)?, sql_id(o.session_id)?, o.symbol, o.qty, o.price, o.status, o.side, o.idempotency_key, o.filled_qty, o.reserved_amount, o.created_at_ns, o.updated_at_ns, i64::from(o.reduce_only.unwrap_or(false)), fee_policy],
+        )?;
+        if let Some(rec) = idem {
+            tx.execute(
+                "INSERT INTO idempotency_keys (scope, key, order_id, decision) VALUES (?1,?2,?3,?4)",
+                params![rec.scope, rec.key, rec.order_id.map(sql_id).transpose()?, rec.decision])?;
+        }
+        if let Some(s) = snap {
+            Self::apply_account_snapshot_tx(&tx, s)?;
+            Self::apply_risk_reservation_tx(&tx, o.id, s.reserved_funds)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn record_idempotency(&mut self, rec: &IdempotencyRecord) -> Result<()> {
+        let order_id = rec.order_id.map(sql_id).transpose()?;
+        let existing: Option<(Option<i64>, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT order_id, decision FROM idempotency_keys WHERE scope=?1 AND key=?2",
+                params![rec.scope, rec.key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((oid, dec)) = existing {
+            if oid != order_id || dec.as_deref() != Some(rec.decision.as_str()) {
+                return Err(JournalError::Constraint(
+                    "idempotency record mismatch".into(),
+                ));
+            }
+            return Ok(());
+        }
+        self.conn.execute(
+            "INSERT INTO idempotency_keys (scope, key, order_id, decision) VALUES (?1,?2,?3,?4)",
+            params![
+                rec.scope,
+                rec.key,
+                order_id,
+                rec.decision
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_idempotency(&self) -> Result<Vec<IdempotencyRecord>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT scope, key, order_id, decision FROM idempotency_keys")?;
+        let rows = stmt.query_map([], |r| {
+            Ok(IdempotencyRecord {
+                scope: r.get(0)?,
+                key: r.get(1)?,
+                order_id: r.get::<_, Option<i64>>(2)?.map(checked_read_id).transpose()?,
+                decision: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    fn apply_order_update_tx(tx: &rusqlite::Transaction, u: &OrderStateUpdate) -> Result<()> {
+        let n = tx.execute("UPDATE orders SET status=?2, filled_qty=?3, reserved_amount=?4, updated_at_ns=?5 WHERE id=?1",
+            params![sql_id(u.order_id)?, u.status, u.filled_qty, u.reserved_amount, u.updated_at_ns])?;
+        if n == 0 {
+            return Err(JournalError::NotFound);
+        }
+        Ok(())
+    }
+
+    pub fn update_order_state(&mut self, u: &OrderStateUpdate) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        Self::apply_order_update_tx(&tx, u)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn update_order_state_and_account(
+        &mut self,
+        u: &OrderStateUpdate,
+        snap: &AccountSnapshot,
+    ) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        Self::apply_order_update_tx(&tx, u)?;
+        Self::apply_account_snapshot_tx(&tx, snap)?;
+        Self::apply_risk_reservation_tx(&tx, u.order_id, snap.reserved_funds)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn apply_risk_reservation_tx(tx: &rusqlite::Transaction, order_id: u64, reserved: i64) -> Result<()> {
+        tx.execute(
+            "UPDATE risk_state SET reserved_funds=?2
+             WHERE session_id=(SELECT session_id FROM orders WHERE id=?1)",
+            params![sql_id(order_id)?, reserved],
+        )?;
+        Ok(())
+    }
+
+    fn apply_fill_tx(
+        tx: &rusqlite::Transaction,
+        fill: &FillRecord,
+        ledger: &LedgerEntry,
+    ) -> Result<()> {
+        let exists: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM fills WHERE id=?1",
+            params![sql_id(fill.id.0)?],
+            |r| r.get(0),
+        )?;
+        if exists > 0 {
+            return Err(JournalError::Duplicate(fill.id.0));
+        }
+        let policy: i64 = tx.query_row(
+            "SELECT fee_policy FROM orders WHERE id=?1", params![sql_id(fill.order_id)?],
+            |row| row.get(0),
+        )?;
+        if let Some(components) = fill.fee_components {
+            let total = components.total().map(|fee| fee.0);
+            if total.is_none() || total != fill.fee_amount || total != ledger.fee_amount {
+                return Err(JournalError::Constraint("fill fee components do not reconcile".into()));
+            }
+        } else if policy != 0 {
+            return Err(JournalError::Constraint("versioned fill is missing fee components".into()));
+        }
+        let components = fill.fee_components.as_ref().map(serde_json::to_string).transpose()?;
+        tx.execute("INSERT INTO fills (id, order_id, qty, price, classification, side, fee_amount, cumulative_qty, fee_components) VALUES (?1,?2,?3,?4,'SIMULATION_ONLY',?5,?6,?7,?8)",
+            params![sql_id(fill.id.0)?, sql_id(fill.order_id)?, fill.qty, fill.price, fill.side, fill.fee_amount, fill.cumulative_qty, components])?;
+        tx.execute("INSERT INTO ledger_entries (id, fill_id, amount, classification, fee_amount, cash_delta, realized_pnl_delta, entry_kind) VALUES (?1,?2,?3,'SIMULATION_ONLY',?4,?5,?6,?7)",
+            params![sql_id(ledger.id)?, sql_id(fill.id.0)?, ledger.amount, ledger.fee_amount, ledger.cash_delta, ledger.realized_pnl_delta, ledger.entry_kind])?;
+        Ok(())
+    }
+
+    pub fn record_fill_and_ledger(&mut self, fill: FillRecord, ledger: LedgerEntry) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        Self::apply_fill_tx(&tx, &fill, &ledger)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn record_fill_and_ledger_and_update_order(
+        &mut self,
+        fill: &FillRecord,
+        ledger: &LedgerEntry,
+        upd: &OrderStateUpdate,
+        snap: &AccountSnapshot,
+        lots_symbol: &str,
+        lots_for_symbol: &[LotRecord],
+        risk: Option<&RiskStateRecord>,
+    ) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        Self::apply_fill_txn_body(&tx, fill, ledger, upd, snap, lots_symbol, lots_for_symbol, risk)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Shared transaction body for fill+ledger+order+account+lots.
+    /// Used by both the normal path and the test-barrier path.
+    fn apply_fill_txn_body(
+        tx: &rusqlite::Transaction,
+        fill: &FillRecord,
+        ledger: &LedgerEntry,
+        upd: &OrderStateUpdate,
+        snap: &AccountSnapshot,
+        lots_symbol: &str,
+        lots_for_symbol: &[LotRecord],
+        risk: Option<&RiskStateRecord>,
+    ) -> Result<()> {
+        Self::apply_fill_tx(tx, fill, ledger)?;
+        Self::apply_order_update_tx(tx, upd)?;
+        Self::apply_account_snapshot_tx(tx, snap)?;
+        tx.execute(
+            "DELETE FROM position_lots WHERE symbol=?1 AND account_id=?2",
+            params![lots_symbol, sql_id(snap.account_id)?],
+        )?;
+        for lot in lots_for_symbol {
+            if lot.qty_remaining > 0 {
+                tx.execute("INSERT INTO position_lots (fill_id, session_id, account_id, symbol, qty_remaining, unit_cost, sequence, extra_cost_qty, classification) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'SIMULATION_ONLY')",
+                    params![sql_id(lot.fill_id)?, sql_id(lot.session_id)?, sql_id(lot.account_id)?, lot.symbol, lot.qty_remaining, lot.unit_cost, lot.sequence, lot.extra_cost_qty])?;
+            }
+        }
+        if let Some(r) = risk {
+            Self::apply_risk_state_tx(tx, r)?;
+        }
+        Ok(())
+    }
+
+    pub fn save_risk_state(&mut self, s: &RiskStateRecord) -> Result<()> {
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::apply_risk_state_tx(&tx, s)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn apply_risk_state_tx(tx: &rusqlite::Transaction, s: &RiskStateRecord) -> Result<()> {
+        if s.emergency_locked {
+            tx.execute(
+                "UPDATE emergency_lock SET locked=1, reason='account protection' WHERE id=1 AND locked=0",
+                [],
+            )?;
+        }
+        let locked = s.emergency_locked || Self::read_emergency_lock(tx)?;
+        tx.execute(
+            "INSERT INTO risk_state (session_id, emergency_locked, daily_realized_pnl, realized_pnl, max_peak_equity, cash_balance, reserved_funds, cumulative_fees, max_cost_basis_equity, classification)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,'SIMULATION_ONLY')
+             ON CONFLICT(session_id) DO UPDATE SET
+                 emergency_locked=MAX(risk_state.emergency_locked, excluded.emergency_locked),
+                 daily_realized_pnl=excluded.daily_realized_pnl, realized_pnl=excluded.realized_pnl,
+                 max_peak_equity=MAX(risk_state.max_peak_equity, excluded.max_peak_equity),
+                 max_cost_basis_equity=MAX(risk_state.max_cost_basis_equity, excluded.max_cost_basis_equity),
+                 cash_balance=excluded.cash_balance, reserved_funds=excluded.reserved_funds,
+                 cumulative_fees=excluded.cumulative_fees",
+            params![sql_id(s.session_id)?, i64::from(locked), s.daily_realized_pnl, s.realized_pnl, s.max_peak_equity, s.cash_balance, s.reserved_funds, s.cumulative_fees, s.max_cost_basis_equity])?;
+        Ok(())
+    }
+
+    pub fn load_emergency_lock(&self) -> Result<bool> {
+        Self::read_emergency_lock(&self.conn)
+    }
+
+    fn read_emergency_lock(conn: &Connection) -> Result<bool> {
+        let locked: i64 = conn.query_row(
+            "SELECT locked FROM emergency_lock WHERE id=1",
+            [], |r| r.get(0))?;
+        Ok(locked != 0)
+    }
+
+    /// Latch emergency intent on an existing journal without opening an account writer.
+    pub fn request_emergency_stop(db_path: &Path) -> Result<()> {
+        reject_reparse_components(db_path)?;
+        let file = File::open(db_path)?;
+        ownership::require_single_link(&file)?;
+        let canonical = std::fs::canonicalize(db_path)?;
+        let mut conn = Connection::open_with_flags(canonical, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.pragma_update(None, "synchronous", "FULL")?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version: i64 = tx.query_row("SELECT MAX(version) FROM schema_meta", [], |r| r.get(0))?;
+        if !(2..=SCHEMA_VERSION).contains(&version) {
+            return Err(JournalError::BadSchema(version));
+        }
+        let updated = tx.execute(
+            "UPDATE emergency_lock SET locked=1, reason=CASE WHEN locked=0 THEN 'external emergency request' ELSE reason END WHERE id=1",
+            [],
+        )?;
+        if updated != 1 {
+            return Err(JournalError::NotFound);
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Clears the durable emergency latch after explicit operator authorization.
+    /// Reconciliation is the caller's (OMS) responsibility; this records the
+    /// reason and an audit event in one IMMEDIATE transaction. Never called
+    /// automatically: no restart or strategy path may unlock.
+    pub fn release_emergency_lock(&mut self, reason: &str) -> Result<()> {
+        self.release_emergency_lock_if(reason, || true)
+    }
+
+    pub fn release_emergency_lock_if(
+        &mut self,
+        reason: &str,
+        still_authorized: impl Fn() -> bool,
+    ) -> Result<()> {
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "UPDATE emergency_lock SET locked=0, reason=?1 WHERE id=1",
+            params![reason],
+        )?;
+        // The latch is global; the per-session mirror only ratchets upward during
+        // saves, so an authorized unlock must clear it in the same transaction or
+        // recovery would re-latch from the stale mirror.
+        tx.execute("UPDATE risk_state SET emergency_locked=0", [])?;
+        tx.execute(
+            "INSERT INTO audit_events (event_type, payload, classification) VALUES ('emergency_lock_released', ?1, 'SIMULATION_ONLY')",
+            params![reason],
+        )?;
+        if !still_authorized() {
+            return Err(JournalError::Constraint("unlock authorization expired".into()));
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn load_risk_state(&self, session_id: u64) -> Result<Option<RiskStateRecord>> {
+        let row = self.conn.query_row(
+            "SELECT session_id, emergency_locked, daily_realized_pnl, realized_pnl, max_peak_equity, cash_balance, reserved_funds, cumulative_fees, max_cost_basis_equity FROM risk_state WHERE session_id=?1",
+            params![sql_id(session_id)?], |r| Ok(RiskStateRecord {
+                session_id: sql_id_from(r, 0)?,
+                emergency_locked: r.get::<_, i64>(1)? != 0,
+                daily_realized_pnl: r.get(2)?,
+                realized_pnl: r.get(3)?,
+                max_peak_equity: r.get(4)?,
+                cash_balance: r.get(5)?,
+                reserved_funds: r.get(6)?,
+                cumulative_fees: r.get(7)?,
+                max_cost_basis_equity: r.get(8)?,
+            }));
+        match row {
+            Ok(v) => Ok(Some(v)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub fn record_audit(&mut self, event_type: &str, payload: &str) -> Result<()> {
+        self.conn.execute("INSERT INTO audit_events (event_type, payload, classification) VALUES (?1,?2,'SIMULATION_ONLY')", params![event_type, payload])?;
+        Ok(())
+    }
+
+    pub fn load_audit_events(&self, limit: usize) -> Result<Vec<AuditEventRecord>> {
+        let bounded = limit.max(1);
+        let mut stmt = self.conn.prepare("SELECT id, event_type, payload, classification FROM audit_events ORDER BY id DESC LIMIT ?1")?;
+        let rows = stmt.query_map(params![bounded as i64], |r| {
+            Ok(AuditEventRecord {
+                id: r.get(0)?,
+                event_type: r.get(1)?,
+                payload: r.get(2)?,
+                classification: r.get(3)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        out.reverse();
+        Ok(out)
+    }
+
+    pub fn load_lots(&self) -> Result<Vec<LotRecord>> {
+        let mut stmt = self.conn.prepare("SELECT fill_id, session_id, account_id, symbol, qty_remaining, unit_cost, sequence, extra_cost_qty FROM position_lots ORDER BY sequence")?;
+        let rows = stmt.query_map([], |r| {
+            Ok(LotRecord {
+                fill_id: sql_id_from(r, 0)?,
+                session_id: sql_id_from(r, 1)?,
+                account_id: sql_id_from(r, 2)?,
+                symbol: r.get(3)?,
+                qty_remaining: r.get(4)?,
+                unit_cost: r.get(5)?,
+                sequence: r.get(6)?,
+                extra_cost_qty: r.get(7)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn load_sessions(&self) -> Result<Vec<SessionRecord>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, name, account_id FROM sessions")?;
+        let rows = stmt.query_map([], |r| {
+            Ok(SessionRecord {
+                id: sql_id_from(r, 0)?,
+                name: r.get(1)?,
+                account_id: r.get::<_, Option<i64>>(2)?.map(checked_read_id).transpose()?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+    pub fn load_orders(&self) -> Result<Vec<OrderRecord>> {
+        let mut stmt = self.conn.prepare("SELECT id, session_id, symbol, qty, price, status, side, idempotency_key, filled_qty, reserved_amount, created_at_ns, updated_at_ns, reduce_only, fee_policy FROM orders ORDER BY id")?;
+        let rows = stmt.query_map([], |r| {
+            Ok(OrderRecord {
+                id: sql_id_from(r, 0)?,
+                session_id: sql_id_from(r, 1)?,
+                symbol: r.get(2)?,
+                qty: r.get(3)?,
+                price: r.get(4)?,
+                status: r.get(5)?,
+                side: r.get(6)?,
+                idempotency_key: r.get(7)?,
+                filled_qty: r.get::<_, Option<i64>>(8)?.unwrap_or(0),
+                reserved_amount: r.get::<_, Option<i64>>(9)?.unwrap_or(0),
+                created_at_ns: r.get::<_, Option<i64>>(10)?.unwrap_or(0),
+                updated_at_ns: r.get::<_, Option<i64>>(11)?.unwrap_or(0),
+                reduce_only: r.get::<_, Option<i64>>(12)?.map(|v| v != 0),
+                fee_policy: match r.get::<_, i64>(13)? {
+                    0 => FeePolicyVersion::LegacyShare20V1,
+                    1 => FeePolicyVersion::NseCashIntradayEstimate2026V1,
+                    version => return Err(rusqlite::Error::IntegralValueOutOfRange(13, version)),
+                },
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+    pub fn load_fills(&self) -> Result<Vec<FillRecord>> {
+        let mut stmt = self.conn.prepare("SELECT id, order_id, qty, price, side, fee_amount, cumulative_qty, fee_components FROM fills ORDER BY id")?;
+        let rows = stmt.query_map([], |r| {
+            Ok(FillRecord {
+                id: PersistentEventIdentity(sql_id_from(r, 0)?),
+                order_id: sql_id_from(r, 1)?,
+                qty: r.get(2)?,
+                price: r.get(3)?,
+                classification: "SIMULATION_ONLY".into(),
+                side: r.get(4)?,
+                fee_amount: r.get(5)?,
+                cumulative_qty: r.get(6)?,
+                fee_components: r.get::<_, Option<String>>(7)?
+                    .map(|value| serde_json::from_str(&value))
+                    .transpose()
+                    .map_err(|error| rusqlite::Error::FromSqlConversionFailure(7, rusqlite::types::Type::Text, Box::new(error)))?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+    pub fn load_ledger(&self) -> Result<Vec<LedgerEntry>> {
+        let mut stmt = self.conn.prepare("SELECT id, fill_id, amount, fee_amount, cash_delta, realized_pnl_delta, entry_kind FROM ledger_entries ORDER BY id")?;
+        let rows = stmt.query_map([], |r| {
+            Ok(LedgerEntry {
+                id: sql_id_from(r, 0)?,
+                fill_id: sql_id_from(r, 1)?,
+                amount: r.get(2)?,
+                classification: "SIMULATION_ONLY".into(),
+                fee_amount: r.get(3)?,
+                cash_delta: r.get(4)?,
+                realized_pnl_delta: r.get(5)?,
+                entry_kind: r.get::<_, Option<String>>(6)?.unwrap_or_default(),
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn import_legacy_jsonl(&mut self, legacy_path: impl AsRef<Path>) -> Result<usize> {
+        let p = legacy_path.as_ref();
+        if !p.exists() {
+            return Ok(0);
+        }
+        let f = File::open(p)?;
+        let mut seen: HashSet<u64> = self.load_fills()?.iter().map(|x| x.id.0).collect();
+        let mut count = 0usize;
+        for line in BufReader::new(f).lines() {
+            let line = line?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            if let Ok(crate::JournalEntry::Fill(fill)) =
+                serde_json::from_str::<crate::JournalEntry>(&line)
+            {
+                if seen.contains(&fill.id.0) {
+                    continue;
+                }
+                let order_exists: i64 = self
+                    .conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM orders WHERE id=?1",
+                        params![sql_id(fill.order_id)?],
+                        |r| r.get(0),
+                    )?;
+                if order_exists == 0 {
+                    continue;
+                }
+                self.conn.execute("INSERT INTO fills (id, order_id, qty, price, classification) VALUES (?1,?2,?3,?4,'SIMULATION_ONLY')",
+                    params![sql_id(fill.id.0)?, sql_id(fill.order_id)?, fill.qty, fill.price])?;
+                seen.insert(fill.id.0);
+                CTR.fetch_max(fill.id.0 + 1, Ordering::Relaxed);
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind")]
+pub enum JournalEntry {
+    Session(SessionRecord),
+    Order(OrderRecord),
+    Fill(FillRecord),
+    Ledger(LedgerEntry),
+}
+
+pub fn ledger_delta(price: i64, qty: i64) -> Option<Money> {
+    Money(price).checked_mul_i64(qty)
+}
+
+#[cfg(feature = "test-utils")]
+pub mod test_failure_injection {
+    use super::*;
+    use std::cell::RefCell;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static FAIL_AT_FILL_TX: AtomicBool = AtomicBool::new(false);
+    static FAIL_AT_ORDER_TX: AtomicBool = AtomicBool::new(false);
+    static FAIL_AT_ORDER_UPDATE_TX: AtomicBool = AtomicBool::new(false);
+    thread_local! {
+        static FAIL_AT_FILL_TX_LOCAL: RefCell<bool> = RefCell::new(false);
+        static FAIL_AT_ORDER_TX_LOCAL: RefCell<bool> = RefCell::new(false);
+        static FAIL_AT_ORDER_UPDATE_TX_LOCAL: RefCell<bool> = RefCell::new(false);
+    }
+
+    pub fn set_fail_at_fill_tx(fail: bool) {
+        FAIL_AT_FILL_TX.store(fail, Ordering::Relaxed);
+        FAIL_AT_FILL_TX_LOCAL.with(|f| *f.borrow_mut() = fail);
+    }
+
+    pub fn set_fail_at_order_tx(fail: bool) {
+        FAIL_AT_ORDER_TX.store(fail, Ordering::Relaxed);
+        FAIL_AT_ORDER_TX_LOCAL.with(|f| *f.borrow_mut() = fail);
+    }
+
+    pub fn set_fail_at_order_update_tx(fail: bool) {
+        FAIL_AT_ORDER_UPDATE_TX.store(fail, Ordering::Relaxed);
+        FAIL_AT_ORDER_UPDATE_TX_LOCAL.with(|f| *f.borrow_mut() = fail);
+    }
+
+    pub fn clear_all_failures() {
+        FAIL_AT_FILL_TX.store(false, Ordering::Relaxed);
+        FAIL_AT_ORDER_TX.store(false, Ordering::Relaxed);
+        FAIL_AT_ORDER_UPDATE_TX.store(false, Ordering::Relaxed);
+        FAIL_AT_FILL_TX_LOCAL.with(|f| *f.borrow_mut() = false);
+        FAIL_AT_ORDER_TX_LOCAL.with(|f| *f.borrow_mut() = false);
+        FAIL_AT_ORDER_UPDATE_TX_LOCAL.with(|f| *f.borrow_mut() = false);
+    }
+
+    fn should_fail_fill_tx() -> bool {
+        FAIL_AT_FILL_TX.load(Ordering::Relaxed) || FAIL_AT_FILL_TX_LOCAL.with(|f| *f.borrow())
+    }
+
+    fn should_fail_order_tx() -> bool {
+        FAIL_AT_ORDER_TX.load(Ordering::Relaxed) || FAIL_AT_ORDER_TX_LOCAL.with(|f| *f.borrow())
+    }
+
+    fn should_fail_order_update_tx() -> bool {
+        FAIL_AT_ORDER_UPDATE_TX.load(Ordering::Relaxed) || FAIL_AT_ORDER_UPDATE_TX_LOCAL.with(|f| *f.borrow())
+    }
+
+    pub trait EventJournalExt {
+        fn record_fill_and_ledger_and_update_order_with_fail(
+            &mut self,
+            fill: &FillRecord,
+            ledger: &LedgerEntry,
+            upd: &OrderStateUpdate,
+            snap: &AccountSnapshot,
+            lots_symbol: &str,
+            lots_for_symbol: &[LotRecord],
+            risk: Option<&RiskStateRecord>,
+        ) -> Result<()>;
+
+        fn record_order_and_idempotency_with_fail(
+            &mut self,
+            o: &OrderRecord,
+            idem: Option<&IdempotencyRecord>,
+            snap: Option<&AccountSnapshot>,
+        ) -> Result<()>;
+
+        fn update_order_state_and_account_with_fail(
+            &mut self,
+            upd: &OrderStateUpdate,
+            snap: &AccountSnapshot,
+        ) -> Result<()>;
+    }
+
+    impl EventJournalExt for EventJournal {
+        fn record_fill_and_ledger_and_update_order_with_fail(
+            &mut self,
+            fill: &FillRecord,
+            ledger: &LedgerEntry,
+            upd: &OrderStateUpdate,
+            snap: &AccountSnapshot,
+            lots_symbol: &str,
+            lots_for_symbol: &[LotRecord],
+            risk: Option<&RiskStateRecord>,
+        ) -> Result<()> {
+            if should_fail_fill_tx() {
+                return Err(JournalError::Constraint(
+                    "injected failure at fill transaction".into(),
+                ));
+            }
+            self.record_fill_and_ledger_and_update_order(
+                fill,
+                ledger,
+                upd,
+                snap,
+                lots_symbol,
+                lots_for_symbol,
+                risk,
+            )
+        }
+
+        fn record_order_and_idempotency_with_fail(
+            &mut self,
+            o: &OrderRecord,
+            idem: Option<&IdempotencyRecord>,
+            snap: Option<&AccountSnapshot>,
+        ) -> Result<()> {
+            if should_fail_order_tx() {
+                return Err(JournalError::Constraint(
+                    "injected failure at order transaction".into(),
+                ));
+            }
+            self.record_order_and_idempotency(o, idem, snap)
+        }
+
+        fn update_order_state_and_account_with_fail(
+            &mut self,
+            upd: &OrderStateUpdate,
+            snap: &AccountSnapshot,
+        ) -> Result<()> {
+            if should_fail_order_update_tx() {
+                return Err(JournalError::Constraint(
+                    "injected failure at order update transaction".into(),
+                ));
+            }
+            self.update_order_state_and_account(upd, snap)
+        }
+    }
+}
+
+#[cfg(feature = "test-barrier")]
+pub mod test_barrier {
+    use super::*;
+    use std::io::{self, Write};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    static BARRIER_ENABLED: AtomicBool = AtomicBool::new(false);
+
+    /// Barrier wait deadline in seconds. The parent-side test enforces its own
+    /// bounded timeout; this is the child-side backstop.
+    const BARRIER_TIMEOUT_SECS: u64 = 30;
+
+    pub fn enable_barrier() {
+        BARRIER_ENABLED.store(true, Ordering::Relaxed);
+    }
+
+    pub fn disable_barrier() {
+        BARRIER_ENABLED.store(false, Ordering::Relaxed);
+    }
+
+    fn is_barrier_enabled() -> bool {
+        BARRIER_ENABLED.load(Ordering::Relaxed)
+    }
+
+    /// Executes the shared production fill transaction body (`apply_fill_txn_body`)
+    /// and pauses at the barrier point (after all writes, before commit) if the
+    /// `test-barrier` feature is enabled. This is the single production txn/commit
+    /// path, gated behind an explicit opt-in feature; it is not a separate code path.
+    ///
+    /// Barrier protocol:
+    /// - Enabled: prints "BARRIER_READY", flushes stdout, blocks on stdin.
+    ///   - "COMMIT\n" -> commits the production transaction, returns Ok.
+    ///   - EOF / read error (parent terminated or pipe closed) -> rollback, explicit Err.
+    ///   - any other input -> rollback, explicit Err.
+    ///   - deadline exceeded -> rollback, explicit Err.
+    /// - Disabled: normal commit, returns Ok.
+    pub fn execute_fill_txn_with_barrier(
+        journal: &mut EventJournal,
+        fill: &FillRecord,
+        ledger: &LedgerEntry,
+        upd: &OrderStateUpdate,
+        snap: &AccountSnapshot,
+        lots_symbol: &str,
+        lots_for_symbol: &[LotRecord],
+        risk: Option<&RiskStateRecord>,
+    ) -> Result<()> {
+        let tx = journal.conn.transaction()?;
+        EventJournal::apply_fill_txn_body(&tx, fill, ledger, upd, snap, lots_symbol, lots_for_symbol, risk)?;
+
+        if is_barrier_enabled() {
+            println!("BARRIER_READY");
+            io::stdout().flush()?;
+            let (signal_tx, signal_rx) = mpsc::sync_channel(1);
+            std::thread::spawn(move || {
+                let mut line = String::new();
+                let received = io::stdin().read_line(&mut line).map(|len| (len, line));
+                let _ = signal_tx.send(received);
+            });
+            match signal_rx.recv_timeout(Duration::from_secs(BARRIER_TIMEOUT_SECS)) {
+                Ok(Ok((len, line))) if len > 0 && line.trim() == "COMMIT" => {}
+                Ok(Ok((len, line))) if len > 0 => {
+                    return Err(JournalError::BarrierInvalidInput(line.trim().to_owned()));
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    return Err(JournalError::BarrierTimeout(BARRIER_TIMEOUT_SECS));
+                }
+                _ => return Err(JournalError::BarrierEof),
+            }
+        }
+        tx.commit()?;
+        // Optional post-commit barrier: the transaction is already durable, so
+        // the parent can terminate this process before derived state is
+        // synchronized and verify exactly-once recovery from the journal.
+        if is_barrier_enabled() && std::env::var("TIDE_BARRIER_POST_COMMIT").is_ok() {
+            println!("BARRIER_POST_COMMIT");
+            io::stdout().flush()?;
+            let (signal_tx, signal_rx) = mpsc::sync_channel(1);
+            std::thread::spawn(move || {
+                let mut line = String::new();
+                let received = io::stdin().read_line(&mut line).map(|len| (len, line));
+                let _ = signal_tx.send(received);
+            });
+            // EOF, timeout or any directive: the commit already happened, so
+            // returning normally is the only honest outcome.
+            let _ = signal_rx.recv_timeout(Duration::from_secs(BARRIER_TIMEOUT_SECS));
+        }
+        Ok(())
+    }
+
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    fn tmpdb() -> PathBuf {
+        let unique = format!(
+            "ej-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        std::env::temp_dir().join(unique).join("j.jsonl")
+    }
+    fn cleanup(p: &Path) {
+        if let Some(parent) = p.parent() {
+            let _ = std::fs::remove_dir_all(parent);
+        }
+    }
+    #[test]
+    fn online_backup_and_restore_preserve_committed_financial_state() {
+        let path = tmpdb();
+        let backup = path.with_file_name("backup.sqlite");
+        let restored = path.with_file_name("restored.sqlite");
+        let mut journal = EventJournal::open(&path).unwrap();
+        journal.record_account(&AccountRecord {
+            id: 42, name: "owner".into(), starting_capital: 100_000,
+            cash_balance: 100_000, realized_pnl: 0, cumulative_fees: 0, reserved_funds: 0,
+        }).unwrap();
+        journal.record_session(SessionRecord {
+            id: 7, name: "paper".into(), account_id: Some(42),
+        }).unwrap();
+        journal.record_order_and_idempotency(&OrderRecord {
+            id: 11, session_id: 7, symbol: "TCS".into(), qty: 10, price: 100,
+            status: "Accepted".into(), side: Some("Buy".into()),
+            idempotency_key: Some("intent-1".into()), filled_qty: 0,
+             reserved_amount: 1023, created_at_ns: 1, updated_at_ns: 1, reduce_only: None,
+             fee_policy: FeePolicyVersion::NseCashIntradayEstimate2026V1,
+        }, Some(&IdempotencyRecord {
+            scope: "paper".into(), key: "intent-1".into(), order_id: Some(11),
+            decision: "Accepted".into(),
+        }), Some(&AccountSnapshot {
+            account_id: 42, cash_balance: 100_000, realized_pnl: 0,
+            cumulative_fees: 0, reserved_funds: 1023,
+        })).unwrap();
+        let fill = PersistentEventIdentity::new();
+        journal.record_fill_and_ledger_and_update_order(
+            &FillRecord { id: fill, order_id: 11, qty: 10, price: 100,
+                classification: CLASSIFICATION_SIMULATION_ONLY.into(), side: Some("Buy".into()),
+                 fee_amount: Some(23), cumulative_qty: Some(10), fee_components: Some(FeeBreakdown {
+                     brokerage: core_types::Money(23), ..FeeBreakdown::default()
+                 }) },
+            &LedgerEntry { id: fill.0, fill_id: fill.0, amount: 1000,
+                classification: CLASSIFICATION_SIMULATION_ONLY.into(), fee_amount: Some(23),
+                cash_delta: Some(-1023), realized_pnl_delta: Some(0), entry_kind: "Fill".into() },
+            &OrderStateUpdate { order_id: 11, status: "Filled".into(), filled_qty: 10,
+                reserved_amount: 0, updated_at_ns: 2 },
+            &AccountSnapshot { account_id: 42, cash_balance: 98_977, realized_pnl: 0,
+                cumulative_fees: 23, reserved_funds: 0 },
+            "TCS", &[LotRecord { fill_id: fill.0, session_id: 7, account_id: 42,
+                symbol: "TCS".into(), qty_remaining: 10, unit_cost: 102, sequence: 1, extra_cost_qty: 3 }],
+            Some(&RiskStateRecord { session_id: 7, emergency_locked: true,
+                daily_realized_pnl: 0, realized_pnl: 0, max_peak_equity: 100_000,
+                max_cost_basis_equity: 100_000, cash_balance: 98_977,
+                reserved_funds: 0, cumulative_fees: 23 }),
+        ).unwrap();
+        assert!(journal.load_emergency_lock().unwrap());
+        journal.backup_to(&backup).unwrap();
+        assert!(journal.backup_to(&backup).is_err());
+        assert!(journal.backup_to(&path.with_extension("sqlite")).is_err());
+        // Confirm the backup represents its own committed generation even if
+        // the live journal changes afterward.
+        journal.release_emergency_lock("authorized test recovery").unwrap();
+        assert!(!journal.load_emergency_lock().unwrap());
+        EventJournal::restore_to_new(&backup, &restored).unwrap();
+        assert!(EventJournal::restore_to_new(&backup, &restored).is_err());
+        let reopened = EventJournal::open(&restored).unwrap();
+        assert!(reopened.load_emergency_lock().unwrap());
+        let account = reopened.load_account().unwrap().unwrap();
+        assert_eq!((account.id, account.cash_balance, account.cumulative_fees, account.reserved_funds), (42, 98_977, 23, 0));
+        let lot = &reopened.load_lots().unwrap()[0];
+        assert_eq!((lot.fill_id, lot.qty_remaining, lot.unit_cost, lot.extra_cost_qty), (fill.0, 10, 102, 3));
+        let order = &reopened.load_orders().unwrap()[0];
+        assert_eq!((order.id, order.status.as_str(), order.filled_qty, order.reserved_amount), (11, "Filled", 10, 0));
+        assert_eq!(order.fee_policy, FeePolicyVersion::NseCashIntradayEstimate2026V1);
+        let restored_fill = &reopened.load_fills().unwrap()[0];
+        assert_eq!(restored_fill.id, fill);
+        assert_eq!(restored_fill.fee_components.unwrap().total(), Some(core_types::Money(23)));
+        assert_eq!(reopened.load_ledger().unwrap()[0].cash_delta, Some(-1023));
+        assert_eq!(reopened.load_idempotency().unwrap()[0].key, "intent-1");
+        assert!(reopened.load_risk_state(7).unwrap().unwrap().emergency_locked);
+        drop(reopened);
+        drop(journal);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn invalid_backup_is_rejected_before_creating_restore() {
+        let path = tmpdb();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let backup = path.with_file_name("invalid.sqlite");
+        let destination = path.with_file_name("restore.sqlite");
+        std::fs::write(&backup, b"not a database").unwrap();
+        assert!(EventJournal::restore_to_new(&backup, &destination).is_err());
+        assert!(!destination.exists());
+        cleanup(&path);
+    }
+
+    #[test]
+    fn schema_reopen() {
+        let p = tmpdb();
+        {
+            let _ = EventJournal::open(&p).unwrap();
+        }
+        let _ = EventJournal::open(&p).unwrap();
+        cleanup(&p);
+    }
+    #[test]
+    fn wal_verify() {
+        let p = tmpdb();
+        let j = EventJournal::open(&p).unwrap();
+        let m: String = j
+            .conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(m.to_lowercase(), "wal");
+        cleanup(&p);
+    }
+    #[test]
+    fn dup_fill() {
+        let p = tmpdb();
+        let mut j = EventJournal::open(&p).unwrap();
+        let fid = PersistentEventIdentity::new();
+        let oid = PersistentEventIdentity::new().0;
+        j.record_session(SessionRecord {
+            id: PersistentEventIdentity::new().0,
+            name: "s".into(),
+            account_id: None,
+        })
+        .unwrap();
+        let _ = (fid, oid);
+        cleanup(&p);
+    }
+    #[test]
+    fn schema_v1_migrates_to_current_version() {
+        let p = tmpdb();
+        let db_path = p.with_extension("sqlite");
+        if let Some(parent) = db_path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch(r#"
+            CREATE TABLE schema_meta (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
+            INSERT INTO schema_meta (version, applied_at) VALUES (1, '2026-01-01');
+            CREATE TABLE simulation_accounts (id INTEGER PRIMARY KEY, name TEXT NOT NULL, classification TEXT NOT NULL);
+            CREATE TABLE sessions (id INTEGER PRIMARY KEY, name TEXT NOT NULL, account_id INTEGER, classification TEXT NOT_NULL);
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, session_id INTEGER NOT NULL, symbol TEXT NOT_NULL, qty INTEGER NOT_NULL, price INTEGER NOT_NULL, status TEXT NOT_NULL, classification TEXT NOT_NULL);
+            CREATE TABLE fills (id INTEGER PRIMARY KEY, order_id INTEGER NOT_NULL, qty INTEGER NOT_NULL, price INTEGER NOT_NULL, classification TEXT NOT_NULL);
+            CREATE TABLE positions (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT_NULL, symbol TEXT NOT_NULL, qty INTEGER NOT_NULL, classification TEXT NOT_NULL);
+            CREATE TABLE ledger_entries (id INTEGER PRIMARY KEY, fill_id INTEGER NOT_NULL UNIQUE, amount INTEGER NOT_NULL, classification TEXT NOT_NULL);
+            CREATE TABLE risk_events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER, description TEXT NOT_NULL, classification TEXT NOT_NULL);
+            CREATE TABLE emergency_lock (id INTEGER PRIMARY KEY CHECK(id=1), locked INTEGER NOT_NULL, reason TEXT, classification TEXT NOT_NULL);
+            CREATE TABLE audit_events (id INTEGER PRIMARY KEY AUTOINCREMENT, event_type TEXT NOT_NULL, payload TEXT NOT_NULL, classification TEXT NOT_NULL);
+            CREATE TABLE idempotency_keys (scope TEXT NOT_NULL, key TEXT NOT_NULL, PRIMARY KEY(scope, key));
+            INSERT INTO sessions (id, name, account_id, classification) VALUES (1, 'legacy', NULL, 'SIMULATION_ONLY');
+            INSERT INTO orders (id, session_id, symbol, qty, price, status, classification) VALUES (1, 1, 'RELIANCE', 100, 250000, 'Filled', 'SIMULATION_ONLY');
+            "#).unwrap();
+        }
+        let j = EventJournal::open(&p).unwrap();
+        let v: i64 = j
+            .conn
+            .query_row(
+                "SELECT version FROM schema_meta ORDER BY version DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(v, SCHEMA_VERSION);
+        let orders = j.load_orders().unwrap();
+        assert_eq!(orders.len(), 1);
+        assert_eq!(orders[0].side, None);
+        cleanup(&p);
+    }
+
+    #[test]
+    fn emergency_commit_blocks_later_admission_and_survives_reopen() {
+        let path = tmpdb();
+        let mut journal = EventJournal::open(&path).unwrap();
+        journal.record_session(SessionRecord {
+            id: 1,
+            name: "s".into(),
+            account_id: None,
+        }).unwrap();
+        let mut order = OrderRecord {
+            id: 1, session_id: 1, symbol: "TCS".into(), qty: 1, price: 100,
+            status: "Accepted".into(), side: Some("Buy".into()), idempotency_key: None,
+            filled_qty: 0, reserved_amount: 0, created_at_ns: 0, updated_at_ns: 0,
+             reduce_only: None,
+             fee_policy: FeePolicyVersion::LegacyShare20V1,
+        };
+        journal.record_order(order.clone()).unwrap();
+        EventJournal::request_emergency_stop(&path.with_extension("sqlite")).unwrap();
+        order.id = 2;
+        assert!(matches!(journal.record_order(order), Err(JournalError::EmergencyLocked)));
+        assert_eq!(journal.load_orders().unwrap().len(), 1);
+        drop(journal);
+        let reopened = EventJournal::open(&path).unwrap();
+        assert!(reopened.load_emergency_lock().unwrap());
+        drop(reopened);
+        cleanup(&path);
+    }
+    #[test]
+    fn account_bound_once_and_session_reopen_idempotent() {
+        let p = tmpdb();
+        let acct = AccountRecord {
+            id: 42,
+            name: "acct-42".into(),
+            starting_capital: 1_000_000,
+            cash_balance: 1_000_000,
+            realized_pnl: 0,
+            cumulative_fees: 0,
+            reserved_funds: 0,
+        };
+        {
+            let mut j = EventJournal::open(&p).unwrap();
+            j.record_account(&acct).unwrap();
+            j.record_account(&acct).unwrap();
+            let other = AccountRecord {
+                id: 43,
+                ..acct.clone()
+            };
+            assert!(j.record_account(&other).is_err());
+            j.record_session(SessionRecord {
+                id: 7,
+                name: "session-7".into(),
+                account_id: Some(42),
+            })
+            .unwrap();
+            j.record_session(SessionRecord {
+                id: 7,
+                name: "session-7".into(),
+                account_id: Some(42),
+            })
+            .unwrap();
+        }
+        {
+            let j = EventJournal::open(&p).unwrap();
+            let loaded = j.load_account().unwrap().unwrap();
+            assert_eq!(loaded.starting_capital, 1_000_000);
+        }
+        cleanup(&p);
+    }
+
+    #[test]
+    fn identity_rejects_account_id_zero_on_record() {
+        let p = tmpdb();
+        let mut j = EventJournal::open(&p).unwrap();
+        let acct = AccountRecord {
+            id: 0,
+            name: "a".into(),
+            starting_capital: 1,
+            cash_balance: 1,
+            realized_pnl: 0,
+            cumulative_fees: 0,
+            reserved_funds: 0,
+        };
+        assert!(j.record_account(&acct).is_err());
+        cleanup(&p);
+    }
+
+    #[test]
+    fn identity_rejects_account_id_above_i64_domain_on_record() {
+        let p = tmpdb();
+        let mut j = EventJournal::open(&p).unwrap();
+        let acct = AccountRecord {
+            id: i64::MAX as u64 + 1,
+            name: "a".into(),
+            starting_capital: 1,
+            cash_balance: 1,
+            realized_pnl: 0,
+            cumulative_fees: 0,
+            reserved_funds: 0,
+        };
+        assert!(j.record_account(&acct).is_err());
+        cleanup(&p);
+    }
+
+    #[test]
+    fn identity_rejects_bad_ids_on_record_session() {
+        let p = tmpdb();
+        let mut j = EventJournal::open(&p).unwrap();
+        assert!(j
+            .record_session(SessionRecord {
+                id: 0,
+                name: "s".into(),
+                account_id: Some(1),
+            })
+            .is_err());
+        assert!(j
+            .record_session(SessionRecord {
+                id: i64::MAX as u64 + 1,
+                name: "s".into(),
+                account_id: None,
+            })
+            .is_err());
+        assert!(j
+            .record_session(SessionRecord {
+                id: 1,
+                name: "s".into(),
+                account_id: Some(0),
+            })
+            .is_err());
+        cleanup(&p);
+    }
+
+    #[test]
+    fn identity_load_rejects_non_positive_persisted_account_id() {
+        let p = tmpdb();
+        let db_path = p.with_extension("sqlite");
+        if let Some(parent) = p.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE schema_meta (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
+             INSERT INTO schema_meta (version, applied_at) VALUES (2, 'now');
+             CREATE TABLE simulation_accounts (id INTEGER PRIMARY KEY, name TEXT NOT NULL, classification TEXT NOT NULL);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO simulation_accounts (id, name, classification) VALUES (-7, 'neg', 'SIMULATION_ONLY')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        let j = EventJournal::open(&p).unwrap();
+        assert!(j.load_account().is_err());
+        cleanup(&p);
+    }
+
+    // M04E: runtime identification of the linked SQLite through the real journal
+    // connection. RUSTSEC-2026-0459 / CVE-2026-119375 requires bundled SQLite
+    // >= 3.54.0 (crafted database with a sibling WAL of differing page size);
+    // the earlier 3.51.3 WAL-reset fix is NOT sufficient. A lower version must
+    // never be accepted silently.
+    fn version_tuple(v: &str) -> (u64, u64, u64) {
+        let mut it = v.trim().split('.').map(|p| p.parse::<u64>().unwrap_or(0));
+        (it.next().unwrap_or(0), it.next().unwrap_or(0), it.next().unwrap_or(0))
+    }
+
+    #[test]
+    fn runtime_sqlite_is_patched_and_configured() {
+        let p = tmpdb();
+        let j = EventJournal::open(&p).unwrap();
+        let version: String = j.conn.query_row("SELECT sqlite_version()", [], |r| r.get(0)).unwrap();
+        let source: String = j.conn.query_row("SELECT sqlite_source_id()", [], |r| r.get(0)).unwrap();
+        assert!(
+            version_tuple(&version) >= (3, 54, 0),
+            "bundled SQLite {version} is below the RUSTSEC-2026-0459 patched floor (3.54.0); source {source}"
+        );
+        let journal_mode: String = j.conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
+        assert_eq!(journal_mode.to_lowercase(), "wal");
+        let synchronous: i64 = j.conn.query_row("PRAGMA synchronous", [], |r| r.get(0)).unwrap();
+        assert_eq!(synchronous, 2, "synchronous must be FULL");
+        let foreign_keys: i64 = j.conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
+        assert_eq!(foreign_keys, 1);
+        let busy_timeout: i64 = j.conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0)).unwrap();
+        assert_eq!(busy_timeout, 5000);
+        let integrity: String = j.conn.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(integrity, "ok");
+        println!("SQLITE_RUNTIME version={version}");
+        println!("SQLITE_RUNTIME source_id={source}");
+        {
+            let mut stmt = j.conn.prepare("PRAGMA compile_options").unwrap();
+            let opts: Vec<String> = stmt.query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
+            println!("SQLITE_RUNTIME compile_options={}", opts.join(";"));
+        }
+        println!("SQLITE_RUNTIME journal_mode={journal_mode} synchronous={synchronous} foreign_keys={foreign_keys} busy_timeout={busy_timeout} integrity={integrity}");
+        drop(j);
+        cleanup(&p);
+    }
+
+    // M04E: committed financial records must survive a close/reopen exactly once.
+    #[test]
+    fn committed_events_survive_reopen_without_duplication() {
+        let p = tmpdb();
+        {
+            let mut j = EventJournal::open(&p).unwrap();
+            j.record_session(SessionRecord { id: 1, name: "s".into(), account_id: None }).unwrap();
+            let order = OrderRecord {
+                id: 1, session_id: 1, symbol: "TCS".into(), qty: 10, price: 100,
+                status: "Accepted".into(), side: Some("Buy".into()), idempotency_key: None,
+                filled_qty: 0, reserved_amount: 0, created_at_ns: 0, updated_at_ns: 0,
+                 reduce_only: None,
+                 fee_policy: FeePolicyVersion::LegacyShare20V1,
+            };
+            j.record_order(order).unwrap();
+            let fid = PersistentEventIdentity(1);
+            j.record_fill_and_ledger(
+                 FillRecord { id: fid, order_id: 1, qty: 10, price: 100, classification: "SIMULATION_ONLY".into(), side: Some("Buy".into()), fee_amount: Some(20), cumulative_qty: Some(10), fee_components: None },
+                LedgerEntry { id: 1, fill_id: fid.0, amount: 1000, classification: "SIMULATION_ONLY".into(), fee_amount: Some(20), cash_delta: Some(-1020), realized_pnl_delta: Some(0), entry_kind: "Fill".into() },
+            ).unwrap();
+        }
+        let j = EventJournal::open(&p).unwrap();
+        assert_eq!(j.load_orders().unwrap().len(), 1);
+        assert_eq!(j.load_fills().unwrap().len(), 1);
+        assert_eq!(j.load_ledger().unwrap().len(), 1);
+        drop(j);
+        cleanup(&p);
+    }
+
+    // M04F2-R: a durable reduce-only marker is the only way an Accepted order
+    // may be recorded while the emergency latch is set.
+    #[test]
+    fn reduce_only_order_accepted_while_locked_and_ordinary_blocked() {
+        let p = tmpdb();
+        let mut j = EventJournal::open(&p).unwrap();
+        j.record_session(SessionRecord { id: 1, name: "s".into(), account_id: None }).unwrap();
+        EventJournal::request_emergency_stop(&p.with_extension("sqlite")).unwrap();
+        assert!(j.load_emergency_lock().unwrap());
+        let order = OrderRecord {
+            id: 1, session_id: 1, symbol: "TCS".into(), qty: 10, price: 100,
+            status: "Accepted".into(), side: Some("Buy".into()), idempotency_key: None,
+            filled_qty: 0, reserved_amount: 0, created_at_ns: 0, updated_at_ns: 0,
+             reduce_only: None,
+             fee_policy: FeePolicyVersion::LegacyShare20V1,
+        };
+        assert!(matches!(j.record_order(order.clone()), Err(JournalError::EmergencyLocked)));
+        let mut exit = order;
+        exit.id = 2;
+        exit.side = Some("Sell".into());
+        exit.reduce_only = Some(true);
+        j.record_order(exit).unwrap();
+        // The latch is not cleared by the accepted exit.
+        assert!(j.load_emergency_lock().unwrap());
+        let orders = j.load_orders().unwrap();
+        assert_eq!(orders.len(), 1);
+        assert_eq!(orders[0].reduce_only, Some(true));
+        drop(j);
+        cleanup(&p);
+    }
+
+    // Reconstruct the previous schema by removing newer columns and metadata.
+    #[test]
+    fn schema_v3_migrates_to_current_version_preserving_data() {
+        let p = tmpdb();
+        let db_path = p.with_extension("sqlite");
+        {
+            let mut j = EventJournal::open(&p).unwrap();
+            j.record_session(SessionRecord { id: 1, name: "s".into(), account_id: None }).unwrap();
+            j.record_order(OrderRecord {
+                id: 1, session_id: 1, symbol: "TCS".into(), qty: 10, price: 100,
+                status: "PartiallyFilled".into(), side: Some("Buy".into()), idempotency_key: Some("k1".into()),
+                filled_qty: 5, reserved_amount: 600, created_at_ns: 1, updated_at_ns: 2,
+                 reduce_only: None,
+                 fee_policy: FeePolicyVersion::LegacyShare20V1,
+            }).unwrap();
+            j.record_fill_and_ledger(
+                 FillRecord { id: PersistentEventIdentity(1), order_id: 1, qty: 5, price: 100, classification: "SIMULATION_ONLY".into(), side: Some("Buy".into()), fee_amount: Some(100), cumulative_qty: Some(5), fee_components: None },
+                LedgerEntry { id: 1, fill_id: 1, amount: 500, classification: "SIMULATION_ONLY".into(), fee_amount: Some(100), cash_delta: Some(-600), realized_pnl_delta: Some(0), entry_kind: "BuyFill".into() },
+            ).unwrap();
+            j.save_risk_state(&RiskStateRecord { session_id: 1, emergency_locked: true, daily_realized_pnl: 0, realized_pnl: 0, max_peak_equity: 1000, max_cost_basis_equity: 1000, cash_balance: 999400, reserved_funds: 600, cumulative_fees: 100 }).unwrap();
+        }
+        let (order_before, fill_before, ledger_before, risk_before) = {
+            let j = EventJournal::open(&p).unwrap();
+            let o = j.load_orders().unwrap()[0].clone();
+            let f = j.load_fills().unwrap()[0].clone();
+            let l = j.load_ledger().unwrap()[0].clone();
+            let r = j.load_risk_state(1).unwrap().unwrap();
+            (o, f, l, r)
+        };
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "ALTER TABLE orders DROP COLUMN reduce_only;
+                  ALTER TABLE position_lots DROP COLUMN extra_cost_qty;
+                  ALTER TABLE orders DROP COLUMN fee_policy;
+                  ALTER TABLE fills DROP COLUMN fee_components;
+                  DELETE FROM schema_meta WHERE version > 3;
+                 INSERT INTO schema_meta (version, applied_at) VALUES (3, 'v3');",
+            ).unwrap();
+        }
+        let j = EventJournal::open(&p).unwrap();
+        let v: i64 = j.conn.query_row("SELECT MAX(version) FROM schema_meta", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, SCHEMA_VERSION);
+        let order = &j.load_orders().unwrap()[0];
+        assert_eq!(
+            (order.id, order.symbol.as_str(), order.qty, order.price, order.status.as_str(), order.filled_qty, order.reserved_amount),
+            (order_before.id, order_before.symbol.as_str(), order_before.qty, order_before.price, order_before.status.as_str(), order_before.filled_qty, order_before.reserved_amount)
+        );
+        // Historical v3 rows have no reduce-only exemption: the emergency restriction is preserved.
+        assert_eq!(order.reduce_only, Some(false));
+        let fill = &j.load_fills().unwrap()[0];
+        assert_eq!(
+            (fill.id.0, fill.order_id, fill.qty, fill.price, fill.fee_amount, fill.cumulative_qty),
+            (fill_before.id.0, fill_before.order_id, fill_before.qty, fill_before.price, fill_before.fee_amount, fill_before.cumulative_qty)
+        );
+        let entry = &j.load_ledger().unwrap()[0];
+        assert_eq!(
+            (entry.id, entry.fill_id, entry.amount, entry.fee_amount, entry.cash_delta, entry.realized_pnl_delta),
+            (ledger_before.id, ledger_before.fill_id, ledger_before.amount, ledger_before.fee_amount, ledger_before.cash_delta, ledger_before.realized_pnl_delta)
+        );
+        let risk = j.load_risk_state(1).unwrap().unwrap();
+        assert_eq!(
+            (risk.cash_balance, risk.reserved_funds, risk.cumulative_fees, risk.max_peak_equity),
+            (risk_before.cash_balance, risk_before.reserved_funds, risk_before.cumulative_fees, risk_before.max_peak_equity)
+        );
+        assert!(risk.emergency_locked, "existing emergency restriction preserved");
+        assert!(j.load_emergency_lock().unwrap());
+        let has_col: bool = j.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('orders') WHERE name='reduce_only')",
+            [], |r| r.get(0)).unwrap();
+        assert!(has_col);
+        drop(j);
+        // Repeated reopening performs no duplicate migration. Version history is
+        // retained by design (INSERT OR IGNORE), so exactly one current row must exist.
+        let j = EventJournal::open(&p).unwrap();
+        let current_rows: i64 = j.conn.query_row("SELECT COUNT(*) FROM schema_meta WHERE version = ?1", params![SCHEMA_VERSION], |r| r.get(0)).unwrap();
+        assert_eq!(current_rows, 1);
+        assert_eq!(j.load_orders().unwrap().len(), 1);
+        drop(j);
+        cleanup(&p);
+    }
+
+    // M04.2: a controlled failure inside the migration transaction rolls back
+    // completely (no version advance, no partial schema, no data change).
+    #[test]
+    fn schema_migration_failure_rolls_back_atomically() {
+        let p = tmpdb();
+        let db_path = p.with_extension("sqlite");
+        {
+            let mut j = EventJournal::open(&p).unwrap();
+            j.record_session(SessionRecord { id: 1, name: "s".into(), account_id: None }).unwrap();
+            j.save_risk_state(&RiskStateRecord { session_id: 1, emergency_locked: false, daily_realized_pnl: 0, realized_pnl: 0, max_peak_equity: 1000, max_cost_basis_equity: 1000, cash_balance: 1000, reserved_funds: 0, cumulative_fees: 0 }).unwrap();
+        }
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "ALTER TABLE orders DROP COLUMN reduce_only;
+                  ALTER TABLE position_lots DROP COLUMN extra_cost_qty;
+                  ALTER TABLE orders DROP COLUMN fee_policy;
+                  ALTER TABLE fills DROP COLUMN fee_components;
+                  DELETE FROM schema_meta WHERE version > 3;
+                 INSERT INTO schema_meta (version, applied_at) VALUES (3, 'v3');
+                 CREATE TRIGGER fail_migration BEFORE INSERT ON schema_meta
+                 BEGIN SELECT RAISE(ABORT, 'injected migration failure'); END;",
+            ).unwrap();
+        }
+        let err = EventJournal::open(&p).err().expect("migration must fail");
+        // The failure must be the injected one, not an unrelated error.
+        assert!(err.to_string().contains("injected migration failure"), "unexpected error: {err}");
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            let v: i64 = conn.query_row("SELECT MAX(version) FROM schema_meta", [], |r| r.get(0)).unwrap();
+            assert_eq!(v, 3, "version must not advance on failure");
+            let has_col: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('orders') WHERE name='reduce_only')", [], |r| r.get(0)).unwrap();
+            assert!(!has_col, "no partial schema change may remain");
+            let has_extra: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('position_lots') WHERE name='extra_cost_qty')", [], |r| r.get(0)).unwrap();
+            assert!(!has_extra, "no partial lot migration may remain");
+            let risk_rows: i64 = conn.query_row("SELECT COUNT(*) FROM risk_state", [], |r| r.get(0)).unwrap();
+            assert_eq!(risk_rows, 1);
+            conn.execute_batch("DROP TRIGGER fail_migration;").unwrap();
+        }
+        // Without the failure condition the same database migrates normally.
+        let j = EventJournal::open(&p).unwrap();
+        let v: i64 = j.conn.query_row("SELECT MAX(version) FROM schema_meta", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, SCHEMA_VERSION);
+        drop(j);
+        cleanup(&p);
+    }
+
+    #[test]
+    fn schema_v4_buy_lot_keeps_its_legacy_basis() {
+        let path = tmpdb();
+        let backup = path.with_file_name("v4.sqlite");
+        let restored = path.with_file_name("restored-v4.sqlite");
+        {
+            let journal = EventJournal::open(&path).unwrap();
+            journal.conn.execute_batch(
+                "INSERT INTO sessions (id, name, classification) VALUES (1, 'paper', 'SIMULATION_ONLY');
+                 INSERT INTO orders (id, session_id, symbol, qty, price, status, classification)
+                 VALUES (1, 1, 'TCS', 4, 100, 'Filled', 'SIMULATION_ONLY');
+                 INSERT INTO fills (id, order_id, qty, price, classification) VALUES (1, 1, 4, 100, 'SIMULATION_ONLY');
+                 INSERT INTO position_lots (fill_id, session_id, account_id, symbol, qty_remaining, unit_cost, sequence, classification)
+                 VALUES (1, 1, 1, 'TCS', 4, 120, 1, 'SIMULATION_ONLY');
+                 ALTER TABLE position_lots DROP COLUMN extra_cost_qty;
+                 ALTER TABLE orders DROP COLUMN fee_policy;
+                 ALTER TABLE fills DROP COLUMN fee_components;
+                 DELETE FROM schema_meta WHERE version > 4;
+                 INSERT INTO schema_meta (version, applied_at) VALUES (4, 'v4');",
+            ).unwrap();
+            journal.backup_to(&backup).unwrap();
+        }
+        EventJournal::restore_to_new(&backup, &restored).unwrap();
+        let journal = EventJournal::open(&restored).unwrap();
+        let lot = &journal.load_lots().unwrap()[0];
+        assert_eq!((lot.qty_remaining, lot.unit_cost, lot.extra_cost_qty), (4, 120, 0));
+        assert!(journal.conn.execute("UPDATE position_lots SET extra_cost_qty=5", []).is_err());
+        drop(journal);
+        cleanup(&path);
+    }
+
+    // M04.2: unsupported future schema versions are rejected, never guessed.
+    #[test]
+    fn future_schema_version_rejected() {
+        let p = tmpdb();
+        {
+            let _ = EventJournal::open(&p).unwrap();
+        }
+        let db_path = p.with_extension("sqlite");
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute("INSERT INTO schema_meta (version, applied_at) VALUES (99, 'future')", []).unwrap();
+        }
+        assert!(matches!(EventJournal::open(&p), Err(JournalError::BadSchema(99))));
+        cleanup(&p);
+    }
+
+    // M04F2-R: unlock is explicit, transactional and audited; it is never automatic.
+    #[test]
+    fn release_emergency_lock_is_explicit_and_audited() {
+        let p = tmpdb();
+        let mut j = EventJournal::open(&p).unwrap();
+        j.record_session(SessionRecord { id: 1, name: "s".into(), account_id: None }).unwrap();
+        j.save_risk_state(&RiskStateRecord { session_id: 1, emergency_locked: true, daily_realized_pnl: 0, realized_pnl: 0, max_peak_equity: 0, max_cost_basis_equity: 0, cash_balance: 0, reserved_funds: 0, cumulative_fees: 0 }).unwrap();
+        EventJournal::request_emergency_stop(&p.with_extension("sqlite")).unwrap();
+        assert!(j.load_emergency_lock().unwrap());
+        assert!(j.load_risk_state(1).unwrap().unwrap().emergency_locked);
+        assert!(j.release_emergency_lock_if("revoked before commit", || false).is_err());
+        assert!(j.load_emergency_lock().unwrap());
+        assert!(j.load_risk_state(1).unwrap().unwrap().emergency_locked);
+        assert!(!j.load_audit_events(10).unwrap().iter().any(|a| a.event_type == "emergency_lock_released"));
+        j.release_emergency_lock("operator authorized after reconciliation").unwrap();
+        assert!(!j.load_emergency_lock().unwrap());
+        // The ratcheted per-session mirror must not re-latch on recovery.
+        assert!(!j.load_risk_state(1).unwrap().unwrap().emergency_locked);
+        let audit = j.load_audit_events(10).unwrap();
+        assert!(audit.iter().any(|a| a.event_type == "emergency_lock_released" && a.payload.contains("operator authorized")));
+        drop(j);
+        let j = EventJournal::open(&p).unwrap();
+        assert!(!j.load_emergency_lock().unwrap());
+        drop(j);
+        cleanup(&p);
+    }
+}

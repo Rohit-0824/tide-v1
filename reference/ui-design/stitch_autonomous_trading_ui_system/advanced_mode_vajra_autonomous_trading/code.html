@@ -1,0 +1,1806 @@
+<!DOCTYPE html><html lang="en" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Advanced Mode — Vajra Autonomous Trading</title>
+  <style>/* Vajra Autonomous Trading V4 — Self-Contained Local Stylesheet (Zero External CDNs) */
+*,::before,::after{box-sizing:border-box;border-width:0;border-style:solid;border-color:currentColor;}
+html{line-height:1.5;-webkit-text-size-adjust:100%;font-family:"Commissioner",ui-sans-serif,system-ui,-apple-system,sans-serif;}
+body{margin:0;line-height:inherit;}
+h1,h2,h3,h4,p,figure,blockquote,dl,dd{margin:0;}
+ul,ol{list-style:none;margin:0;padding:0;}
+a{color:inherit;text-decoration:none;}
+button,input,select,textarea{font-family:inherit;font-size:100%;color:inherit;margin:0;padding:0;}
+button{background-color:transparent;background-image:none;cursor:pointer;}
+table{border-collapse:collapse;border-spacing:0;}
+*:focus-visible{outline:2px solid #B4C5FF;outline-offset:2px;}
+html:not(.dark) *:focus-visible{outline:2px solid #004AC6;outline-offset:2px;}
+input[type="checkbox"],input[type="radio"]{accent-color:#004AC6;width:16px;height:16px;flex-shrink:0;}
+html.dark input[type="checkbox"],html.dark input[type="radio"]{accent-color:#B4C5FF;}
+.reduced-motion *,.reduced-motion *::before,.reduced-motion *::after{transition-duration:0.01ms !important;animation-duration:0.01ms !important;}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{transition-duration:0.01ms !important;animation-duration:0.01ms !important;}}
+html.dark .dark\:divide-dark-outline-variant > :not([hidden]) ~ :not([hidden]){border-color:#323542;}
+.divide-light-outline-variant > :not([hidden]) ~ :not([hidden]){border-color:#C3C6D7;}
+.divide-y > :not([hidden]) ~ :not([hidden]){border-top-width:1px;border-top-style:solid;}
+.antialiased{-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;}
+.bg-black\/70{background-color:rgba(0,0,0,0.7);}
+.bg-light-error{background-color:#BA1A1A;}
+.bg-light-error-container{background-color:#FFDAD6;}
+.bg-light-primary{background-color:#004AC6;}
+.bg-light-primary-container{background-color:#DBE1FF;}
+.bg-light-success-container{background-color:#D3F4DF;}
+.bg-light-surface{background-color:#F5F6FA;}
+.bg-light-surface-container{background-color:#E6E8F0;}
+.bg-light-surface-container-high{background-color:#DDE0EA;}
+.bg-light-surface-container-highest{background-color:#D4D7E2;}
+.bg-light-surface-container-low{background-color:#EEF0F6;}
+.bg-light-surface-container-lowest{background-color:#FFFFFF;}
+.bg-light-warning-container{background-color:#FFEBCC;}
+.bg-transparent{background-color:transparent;}
+.block{display:block;}
+.border{border-width:1px;border-style:solid;}
+.border-0{border-width:0px;}
+.border-b{border-bottom-width:1px;border-bottom-style:solid;}
+.border-collapse{border-collapse:collapse;}
+.border-light-error{border-color:#BA1A1A;}
+.border-light-outline{border-color:#737686;}
+.border-light-outline-variant{border-color:#C3C6D7;}
+.border-light-success{border-color:#0F6B3A;}
+.border-light-warning{border-color:#8C5200;}
+.border-t{border-top-width:1px;border-top-style:solid;}
+.cursor-not-allowed{cursor:not-allowed;}
+.cursor-pointer{cursor:pointer;}
+.duration-state-change{transition-duration:100ms;}
+.fill-light-error{fill:#BA1A1A;}
+.fill-light-on-surface-variant{fill:#434655;}
+.fill-light-primary{fill:#004AC6;}
+.fill-light-success{fill:#0F6B3A;}
+.fill-light-warning{fill:#8C5200;}
+.fixed{position:fixed;}
+.flex{display:flex;}
+.flex-1{flex:1 1 0%;}
+.flex-col{flex-direction:column;}
+.flex-row{flex-direction:row;}
+.flex-wrap{flex-wrap:wrap;}
+.font-body{font-family:"Commissioner",ui-sans-serif,system-ui,-apple-system,sans-serif;}
+.font-display{font-family:"Mona Sans",ui-sans-serif,system-ui,-apple-system,sans-serif;}
+.font-headline{font-family:"Mona Sans",ui-sans-serif,system-ui,-apple-system,sans-serif;}
+.font-label{font-family:"Commissioner",ui-sans-serif,system-ui,-apple-system,sans-serif;}
+.font-mono{font-family:"Fragment Mono",ui-monospace,SFMono-Regular,Menlo,monospace;}
+.font-title{font-family:"Commissioner",ui-sans-serif,system-ui,-apple-system,sans-serif;}
+.gap-gutter-lg{gap:24px;}
+.gap-gutter-md{gap:16px;}
+.gap-gutter-sm{gap:8px;}
+.gap-gutter-xs{gap:4px;}
+.grid{display:grid;}
+.grid-cols-1{grid-template-columns:repeat(1,minmax(0,1fr));}
+.h-2{height:8px;}
+.h-4{height:16px;}
+.h-5{height:20px;}
+.h-6{height:24px;}
+.h-8{height:32px;}
+.h-full{height:100%;}
+.hidden{display:none;}
+.inline-flex{display:inline-flex;}
+.inset-0{inset:0px;}
+.items-center{align-items:center;}
+.items-start{align-items:flex-start;}
+.items-stretch{align-items:stretch;}
+.justify-between{justify-content:space-between;}
+.justify-center{justify-content:center;}
+.justify-end{justify-content:flex-end;}
+.leading-none{line-height:1;}
+.max-w-\[1440px\]{max-width:1440px;}
+.max-w-\[880px\]{max-width:880px;}
+.max-w-\[960px\]{max-width:960px;}
+.max-w-\[980px\]{max-width:980px;}
+.max-w-md{max-width:28rem;}
+.max-w-prose{max-width:65ch;}
+.mb-gutter-lg{margin-bottom:24px;}
+.mb-gutter-sm{margin-bottom:8px;}
+.mb-gutter-xs{margin-bottom:4px;}
+.mb-section{margin-bottom:32px;}
+.min-h-16{min-height:64px;}
+.min-h-screen{min-height:1024px;}
+.min-w-0{min-width:0px;}
+.min-w-\[200px\]{min-width:200px;}
+.min-w-\[20px\]{min-width:20px;}
+.min-w-\[220px\]{min-width:220px;}
+.ml-2{margin-left:8px;}
+.mt-0\.5{margin-top:2px;}
+.mt-1{margin-top:4px;}
+.mt-gutter-sm{margin-top:8px;}
+.mx-auto{margin-left:auto;margin-right:auto;}
+.overflow-hidden{overflow:hidden;}
+.overflow-visible{overflow:visible;}
+.overflow-x-auto{overflow-x:auto;}
+.p-gutter-lg{padding:24px;}
+.p-gutter-md{padding:16px;}
+.p-gutter-sm{padding:8px;}
+.p-gutter-xl{padding:32px;}
+.p-gutter-xs{padding:4px;}
+.p-page-margin{padding:24px;}
+.pb-gutter-xs{padding-bottom:4px;}
+.pl-gutter-lg{padding-left:24px;}
+.pt-gutter-md{padding-top:16px;}
+.pt-gutter-sm{padding-top:8px;}
+.pt-gutter-xs{padding-top:4px;}
+.px-2{padding-left:8px;padding-right:8px;}
+.px-gutter-md{padding-left:16px;padding-right:16px;}
+.px-gutter-sm{padding-left:8px;padding-right:8px;}
+.px-gutter-xs{padding-left:4px;padding-right:4px;}
+.px-page-margin{padding-left:24px;padding-right:24px;}
+.py-0\.5{padding-top:2px;padding-bottom:2px;}
+.py-1{padding-top:4px;padding-bottom:4px;}
+.py-gutter-md{padding-top:16px;padding-bottom:16px;}
+.py-gutter-sm{padding-top:8px;padding-bottom:8px;}
+.py-gutter-xs{padding-top:4px;padding-bottom:4px;}
+.rounded{border-radius:8px;}
+.rounded-full{border-radius:9999px;}
+.rounded-lg{border-radius:12px;}
+.select-none{user-select:none;}
+.shrink-0{flex-shrink:0;}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border-width:0;}
+.sticky{position:sticky;}
+.stroke-light-error{stroke:#BA1A1A;}
+.stroke-light-outline-variant{stroke:#C3C6D7;}
+.stroke-light-primary{stroke:#004AC6;}
+.stroke-light-success{stroke:#0F6B3A;}
+.stroke-light-warning{stroke:#8C5200;}
+.tabular-nums{font-variant-numeric:tabular-nums;}
+.text-body-md{font-size:14px;line-height:20px;letter-spacing:0px;font-weight:400;}
+.text-body-sm{font-size:12px;line-height:18px;letter-spacing:0.1px;font-weight:400;}
+.text-center{text-align:center;}
+.text-display-md{font-size:36px;line-height:44px;letter-spacing:-0.5px;font-weight:600;}
+.text-display-md-mobile{font-size:28px;line-height:36px;letter-spacing:-0.25px;font-weight:600;}
+.text-headline-lg{font-size:28px;line-height:36px;letter-spacing:-0.25px;font-weight:600;}
+.text-headline-md{font-size:22px;line-height:28px;letter-spacing:-0.15px;font-weight:600;}
+.text-headline-sm{font-size:18px;line-height:24px;letter-spacing:0px;font-weight:600;}
+.text-label-lg{font-size:14px;line-height:20px;letter-spacing:0.1px;font-weight:500;}
+.text-label-md{font-size:12px;line-height:16px;letter-spacing:0.2px;font-weight:500;}
+.text-label-sm{font-size:11px;line-height:14px;letter-spacing:0.3px;font-weight:500;}
+.text-left{text-align:left;}
+.text-light-error{color:#BA1A1A;}
+.text-light-on-error{color:#FFFFFF;}
+.text-light-on-error-container{color:#410002;}
+.text-light-on-primary{color:#FFFFFF;}
+.text-light-on-primary-container{color:#00174B;}
+.text-light-on-success-container{color:#063B1E;}
+.text-light-on-surface{color:#191B23;}
+.text-light-on-surface-variant{color:#434655;}
+.text-light-on-warning-container{color:#4A2A00;}
+.text-light-primary{color:#004AC6;}
+.text-light-success{color:#0F6B3A;}
+.text-light-warning{color:#8C5200;}
+.text-mono-md{font-size:13px;line-height:18px;letter-spacing:0px;font-weight:400;}
+.text-mono-sm{font-size:11px;line-height:16px;letter-spacing:0px;font-weight:400;}
+.text-right{text-align:right;}
+.text-title-lg{font-size:18px;line-height:24px;letter-spacing:0px;font-weight:600;}
+.text-title-md{font-size:16px;line-height:22px;letter-spacing:0px;font-weight:600;}
+.text-title-sm{font-size:14px;line-height:20px;letter-spacing:0.1px;font-weight:600;}
+.top-0{top:0px;}
+.transition-colors{transition-property:color,background-color,border-color;transition-duration:100ms;}
+.transition-opacity{transition-property:opacity;transition-duration:100ms;}
+.underline{text-decoration:underline;}
+.w-3\/4{width:75%;}
+.w-4{width:16px;}
+.w-5{width:20px;}
+.w-6{width:24px;}
+.w-8{width:32px;}
+.w-full{width:100%;}
+.z-30{z-index:30;}
+.z-50{z-index:50;}
+html.dark .dark\:bg-dark-error{background-color:#F87171;}
+html.dark .dark\:bg-dark-error-container{background-color:#4C1618;}
+html.dark .dark\:bg-dark-primary{background-color:#B4C5FF;}
+html.dark .dark\:bg-dark-primary-container{background-color:#1E3A8A;}
+html.dark .dark\:bg-dark-success-container{background-color:#113822;}
+html.dark .dark\:bg-dark-surface{background-color:#11131B;}
+html.dark .dark\:bg-dark-surface-container{background-color:#1D1F27;}
+html.dark .dark\:bg-dark-surface-container-high{background-color:#282A32;}
+html.dark .dark\:bg-dark-surface-container-highest{background-color:#32343D;}
+html.dark .dark\:bg-dark-surface-container-low{background-color:#191B23;}
+html.dark .dark\:bg-dark-surface-container-lowest{background-color:#0C0E16;}
+html.dark .dark\:bg-dark-warning-container{background-color:#3B2809;}
+html.dark .dark\:border-dark-error{border-color:#F87171;}
+html.dark .dark\:border-dark-outline{border-color:#8D90A0;}
+html.dark .dark\:border-dark-outline-variant{border-color:#323542;}
+html.dark .dark\:border-dark-success{border-color:#4ADE80;}
+html.dark .dark\:border-dark-warning{border-color:#FBBF24;}
+html.dark .dark\:fill-dark-error{fill:#F87171;}
+html.dark .dark\:fill-dark-on-surface-variant{fill:#B6B9C9;}
+html.dark .dark\:fill-dark-primary{fill:#B4C5FF;}
+html.dark .dark\:fill-dark-success{fill:#4ADE80;}
+html.dark .dark\:fill-dark-warning{fill:#FBBF24;}
+html.dark .dark\:hover\:bg-dark-surface-container:hover{background-color:#1D1F27;}
+html.dark .dark\:hover\:bg-dark-surface-container-high:hover{background-color:#282A32;}
+html.dark .dark\:hover\:bg-dark-surface-container-highest:hover{background-color:#32343D;}
+html.dark .dark\:hover\:border-dark-primary:hover{border-color:#B4C5FF;}
+html.dark .dark\:hover\:text-dark-on-surface:hover{color:#E1E2ED;}
+html.dark .dark\:stroke-dark-error{stroke:#F87171;}
+html.dark .dark\:stroke-dark-outline-variant{stroke:#323542;}
+html.dark .dark\:stroke-dark-primary{stroke:#B4C5FF;}
+html.dark .dark\:stroke-dark-success{stroke:#4ADE80;}
+html.dark .dark\:stroke-dark-warning{stroke:#FBBF24;}
+html.dark .dark\:text-dark-error{color:#F87171;}
+html.dark .dark\:text-dark-on-error{color:#450A0A;}
+html.dark .dark\:text-dark-on-error-container{color:#FECACA;}
+html.dark .dark\:text-dark-on-primary{color:#002A78;}
+html.dark .dark\:text-dark-on-primary-container{color:#DBE1FF;}
+html.dark .dark\:text-dark-on-success-container{color:#BBF7D0;}
+html.dark .dark\:text-dark-on-surface{color:#E1E2ED;}
+html.dark .dark\:text-dark-on-surface-variant{color:#B6B9C9;}
+html.dark .dark\:text-dark-on-warning-container{color:#FDE68A;}
+html.dark .dark\:text-dark-primary{color:#B4C5FF;}
+html.dark .dark\:text-dark-success{color:#4ADE80;}
+html.dark .dark\:text-dark-warning{color:#FBBF24;}
+.hover\:bg-light-surface-container:hover{background-color:#E6E8F0;}
+.hover\:bg-light-surface-container-high:hover{background-color:#DDE0EA;}
+.hover\:bg-light-surface-container-highest:hover{background-color:#D4D7E2;}
+.hover\:border-light-primary:hover{border-color:#004AC6;}
+.hover\:opacity-90:hover{opacity:0.9;}
+.hover\:text-light-on-surface:hover{color:#191B23;}
+.hover\:underline:hover{text-decoration:underline;}
+.focus\:bg-light-primary:focus{background-color:#004AC6;}
+.focus\:fixed:focus{position:fixed;}
+.focus\:left-2:focus{left:8px;}
+.focus\:not-sr-only:focus{position:static;width:auto;height:auto;padding:0;margin:0;overflow:visible;clip:auto;white-space:normal;}
+.focus\:px-gutter-md:focus{padding-left:16px;padding-right:16px;}
+.focus\:py-gutter-sm:focus{padding-top:8px;padding-bottom:8px;}
+.focus\:ring-0:focus{box-shadow:none;}
+.focus\:rounded:focus{border-radius:8px;}
+.focus\:text-light-on-primary:focus{color:#FFFFFF;}
+.focus\:top-2:focus{top:8px;}
+.focus\:z-50:focus{z-index:50;}
+@media (min-width:640px){
+.sm\:grid-cols-2{grid-template-columns:repeat(2,minmax(0,1fr));}
+}
+@media (min-width:768px){
+.md\:grid-cols-2{grid-template-columns:repeat(2,minmax(0,1fr));}
+.md\:grid-cols-3{grid-template-columns:repeat(3,minmax(0,1fr));}
+}
+@media (min-width:1024px){
+.lg\:border-b-0{border-bottom-width:0px;}
+.lg\:border-r{border-right-width:1px;border-right-style:solid;}
+.lg\:col-span-2{grid-column:span 2 / span 2;}
+.lg\:flex-col{flex-direction:column;}
+.lg\:flex-row{flex-direction:row;}
+.lg\:grid-cols-2{grid-template-columns:repeat(2,minmax(0,1fr));}
+.lg\:grid-cols-3{grid-template-columns:repeat(3,minmax(0,1fr));}
+.lg\:grid-cols-4{grid-template-columns:repeat(4,minmax(0,1fr));}
+.lg\:sticky{position:sticky;}
+.lg\:top-0{top:0px;}
+.lg\:w-60{width:15rem;}
+}
+@media (min-width:1280px){
+.xl\:grid-cols-2{grid-template-columns:repeat(2,minmax(0,1fr));}
+.xl\:grid-cols-4{grid-template-columns:repeat(4,minmax(0,1fr));}
+.xl\:text-display-md{font-size:36px;line-height:44px;letter-spacing:-0.5px;font-weight:600;}
+}
+</style>
+  <script defer>(function (global) {
+  'use strict';
+  var Vajra = global.Vajra = global.Vajra || {};
+
+  var ROUTES = {
+    home: '../home/Home.html',
+    returns: '../returns/Returns.html',
+    ai: '../ai-intelligence/AIIntelligence.html',
+    safety: '../safety/Safety.html',
+    settings: '../settings/Settings.html',
+    onboarding: '../onboarding/Onboarding.html',
+    liveAuth: '../live-authorization/LiveAuthorization.html',
+    emergencyRecovery: '../emergency-recovery/EmergencyRecovery.html',
+    advanced: '../advanced-mode/AdvancedMode.html'
+  };
+
+  Vajra.routes = {
+    MAP: ROUTES,
+    get: function (key) {
+      return ROUTES[key] || ROUTES.home;
+    },
+    go: function (key) {
+      global.location.href = this.get(key);
+    }
+  };
+})(window);
+</script>
+  <script defer>(function (global) {
+  'use strict';
+  var Vajra = global.Vajra = global.Vajra || {};
+
+  var STORAGE_KEY = 'vajra-v5-state';
+  var LEGACY_KEYS = ['vajra-v4-state', 'vajra-v3-state'];
+  var listeners = [];
+
+  function fmtINR(n) {
+    if (n === null || n === undefined || !Number.isFinite(Number(n))) return 'Unavailable';
+    var num = Number(n);
+    var sign = num < 0 ? '-' : '';
+    return sign + '₹' + Math.abs(num).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+
+  function fmtSignedINR(n) {
+    if (n === null || n === undefined || !Number.isFinite(Number(n))) return 'Unavailable';
+    var num = Number(n);
+    var sign = num > 0 ? '+' : num < 0 ? '-' : '';
+    return sign + '₹' + Math.abs(num).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+
+  function validateLimitsPolicy(cap, daily, ddRs) {
+    if (!Number.isFinite(cap) || cap < 10000) return 'Maximum Authorized Capital must be at least ₹10,000.00.';
+    if (!Number.isFinite(daily) || daily <= 0) return 'Maximum Daily Loss must be greater than ₹0.00.';
+    if (daily > cap * 0.25) return 'Daily loss limit cannot exceed 25% of Maximum Capital (' + fmtINR(cap * 0.25) + ').';
+    if (!Number.isFinite(ddRs) || ddRs <= 0) return 'Maximum Total Drawdown must be greater than ₹0.00.';
+    if (ddRs > cap * 0.50) return 'Total drawdown limit cannot exceed 50% of Maximum Capital (' + fmtINR(cap * 0.50) + ').';
+    if (ddRs < daily) return 'Maximum Total Drawdown cannot be smaller than Maximum Daily Loss.';
+    return null;
+  }
+
+  function getDefaultState() {
+    return {
+      version: 5,
+      theme: 'dark',
+      mode: 'simulation',
+      activity: 'ready',
+      broker: 'connected',
+      marketData: 'fresh',
+      riskEngine: 'active',
+      reconciliation: 'verified',
+      exposureStatus: 'verified',
+      lastUpdatedIST: '14:32:08 IST',
+      scenarioId: 'first_launch',
+      limits: {
+        maxCapital: 1250000,
+        maxDailyLoss: 15000,
+        maxDrawdownPct: 6,
+        maxDrawdownRs: 75000,
+        version: 1,
+        updatedAt: '14:00:00 IST'
+      },
+      onboarding: {
+        completed: false,
+        step: 1
+      },
+      liveAuth: {
+        status: 'incomplete',
+        validationDays: 0,
+        brokerPermissions: false,
+        reviewedRiskVersion: 0,
+        acknowledgedAt: null
+      },
+      emergency: {
+        active: false,
+        automationLocked: false,
+        stage: 'none',
+        cancellationState: 'none',
+        requestedAt: null,
+        lastActionNote: ''
+      },
+      positions: [],
+      pendingOrders: [],
+      transactions: [],
+      preferences: {
+        alerts: true,
+        retentionDays: 90,
+        batchIntervalMs: 500,
+        reducedMotion: 'on',
+        sidebarCollapsed: false
+      }
+    };
+  }
+
+  function deepClone(obj) {
+    return JSON.parse(JSON.stringify(obj));
+  }
+
+  function sanitizeState(raw) {
+    var def = getDefaultState();
+    var st = Object.assign(def, raw || {});
+    st.version = 5;
+    st.limits = Object.assign(def.limits, st.limits || {});
+    st.onboarding = Object.assign(def.onboarding, st.onboarding || {});
+    st.liveAuth = Object.assign(def.liveAuth, st.liveAuth || {});
+    st.emergency = Object.assign(def.emergency, st.emergency || {});
+    st.preferences = Object.assign(def.preferences, st.preferences || {});
+    if (!Array.isArray(st.positions)) st.positions = [];
+    if (!Array.isArray(st.pendingOrders)) st.pendingOrders = [];
+    if (!Array.isArray(st.transactions)) st.transactions = [];
+
+    // Enforce risk configuration version consistency on authorization
+    if (st.liveAuth.status === 'authorized' && st.liveAuth.reviewedRiskVersion !== st.limits.version) {
+      st.liveAuth.status = 'invalidated_risk_change';
+      st.mode = 'simulation';
+    }
+    if (st.liveAuth.status !== 'authorized' && st.mode === 'live_mock') {
+      st.mode = 'simulation';
+    }
+
+    // Enforce emergency lock precedence
+    if (st.emergency.active || st.emergency.automationLocked) {
+      st.emergency.active = true;
+      st.emergency.automationLocked = true;
+      st.activity = 'emergency_stopped';
+    } else {
+      // Missing or contradictory required safety data must result in blocked rather than optimistic running
+      var limErr = validateLimitsPolicy(st.limits.maxCapital, st.limits.maxDailyLoss, st.limits.maxDrawdownRs);
+      var unsafe = Boolean(limErr) ||
+        st.broker !== 'connected' ||
+        st.marketData !== 'fresh' ||
+        st.riskEngine !== 'active' ||
+        st.reconciliation !== 'verified' ||
+        st.exposureStatus !== 'verified';
+
+      if (unsafe && st.activity === 'running') {
+        st.activity = 'blocked';
+      }
+    }
+    return st;
+  }
+
+  function load() {
+    try {
+      var raw = global.localStorage.getItem(STORAGE_KEY);
+      if (!raw) {
+        for (var i = 0; i < LEGACY_KEYS.length; i++) {
+          raw = global.localStorage.getItem(LEGACY_KEYS[i]);
+          if (raw) break;
+        }
+      }
+      if (raw) {
+        return sanitizeState(JSON.parse(raw));
+      }
+    } catch (e) {}
+    return getDefaultState();
+  }
+
+  function save(st) {
+    var clean = sanitizeState(st);
+    try {
+      global.localStorage.setItem(STORAGE_KEY, JSON.stringify(clean));
+    } catch (e) {}
+    return clean;
+  }
+
+  function notify(st) {
+    for (var i = 0; i < listeners.length; i++) {
+      try { listeners[i](st); } catch (e) {}
+    }
+  }
+
+  Vajra.state = {
+    KEY: STORAGE_KEY,
+    fmtINR: fmtINR,
+    fmtSignedINR: fmtSignedINR,
+    validateLimitsPolicy: validateLimitsPolicy,
+    getDefault: getDefaultState,
+    get: function () {
+      return load();
+    },
+    set: function (nextState) {
+      var saved = save(nextState);
+      notify(saved);
+      return saved;
+    },
+    update: function (mutator) {
+      var cur = deepClone(load());
+      var res = mutator(cur);
+      var next = (res && typeof res === 'object' && res.version) ? res : cur;
+      var saved = save(next);
+      notify(saved);
+      return saved;
+    },
+    subscribe: function (fn) {
+      if (typeof fn === 'function') listeners.push(fn);
+    },
+    reconnectBroker: function () {
+      return this.update(function (st) {
+        st.broker = 'connected';
+        if (!st.emergency.active && (st.activity === 'blocked' || st.activity === 'running')) {
+          // Reconnecting broker NEVER auto-resumes trading; returns to paused for deliberate review
+          st.activity = 'paused';
+        }
+      });
+    },
+    updateLimits: function (cap, daily, ddPct) {
+      var ddRs = Math.round(cap * (ddPct / 100));
+      var err = validateLimitsPolicy(cap, daily, ddRs);
+      if (err) return { ok: false, error: err };
+      var updated = this.update(function (st) {
+        var changed = st.limits.maxCapital !== cap || st.limits.maxDailyLoss !== daily || st.limits.maxDrawdownRs !== ddRs;
+        st.limits.maxCapital = cap;
+        st.limits.maxDailyLoss = daily;
+        st.limits.maxDrawdownPct = ddPct;
+        st.limits.maxDrawdownRs = ddRs;
+        if (changed) {
+          st.limits.version = (st.limits.version || 1) + 1;
+          st.limits.updatedAt = new Date().toLocaleTimeString('en-IN', { hour12: false }) + ' IST';
+          if (st.liveAuth.status === 'authorized') {
+            st.liveAuth.status = 'invalidated_risk_change';
+            st.mode = 'simulation';
+          }
+        }
+      });
+      return { ok: true, state: updated };
+    }
+  };
+})(window);
+</script>
+  <script defer>(function (global) {
+  'use strict';
+  var Vajra = global.Vajra = global.Vajra || {};
+
+  var BASE_CAPITAL = 1250000;
+
+  function getAccountSnapshot(state) {
+    var st = state || (Vajra.state ? Vajra.state.get() : {});
+    var unavailable = st.scenarioId === 'unavailable_ledger' || st.marketData === 'unavailable';
+    var stale = st.marketData === 'stale';
+    var dataStatus = unavailable ? 'unavailable' : stale ? 'stale' : 'fresh';
+
+    var positions = Array.isArray(st.positions) ? st.positions : [];
+    var pendingOrders = Array.isArray(st.pendingOrders) ? st.pendingOrders : [];
+    var transactions = Array.isArray(st.transactions) ? st.transactions : [];
+
+    var exposureKnown = st.exposureStatus === 'verified' && !unavailable;
+    var openExposure = exposureKnown
+      ? positions.reduce(function (sum, p) { return sum + (Number(p.exposed) || 0); }, 0)
+      : null;
+
+    var unrealizedPnl = !unavailable
+      ? positions.reduce(function (sum, p) { return sum + (Number(p.unrealizedPnl) || 0); }, 0)
+      : null;
+
+    var todayRealized = 0;
+    var todayExpenses = 0;
+    var weekRealized = 0;
+    var monthRealized = 0;
+    var cumRealized = 0;
+    var cumBrokerage = 0;
+    var cumTaxes = 0;
+    var cumSlippage = 0;
+
+    if (!unavailable) {
+      for (var i = 0; i < transactions.length; i++) {
+        var t = transactions[i];
+        var net = Number(t.netPnl) || 0;
+        var brok = Number(t.brokerage) || 0;
+        var tax = Number(t.taxes) || 0;
+        var slip = Number(t.slippage) || 0;
+        var exp = brok + tax + slip;
+
+        cumRealized += net;
+        cumBrokerage += brok;
+        cumTaxes += tax;
+        cumSlippage += slip;
+
+        if (t.period === 'today') {
+          todayRealized += net;
+          todayExpenses += exp;
+          weekRealized += net;
+          monthRealized += net;
+        } else if (t.period === 'week') {
+          weekRealized += net;
+          monthRealized += net;
+        } else if (t.period === 'month') {
+          monthRealized += net;
+        }
+      }
+    }
+
+    var todayNetPnl = unavailable ? null : (todayRealized + unrealizedPnl);
+    var weeklyNetPnl = unavailable ? null : (weekRealized + unrealizedPnl);
+    var monthlyNetPnl = unavailable ? null : (monthRealized + unrealizedPnl);
+    var cumulativeNetPnl = unavailable ? null : (cumRealized + unrealizedPnl);
+    var totalAccountValue = unavailable ? null : (BASE_CAPITAL + cumulativeNetPnl);
+    var availableFunds = (unavailable || openExposure === null) ? null : (totalAccountValue - openExposure);
+    var totalFinalizedExpenses = unavailable ? null : (cumBrokerage + cumTaxes + cumSlippage);
+
+    return {
+      timestampIST: st.lastUpdatedIST || '14:32:08 IST',
+      baseCapital: BASE_CAPITAL,
+      dataStatus: dataStatus,
+      reconciliation: st.reconciliation,
+      exposureStatus: st.exposureStatus,
+      positionCount: positions.length,
+      pendingOrderCount: pendingOrders.length,
+      openExposure: openExposure,
+      unrealizedPnl: unrealizedPnl,
+      todayRealized: unavailable ? null : todayRealized,
+      todayExpenses: unavailable ? null : todayExpenses,
+      todayNetPnl: todayNetPnl,
+      weeklyNetPnl: weeklyNetPnl,
+      monthlyNetPnl: monthlyNetPnl,
+      cumulativeRealized: unavailable ? null : cumRealized,
+      cumulativeNetPnl: cumulativeNetPnl,
+      totalAccountValue: totalAccountValue,
+      availableFunds: availableFunds,
+      cumBrokerage: unavailable ? null : cumBrokerage,
+      cumTaxes: unavailable ? null : cumTaxes,
+      cumSlippage: unavailable ? null : cumSlippage,
+      totalFinalizedExpenses: totalFinalizedExpenses,
+      maxDrawdownRs: unavailable ? null : Math.min(0, cumulativeNetPnl),
+      transactions: unavailable ? [] : transactions,
+      positions: positions,
+      pendingOrders: pendingOrders
+    };
+  }
+
+  function getChartSeries(state, timeframe) {
+    var snap = getAccountSnapshot(state);
+    if (snap.dataStatus === 'unavailable' || snap.totalAccountValue === null) {
+      return { unavailable: true, points: [], labels: ['--', '--', '--', '--'], summary: 'Historical and account values are unavailable while the ledger source is offline.' };
+    }
+    var endVal = snap.totalAccountValue;
+    var delta = 0;
+    var labels = ['Day 1', 'Week 2', 'Week 3', 'Today'];
+    if (timeframe === '1D') {
+      delta = snap.todayNetPnl || 0;
+      labels = ['09:15', '11:00', '13:00', '14:30'];
+    } else if (timeframe === '1W') {
+      delta = snap.weeklyNetPnl || 0;
+      labels = ['Mon', 'Tue', 'Thu', 'Today'];
+    } else if (timeframe === '1M') {
+      delta = snap.monthlyNetPnl || 0;
+      labels = ['Week 1', 'Week 2', 'Week 3', 'Today'];
+    } else {
+      delta = snap.cumulativeNetPnl || 0;
+      labels = ['Oct 01', 'Oct 15', 'Nov 01', 'Today'];
+    }
+    var startVal = endVal - delta;
+    var pts = delta === 0
+      ? [endVal, endVal, endVal, endVal, endVal]
+      : [
+          startVal,
+          startVal + delta * 0.22,
+          startVal + delta * 0.54,
+          startVal + delta * 0.78,
+          endVal
+        ];
+    var fmt = Vajra.state.fmtSignedINR;
+    var fmtAbs = Vajra.state.fmtINR;
+    return {
+      unavailable: false,
+      points: pts,
+      labels: labels,
+      delta: delta,
+      summary: timeframe + ' simulated net equity: ' + fmtAbs(endVal) + ' (' + fmt(delta) + ' net for period after expenses).'
+    };
+  }
+
+  function answerQuestion(state, query) {
+    var snap = getAccountSnapshot(state);
+    var fmt = Vajra.state.fmtINR;
+    var fmtS = Vajra.state.fmtSignedINR;
+    var q = String(query || '').toLowerCase();
+
+    if (snap.dataStatus === 'unavailable') {
+      return {
+        sourceTag: 'Ledger Source Unavailable · ' + snap.timestampIST,
+        text: 'Verified financial figures and earnings cannot be reported because the simulated ledger or market feed is currently unavailable.'
+      };
+    }
+
+    var prefix = snap.dataStatus === 'stale' ? '[Stale Market Data] ' : '';
+
+    if (q.indexOf('earn') !== -1 || q.indexOf('profit') !== -1 || q.indexOf('loss') !== -1 || q.indexOf('lose') !== -1 || q.indexOf('return') !== -1) {
+      if (snap.todayNetPnl < 0) {
+        return {
+          sourceTag: 'Simulated Ledger Snapshot · ' + snap.timestampIST,
+          text: prefix + "Today's net result is negative at " + fmtS(snap.todayNetPnl) + ' after all estimated expenses (' + fmt(snap.todayExpenses) + '). Cumulative simulated net return is ' + fmtS(snap.cumulativeNetPnl) + '.'
+        };
+      }
+      if (snap.todayNetPnl > 0) {
+        return {
+          sourceTag: 'Simulated Ledger Snapshot · ' + snap.timestampIST,
+          text: prefix + "Today's net result is " + fmtS(snap.todayNetPnl) + ' after expenses (' + fmt(snap.todayExpenses) + '). Cumulative simulated net return is ' + fmtS(snap.cumulativeNetPnl) + '.'
+        };
+      }
+      return {
+        sourceTag: 'Simulated Ledger Snapshot · ' + snap.timestampIST,
+        text: prefix + 'No simulated net profit or loss has been recorded today (₹0.00). Cumulative simulated net return is ' + fmtS(snap.cumulativeNetPnl) + '.'
+      };
+    }
+
+    if (q.indexOf('risk') !== -1 || q.indexOf('expos') !== -1 || q.indexOf('money') !== -1) {
+      if (snap.openExposure === null) {
+        return {
+          sourceTag: 'Exposure Unverified · ' + snap.timestampIST,
+          text: 'Current capital exposure is unknown pending account reconciliation. New autonomous orders are blocked.'
+        };
+      }
+      return {
+        sourceTag: 'Simulated Ledger Snapshot · ' + snap.timestampIST,
+        text: prefix + 'Current simulated exposure is ' + fmt(snap.openExposure) + ' across ' + snap.positionCount + ' open position(s), with ' + fmt(snap.availableFunds) + ' available cash.'
+      };
+    }
+
+    if (q.indexOf('not trading') !== -1 || q.indexOf('why') !== -1 || q.indexOf('doing') !== -1) {
+      if (state.emergency && state.emergency.active) {
+        return {
+          sourceTag: 'Emergency Lock Active · ' + snap.timestampIST,
+          text: 'Autonomous trading is halted by an active Emergency Stop lock. Complete Emergency Recovery before resuming.'
+        };
+      }
+      if (state.activity === 'blocked') {
+        return {
+          sourceTag: 'Safety Block Active · ' + snap.timestampIST,
+          text: 'New orders are blocked due to safety prerequisites (broker, market data freshness, risk engine, limits, or reconciliation).'
+        };
+      }
+      if (state.activity === 'running') {
+        return {
+          sourceTag: 'Simulation Running · ' + snap.timestampIST,
+          text: prefix + 'Vajra is monitoring liquid NSE Nifty 50 symbols in Simulation Mode within your ' + fmt(state.limits.maxCapital) + ' capital limit.'
+        };
+      }
+      return {
+        sourceTag: 'Simulation Idle · ' + snap.timestampIST,
+        text: prefix + 'Autonomous order generation is currently ' + state.activity.toUpperCase() + '. Today’s net P&L is ' + fmtS(snap.todayNetPnl) + '.'
+      };
+    }
+
+    return {
+      sourceTag: 'Simulated Ledger Snapshot · ' + snap.timestampIST,
+      text: prefix + 'Account value is ' + fmt(snap.totalAccountValue) + ', exposure is ' + fmt(snap.openExposure) + ', and today’s net result is ' + fmtS(snap.todayNetPnl) + '.'
+    };
+  }
+
+  Vajra.ledger = {
+    BASE_CAPITAL: BASE_CAPITAL,
+    getSnapshot: getAccountSnapshot,
+    getChartSeries: getChartSeries,
+    answerQuestion: answerQuestion
+  };
+})(window);
+</script>
+  <script defer>(function (global) {
+  'use strict';
+  var Vajra = global.Vajra = global.Vajra || {};
+
+  function evaluateStartResume(state) {
+    var st = state || Vajra.state.get();
+    var snap = Vajra.ledger.getSnapshot(st);
+    var reasons = [];
+
+    if (st.emergency.active || st.emergency.automationLocked) {
+      reasons.push('Emergency Stop or new-order lock is active. Complete Emergency Recovery first.');
+    }
+    if (st.broker !== 'connected') {
+      reasons.push('Broker is disconnected or session is invalid. Reconnect and review before resuming.');
+    }
+    if (st.marketData !== 'fresh') {
+      reasons.push('Market data is stale or unavailable. Fresh market data is required.');
+    }
+    if (st.riskEngine !== 'active') {
+      reasons.push('Independent risk engine is unavailable.');
+    }
+    var limErr = Vajra.state.validateLimitsPolicy(st.limits.maxCapital, st.limits.maxDailyLoss, st.limits.maxDrawdownRs);
+    if (limErr) {
+      reasons.push('Risk limits configuration is invalid: ' + limErr);
+    }
+    if (snap.todayNetPnl !== null && snap.todayNetPnl <= -st.limits.maxDailyLoss) {
+      reasons.push('Daily loss limit (' + Vajra.state.fmtINR(st.limits.maxDailyLoss) + ') has been reached or breached.');
+    }
+    if (snap.cumulativeNetPnl !== null && snap.cumulativeNetPnl <= -st.limits.maxDrawdownRs) {
+      reasons.push('Maximum total drawdown (' + Vajra.state.fmtINR(st.limits.maxDrawdownRs) + ') has been reached or breached.');
+    }
+    if (snap.openExposure !== null && snap.openExposure > st.limits.maxCapital) {
+      reasons.push('Current exposure exceeds Maximum Authorized Capital.');
+    }
+    if (st.reconciliation !== 'verified' || st.exposureStatus !== 'verified') {
+      reasons.push('Required account reconciliation or exposure verification is missing.');
+    }
+    if (st.mode === 'live_mock') {
+      if (st.liveAuth.status !== 'authorized' || st.liveAuth.reviewedRiskVersion !== st.limits.version || !st.liveAuth.brokerPermissions) {
+        reasons.push('Mock live authorization is missing, expired, or invalidated by a risk-limit change.');
+      }
+    }
+
+    return {
+      eligible: reasons.length === 0,
+      reasons: reasons,
+      snapshot: snap
+    };
+  }
+
+  function evaluateLiveAuth(state, ack1, ack2) {
+    var st = state || Vajra.state.get();
+    var obDone = Boolean(st.onboarding && st.onboarding.completed);
+    var limErr = Vajra.state.validateLimitsPolicy(st.limits.maxCapital, st.limits.maxDailyLoss, st.limits.maxDrawdownRs);
+    var valDays = Number((st.liveAuth && st.liveAuth.validationDays) || 0);
+    var valSt = (st.liveAuth && st.liveAuth.status) || 'incomplete';
+    var valOk = valDays >= 5 && valSt !== 'failed' && valSt !== 'expired';
+    var riskOk = st.riskEngine === 'active';
+    var brkOk = st.broker === 'connected' && Boolean(st.liveAuth && st.liveAuth.brokerPermissions);
+    var dataOk = st.marketData === 'fresh';
+    var reconOk = st.reconciliation === 'verified' && st.exposureStatus === 'verified';
+    var emOk = !(st.emergency && (st.emergency.active || st.emergency.automationLocked));
+    var ackOk = Boolean(ack1 && ack2);
+
+    var items = [
+      { id: 'onboarding', label: '1. Guided Onboarding Completed', pass: obDone, status: obDone ? 'Completed' : 'Incomplete', action: obDone ? '' : Vajra.routes.get('onboarding') },
+      { id: 'limits', label: '2. Valid Risk Limits (v' + st.limits.version + ' · ' + Vajra.state.fmtINR(st.limits.maxCapital) + ' cap / ' + Vajra.state.fmtINR(st.limits.maxDailyLoss) + ' daily)', pass: !limErr, status: !limErr ? 'Valid Policy' : 'Invalid', action: !limErr ? '' : Vajra.routes.get('safety') },
+      { id: 'validation', label: '3. 5-Day Simulation Baseline (Minimum Check Only)', pass: valOk, status: valSt === 'failed' ? 'Failed' : valSt === 'expired' ? 'Expired' : (valDays + ' / 5 Days'), action: '' },
+      { id: 'riskEngine', label: '4. Independent Risk Engine Healthy', pass: riskOk, status: riskOk ? 'Active' : 'Unavailable', action: '' },
+      { id: 'broker', label: '5. Broker Connection & Mock Permissions Active', pass: brkOk, status: brkOk ? 'Connected (Mock)' : 'Disconnected / Missing', action: '' },
+      { id: 'marketData', label: '6. Fresh Market Data Feed', pass: dataOk, status: dataOk ? 'Fresh' : 'Stale / Unavailable', action: '' },
+      { id: 'recon', label: '7. Account Reconciliation & Exposure Verified', pass: reconOk, status: reconOk ? 'Verified' : 'Unverified / Unknown', action: '' },
+      { id: 'emergency', label: '8. No Unresolved Emergency Stop Lock', pass: emOk, status: emOk ? 'Clear' : 'Emergency Lock Active', action: emOk ? '' : Vajra.routes.get('emergencyRecovery') },
+      { id: 'consent', label: '9. Explicit Unpreselected User Risk Acknowledgement', pass: ackOk, status: ackOk ? 'Confirmed' : 'Pending', action: '' }
+    ];
+
+    var prereqsOk = items.slice(0, 8).every(function (i) { return i.pass; });
+    var allOk = items.every(function (i) { return i.pass; });
+
+    return {
+      items: items,
+      passedCount: items.filter(function (i) { return i.pass; }).length,
+      totalCount: items.length,
+      prereqsOk: prereqsOk,
+      allOk: allOk
+    };
+  }
+
+  function evaluateRecovery(state, acks) {
+    var st = state || Vajra.state.get();
+    var snap = Vajra.ledger.getSnapshot(st);
+    var ackList = Array.isArray(acks) ? acks : [];
+    var allAcks = ackList.length >= 3 && ackList.every(Boolean);
+
+    var checks = [
+      { id: 'marketData', label: 'Fresh Market Data Feed', pass: st.marketData === 'fresh', detail: st.marketData === 'fresh' ? 'Fresh NSE feed' : 'Stale or unavailable — recovery blocked' },
+      { id: 'riskEngine', label: 'Independent Risk Engine Healthy', pass: st.riskEngine === 'active', detail: st.riskEngine === 'active' ? 'Active' : 'Unavailable — recovery blocked' },
+      { id: 'broker', label: 'Broker Connected & Session Valid', pass: st.broker === 'connected', detail: st.broker === 'connected' ? 'Connected' : 'Disconnected / invalid — recovery blocked' },
+      { id: 'reconciliation', label: 'Order & Account Reconciliation Confirmed', pass: st.reconciliation === 'verified' && snap.pendingOrderCount === 0, detail: (st.reconciliation === 'verified' && snap.pendingOrderCount === 0) ? 'Confirmed (0 pending orders)' : 'Pending orders or unverified reconciliation' },
+      { id: 'exposure', label: 'Exposure Status Verified', pass: st.exposureStatus === 'verified' && snap.openExposure !== null, detail: (st.exposureStatus === 'verified' && snap.openExposure !== null) ? ('Verified (' + Vajra.state.fmtINR(snap.openExposure) + ')') : 'Exposure unknown — recovery blocked' }
+    ];
+
+    var prereqsOk = checks.every(function (c) { return c.pass; });
+    var isFlat = snap.positionCount === 0 && snap.openExposure === 0;
+    var recoveryOutcome = !prereqsOk ? 'blocked' : (isFlat ? 'flat' : 'open_positions_review');
+
+    return {
+      checks: checks,
+      prereqsOk: prereqsOk,
+      allAcks: allAcks,
+      canRecover: prereqsOk && allAcks,
+      isFlat: isFlat,
+      recoveryOutcome: recoveryOutcome,
+      snapshot: snap
+    };
+  }
+
+  Vajra.eligibility = {
+    evaluateStartResume: evaluateStartResume,
+    evaluateLiveAuth: evaluateLiveAuth,
+    evaluateRecovery: evaluateRecovery,
+    attemptStartOrResume: function () {
+      var res = evaluateStartResume(Vajra.state.get());
+      if (!res.eligible) {
+        Vajra.state.update(function (st) {
+          if (!st.emergency.active) st.activity = 'blocked';
+        });
+        return { ok: false, reasons: res.reasons };
+      }
+      Vajra.state.update(function (st) {
+        st.activity = 'running';
+      });
+      return { ok: true, reasons: [] };
+    }
+  };
+})(window);
+</script>
+  <script defer>(function (global) {
+  'use strict';
+  var Vajra = global.Vajra = global.Vajra || {};
+
+  var activeDialogId = null;
+  var lastTriggerEl = null;
+  var lastTriggerId = null;
+
+  function getFocusable(container) {
+    if (!container) return [];
+    var nodes = container.querySelectorAll(
+      'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    );
+    var out = [];
+    for (var i = 0; i < nodes.length; i++) {
+      if (nodes[i].offsetParent !== null || nodes[i].getClientRects().length > 0) {
+        out.push(nodes[i]);
+      }
+    }
+    return out;
+  }
+
+  function setBackgroundInert(isInert, modalEl) {
+    var children = document.body.children;
+    for (var i = 0; i < children.length; i++) {
+      var el = children[i];
+      if (el === modalEl || el.contains(modalEl) || el.tagName === 'SCRIPT' || el.id === 'sr-live') continue;
+      if (isInert) {
+        el.setAttribute('inert', '');
+        el.setAttribute('aria-hidden', 'true');
+      } else {
+        el.removeAttribute('inert');
+        el.removeAttribute('aria-hidden');
+      }
+    }
+  }
+
+  function open(dialogId, triggerEl) {
+    var modal = document.getElementById(dialogId);
+    if (!modal) return;
+    lastTriggerEl = triggerEl || document.activeElement;
+    lastTriggerId = (lastTriggerEl && lastTriggerEl.id) ? lastTriggerEl.id : null;
+    activeDialogId = dialogId;
+
+    modal.classList.remove('hidden');
+    modal.setAttribute('aria-modal', 'true');
+    setBackgroundInert(true, modal);
+
+    global.requestAnimationFrame(function () {
+      var focusables = getFocusable(modal);
+      if (focusables.length > 0) {
+        focusables[0].focus();
+      } else {
+        if (!modal.hasAttribute('tabindex')) modal.setAttribute('tabindex', '-1');
+        modal.focus();
+      }
+    });
+  }
+
+  function close(dialogId) {
+    var id = dialogId || activeDialogId;
+    if (!id) return;
+    var modal = document.getElementById(id);
+    if (!modal) return;
+
+    modal.classList.add('hidden');
+    setBackgroundInert(false, modal);
+    activeDialogId = null;
+
+    var target = lastTriggerEl;
+    if ((!target || !document.body.contains(target)) && lastTriggerId) {
+      target = document.getElementById(lastTriggerId);
+    }
+    if (target && typeof target.focus === 'function' && document.body.contains(target)) {
+      target.focus();
+    }
+    lastTriggerEl = null;
+    lastTriggerId = null;
+  }
+
+  document.addEventListener('keydown', function (e) {
+    if (!activeDialogId) return;
+    var modal = document.getElementById(activeDialogId);
+    if (!modal || modal.classList.contains('hidden')) return;
+
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      close(activeDialogId);
+      return;
+    }
+
+    if (e.key === 'Tab') {
+      var focusables = getFocusable(modal);
+      if (focusables.length === 0) {
+        e.preventDefault();
+        return;
+      }
+      var first = focusables[0];
+      var last = focusables[focusables.length - 1];
+      if (e.shiftKey) {
+        if (document.activeElement === first || !modal.contains(document.activeElement)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else {
+        if (document.activeElement === last || !modal.contains(document.activeElement)) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    }
+  });
+
+  Vajra.dialogs = {
+    open: open,
+    close: close,
+    getActiveId: function () { return activeDialogId; }
+  };
+})(window);
+</script>
+  <script defer>(function (global) {
+  'use strict';
+  var Vajra = global.Vajra = global.Vajra || {};
+
+  var pendingTimers = {};
+
+  function applyAppearance(state) {
+    var st = state || (Vajra.state ? Vajra.state.get() : null);
+    if (!st) return;
+    var html = document.documentElement;
+    if (st.theme === 'light') {
+      html.classList.remove('dark');
+    } else {
+      html.classList.add('dark');
+    }
+    if (st.preferences && st.preferences.reducedMotion === 'on') {
+      html.classList.add('reduced-motion');
+    } else {
+      html.classList.remove('reduced-motion');
+    }
+    var lbl = document.getElementById('theme-label');
+    if (lbl) lbl.textContent = st.theme === 'light' ? 'Light' : 'Dark';
+  }
+
+  function toggleTheme() {
+    if (!Vajra.state) return;
+    var next = Vajra.state.update(function (st) {
+      st.theme = st.theme === 'dark' ? 'light' : 'dark';
+    });
+    applyAppearance(next);
+  }
+
+  function scheduleUpdate(key, fn, opts) {
+    var critical = opts && opts.critical;
+    if (critical) {
+      if (pendingTimers[key]) {
+        global.clearTimeout(pendingTimers[key]);
+        delete pendingTimers[key];
+      }
+      fn();
+      return;
+    }
+    var st = Vajra.state ? Vajra.state.get() : null;
+    var interval = (st && st.preferences && Number(st.preferences.batchIntervalMs)) || 500;
+    if (pendingTimers[key]) {
+      global.clearTimeout(pendingTimers[key]);
+    }
+    pendingTimers[key] = global.setTimeout(function () {
+      delete pendingTimers[key];
+      fn();
+    }, interval);
+  }
+
+  function announce(msg, urgent) {
+    var id = urgent ? 'sr-urgent' : 'sr-live';
+    var el = document.getElementById(id) || document.getElementById('sr-live');
+    if (el) {
+      el.textContent = '';
+      global.requestAnimationFrame(function () {
+        el.textContent = msg;
+      });
+    }
+  }
+
+  Vajra.preferences = {
+    apply: applyAppearance,
+    toggleTheme: toggleTheme,
+    announce: announce
+  };
+
+  Vajra.perf = {
+    schedule: scheduleUpdate
+  };
+})(window);
+</script>
+  <script defer>(function (global) {
+  'use strict';
+  var Vajra = global.Vajra = global.Vajra || {};
+
+  function ensureModalDom() {
+    if (document.getElementById('emergency-modal')) return;
+    var wrap = document.createElement('div');
+    wrap.id = 'emergency-modal';
+    wrap.className = 'hidden fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-gutter-md';
+    wrap.setAttribute('role', 'dialog');
+    wrap.setAttribute('aria-modal', 'true');
+    wrap.setAttribute('aria-labelledby', 'em-modal-title');
+    wrap.innerHTML =
+      '<div class="w-full max-w-2xl max-h-[90vh] overflow-y-auto bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-error dark:border-dark-error rounded-lg p-gutter-lg flex flex-col gap-gutter-md">' +
+        '<div class="flex items-start justify-between gap-gutter-md">' +
+          '<div class="flex flex-col gap-gutter-xs">' +
+            '<h2 id="em-modal-title" class="font-headline text-headline-md text-light-error dark:text-dark-error">Emergency Stop &amp; Order Lock</h2>' +
+            '<p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Pausing automation, cancelling pending orders, and closing existing positions are separate actions. Activating Emergency Stop never assumes positions are closed.</p>' +
+          '</div>' +
+          '<button type="button" id="em-btn-close" aria-label="Close Emergency Stop dialog" class="px-gutter-sm py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-md">Close</button>' +
+        '</div>' +
+
+        '<div class="grid grid-cols-1 sm:grid-cols-2 gap-gutter-sm bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant rounded p-gutter-md">' +
+          '<div class="flex flex-col gap-gutter-xs">' +
+            '<span class="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Automation &amp; New-Order Lock</span>' +
+            '<span id="em-lock-state" class="font-title text-title-sm">Unlocked</span>' +
+          '</div>' +
+          '<div class="flex flex-col gap-gutter-xs">' +
+            '<span class="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Pending Order Cancellation</span>' +
+            '<span id="em-cancel-state" class="font-title text-title-sm">None</span>' +
+          '</div>' +
+          '<div class="flex flex-col gap-gutter-xs">' +
+            '<span class="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Open Positions &amp; Exposure</span>' +
+            '<span id="em-exposure-state" class="font-title text-title-sm tabular-nums">0 positions · ₹0.00</span>' +
+          '</div>' +
+          '<div class="flex flex-col gap-gutter-xs">' +
+            '<span class="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Account Reconciliation</span>' +
+            '<span id="em-recon-state" class="font-title text-title-sm">Verified</span>' +
+          '</div>' +
+        '</div>' +
+
+        '<div id="em-status-banner" class="p-gutter-md rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-high dark:bg-dark-surface-container-high font-body text-body-sm"></div>' +
+
+        '<div class="flex flex-wrap items-center gap-gutter-sm">' +
+          '<button type="button" id="em-btn-trigger" class="px-gutter-md py-gutter-sm rounded bg-light-error dark:bg-dark-error text-light-on-error dark:text-dark-on-error font-label text-label-lg">Confirm Emergency Stop &amp; Lock New Orders</button>' +
+          '<button type="button" id="em-btn-cancel-orders" class="px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-high dark:bg-dark-surface-container-high font-label text-label-md">Request Cancel All Pending Orders</button>' +
+          '<a id="em-link-recovery" href="../emergency-recovery/EmergencyRecovery.html" class="px-gutter-md py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-md">Open Emergency Recovery</a>' +
+        '</div>' +
+      '</div>';
+    document.body.appendChild(wrap);
+
+    document.getElementById('em-btn-close').addEventListener('click', function () {
+      Vajra.dialogs.close('emergency-modal');
+    });
+    document.getElementById('em-btn-trigger').addEventListener('click', function () {
+      triggerEmergencyStop();
+    });
+    document.getElementById('em-btn-cancel-orders').addEventListener('click', function () {
+      requestCancelAllPending();
+    });
+  }
+
+  function renderModal() {
+    ensureModalDom();
+    var st = Vajra.state.get();
+    var snap = Vajra.ledger.getSnapshot(st);
+
+    var lockEl = document.getElementById('em-lock-state');
+    var cancelEl = document.getElementById('em-cancel-state');
+    var expEl = document.getElementById('em-exposure-state');
+    var reconEl = document.getElementById('em-recon-state');
+    var bannerEl = document.getElementById('em-status-banner');
+    var linkRec = document.getElementById('em-link-recovery');
+    if (linkRec && Vajra.routes) linkRec.href = Vajra.routes.get('emergencyRecovery');
+
+    lockEl.textContent = (st.emergency.active || st.emergency.automationLocked) ? 'LOCKED (Emergency Stop Active)' : 'Unlocked';
+    lockEl.className = 'font-title text-title-sm ' + ((st.emergency.active || st.emergency.automationLocked) ? 'text-light-error dark:text-dark-error' : 'text-light-on-surface dark:text-dark-on-surface');
+
+    var cMap = {
+      none: 'No pending cancellation',
+      requested: 'Cancellation requested',
+      acknowledged: 'Cancellation acknowledged',
+      partial: 'Partial cancellation',
+      failed: 'Cancellation failed — review required',
+      confirmed: 'All pending orders cancelled'
+    };
+    cancelEl.textContent = cMap[st.emergency.cancellationState] || 'No pending cancellation';
+
+    if (snap.exposureStatus !== 'verified' || snap.openExposure === null) {
+      expEl.textContent = 'Exposure Unknown (Reconciliation Required)';
+      expEl.className = 'font-title text-title-sm text-light-warning dark:text-dark-warning';
+    } else if (snap.positionCount > 0 || snap.openExposure > 0) {
+      expEl.textContent = snap.positionCount + ' open position(s) · ' + Vajra.state.fmtINR(snap.openExposure) + ' remaining';
+      expEl.className = 'font-title text-title-sm text-light-error dark:text-dark-error tabular-nums';
+    } else {
+      expEl.textContent = '0 open positions · ₹0.00 exposure';
+      expEl.className = 'font-title text-title-sm text-light-success dark:text-dark-success tabular-nums';
+    }
+
+    reconEl.textContent = st.reconciliation === 'verified' ? 'Verified' : st.reconciliation === 'pending' ? 'Pending Reconciliation' : 'Unknown';
+
+    if (st.emergency.active) {
+      if (snap.exposureStatus !== 'verified' || snap.openExposure === null) {
+        bannerEl.textContent = 'Emergency Stop is active. Exposure is currently unknown. Do NOT assume the account is flat; verify reconciliation in Emergency Recovery.';
+      } else if (snap.positionCount > 0 || snap.openExposure > 0) {
+        bannerEl.textContent = 'Emergency Stop is active and new orders are locked. ' + snap.positionCount + ' open position(s) (' + Vajra.state.fmtINR(snap.openExposure) + ') remain exposed until closed or reviewed in Emergency Recovery.';
+      } else if (snap.pendingOrderCount > 0) {
+        bannerEl.textContent = 'Emergency Stop is active. ' + snap.pendingOrderCount + ' pending order(s) remain; request cancellation and confirm before recovery.';
+      } else {
+        bannerEl.textContent = 'Emergency Stop is active. New orders are locked, 0 pending orders and 0 open positions remain. Proceed to Emergency Recovery to unlock.';
+      }
+    } else {
+      bannerEl.textContent = 'Triggering Emergency Stop immediately locks all new autonomous orders. Existing positions remain open until explicitly closed or reviewed.';
+    }
+  }
+
+  function triggerEmergencyStop() {
+    Vajra.state.update(function (st) {
+      st.emergency.active = true;
+      st.emergency.automationLocked = true;
+      st.emergency.stage = 'new_orders_locked';
+      st.emergency.requestedAt = new Date().toLocaleTimeString('en-IN', { hour12: false }) + ' IST';
+      if (st.pendingOrders.length > 0 && st.emergency.cancellationState === 'none') {
+        st.emergency.cancellationState = 'requested';
+      }
+      st.activity = 'emergency_stopped';
+    });
+    if (Vajra.preferences) Vajra.preferences.announce('Emergency Stop activated. New autonomous orders are locked.', true);
+    renderModal();
+  }
+
+  function requestCancelAllPending() {
+    Vajra.state.update(function (st) {
+      if (!st.emergency.active) {
+        st.emergency.active = true;
+        st.emergency.automationLocked = true;
+        st.activity = 'emergency_stopped';
+      }
+      if (st.pendingOrders.length > 0) {
+        st.pendingOrders = [];
+        st.emergency.cancellationState = 'confirmed';
+        st.emergency.stage = 'cancellation_confirmed';
+      } else {
+        st.emergency.cancellationState = 'confirmed';
+      }
+    });
+    if (Vajra.preferences) Vajra.preferences.announce('Pending order cancellation confirmed.', true);
+    renderModal();
+  }
+
+  function openModal(triggerEl) {
+    renderModal();
+    Vajra.dialogs.open('emergency-modal', triggerEl);
+  }
+
+  Vajra.emergency = {
+    open: openModal,
+    trigger: triggerEmergencyStop,
+    requestCancelAll: requestCancelAllPending,
+    render: renderModal
+  };
+})(window);
+</script>
+  <script defer>(function (global) {
+  'use strict';
+  var Vajra = global.Vajra = global.Vajra || {};
+  var DEV_KEY = 'vajra-v5-dev-mode';
+
+  var SCENARIOS = {
+    first_launch: {
+      label: 'First-Launch Safe State',
+      apply: function (st) {
+        st.mode = 'simulation';
+        st.activity = 'ready';
+        st.broker = 'connected';
+        st.marketData = 'fresh';
+        st.riskEngine = 'active';
+        st.reconciliation = 'verified';
+        st.exposureStatus = 'verified';
+        st.scenarioId = 'first_launch';
+        st.emergency = { active: false, automationLocked: false, stage: 'none', cancellationState: 'none', requestedAt: null, lastActionNote: '' };
+        st.positions = [];
+        st.pendingOrders = [];
+        st.transactions = [];
+      }
+    },
+    demo_positive: {
+      label: 'Demo: Positive Net Day (+₹2,160.00)',
+      apply: function (st) {
+        st.mode = 'simulation';
+        st.activity = 'paused';
+        st.broker = 'connected';
+        st.marketData = 'fresh';
+        st.riskEngine = 'active';
+        st.reconciliation = 'verified';
+        st.exposureStatus = 'verified';
+        st.scenarioId = 'demo_positive';
+        st.emergency = { active: false, automationLocked: false, stage: 'none', cancellationState: 'none', requestedAt: null, lastActionNote: '' };
+        st.positions = [
+          { id: 'POS-101', symbol: 'TCS', qty: 25, avgPrice: 3920, ltp: 3938, exposed: 98000, unrealizedPnl: 450, stopPrice: 3890, stopVerified: true }
+        ];
+        st.pendingOrders = [];
+        st.transactions = [
+          { id: 'TRD-501', date: 'Today', time: '14:18 IST', period: 'today', symbol: 'HDFCBANK', side: 'SELL', qty: 80, price: 1642.50, grossPnl: 1828.40, brokerage: 40, taxes: 58.40, slippage: 20, netPnl: 1710, outcome: 'Profit', note: 'Target profit reached' },
+          { id: 'TRD-498', date: '3d ago', time: '11:42 IST', period: 'week', symbol: 'RELIANCE', side: 'SELL', qty: 40, price: 2940.00, grossPnl: 1410.00, brokerage: 40, taxes: 52.00, slippage: 18, netPnl: 1300, outcome: 'Profit', note: 'Mean reversion exit' },
+          { id: 'TRD-480', date: '18d ago', time: '13:15 IST', period: 'month', symbol: 'ICICIBANK', side: 'SELL', qty: 100, price: 1210.00, grossPnl: 2450.00, brokerage: 40, taxes: 65.00, slippage: 25, netPnl: 2320, outcome: 'Profit', note: 'Liquidity capture' },
+          { id: 'TRD-450', date: '42d ago', time: '10:05 IST', period: 'all', symbol: 'SBIN', side: 'SELL', qty: 150, price: 812.00, grossPnl: 3180.00, brokerage: 40, taxes: 72.00, slippage: 28, netPnl: 3040, outcome: 'Profit', note: 'Opening range capture' }
+        ];
+      }
+    },
+    demo_negative: {
+      label: 'Demo: Negative Net Day (-₹3,420.00)',
+      apply: function (st) {
+        st.mode = 'simulation';
+        st.activity = 'paused';
+        st.broker = 'connected';
+        st.marketData = 'fresh';
+        st.riskEngine = 'active';
+        st.reconciliation = 'verified';
+        st.exposureStatus = 'verified';
+        st.scenarioId = 'demo_negative';
+        st.emergency = { active: false, automationLocked: false, stage: 'none', cancellationState: 'none', requestedAt: null, lastActionNote: '' };
+        st.positions = [
+          { id: 'POS-202', symbol: 'INFY', qty: 50, avgPrice: 1860, ltp: 1850, exposed: 93000, unrealizedPnl: -500, stopPrice: 1835, stopVerified: true }
+        ];
+        st.pendingOrders = [];
+        st.transactions = [
+          { id: 'TRD-601', date: 'Today', time: '13:04 IST', period: 'today', symbol: 'INFY', side: 'SELL', qty: 60, price: 1848.00, grossPnl: -1810.00, brokerage: 40, taxes: 55.00, slippage: 25, netPnl: -1930, outcome: 'Loss', note: 'Exited at configured stop' },
+          { id: 'TRD-602', date: 'Today', time: '10:48 IST', period: 'today', symbol: 'AXISBANK', side: 'SELL', qty: 75, price: 1142.00, grossPnl: -880.00, brokerage: 40, taxes: 50.00, slippage: 20, netPnl: -990, outcome: 'Loss', note: 'Spread widened' },
+          { id: 'TRD-590', date: '4d ago', time: '14:00 IST', period: 'week', symbol: 'TCS', side: 'SELL', qty: 20, price: 3910.00, grossPnl: 1200.00, brokerage: 40, taxes: 48.00, slippage: 12, netPnl: 1100, outcome: 'Profit', note: 'Prior session gain' }
+        ];
+      }
+    },
+    daily_loss_breached: {
+      label: 'Safety: Daily Loss Limit Reached (-₹16,200.00)',
+      apply: function (st) {
+        st.mode = 'simulation';
+        st.activity = 'blocked';
+        st.broker = 'connected';
+        st.marketData = 'fresh';
+        st.riskEngine = 'active';
+        st.reconciliation = 'verified';
+        st.exposureStatus = 'verified';
+        st.scenarioId = 'daily_loss_breached';
+        st.emergency = { active: false, automationLocked: false, stage: 'none', cancellationState: 'none', requestedAt: null, lastActionNote: '' };
+        st.positions = [];
+        st.pendingOrders = [];
+        st.transactions = [
+          { id: 'TRD-701', date: 'Today', time: '12:15 IST', period: 'today', symbol: 'TATAMOTORS', side: 'SELL', qty: 200, price: 940.00, grossPnl: -16020.00, brokerage: 40, taxes: 100.00, slippage: 40, netPnl: -16200, outcome: 'Loss', note: 'Daily loss threshold breached' }
+        ];
+      }
+    },
+    stale_data: {
+      label: 'Safety: Stale Market Data (>3s)',
+      apply: function (st) {
+        st.mode = 'simulation';
+        st.activity = 'blocked';
+        st.broker = 'connected';
+        st.marketData = 'stale';
+        st.riskEngine = 'active';
+        st.reconciliation = 'verified';
+        st.exposureStatus = 'verified';
+        st.scenarioId = 'stale_data';
+        st.emergency = { active: false, automationLocked: false, stage: 'none', cancellationState: 'none', requestedAt: null, lastActionNote: '' };
+        st.positions = [];
+        st.pendingOrders = [];
+        st.transactions = [];
+      }
+    },
+    broker_disconnected: {
+      label: 'Safety: Broker Disconnected',
+      apply: function (st) {
+        st.mode = 'simulation';
+        st.activity = 'blocked';
+        st.broker = 'disconnected';
+        st.marketData = 'fresh';
+        st.riskEngine = 'active';
+        st.reconciliation = 'verified';
+        st.exposureStatus = 'verified';
+        st.scenarioId = 'broker_disconnected';
+        st.emergency = { active: false, automationLocked: false, stage: 'none', cancellationState: 'none', requestedAt: null, lastActionNote: '' };
+        st.positions = [];
+        st.pendingOrders = [];
+        st.transactions = [];
+      }
+    },
+    emergency_open_pos: {
+      label: 'Emergency: Active Lock with Open Position',
+      apply: function (st) {
+        st.mode = 'simulation';
+        st.activity = 'emergency_stopped';
+        st.broker = 'connected';
+        st.marketData = 'fresh';
+        st.riskEngine = 'active';
+        st.reconciliation = 'verified';
+        st.exposureStatus = 'verified';
+        st.scenarioId = 'emergency_open_pos';
+        st.emergency = { active: true, automationLocked: true, stage: 'new_orders_locked', cancellationState: 'confirmed', requestedAt: '14:22:10 IST', lastActionNote: 'Open position remains' };
+        st.positions = [
+          { id: 'POS-901', symbol: 'HDFCBANK', qty: 100, avgPrice: 1640, ltp: 1635, exposed: 164000, unrealizedPnl: -500, stopPrice: 1615, stopVerified: true }
+        ];
+        st.pendingOrders = [];
+        st.transactions = [];
+      }
+    },
+    unavailable_ledger: {
+      label: 'Data: Ledger & Market Feed Unavailable',
+      apply: function (st) {
+        st.mode = 'simulation';
+        st.activity = 'blocked';
+        st.broker = 'connected';
+        st.marketData = 'unavailable';
+        st.riskEngine = 'unavailable';
+        st.reconciliation = 'unknown';
+        st.exposureStatus = 'unknown';
+        st.scenarioId = 'unavailable_ledger';
+        st.emergency = { active: false, automationLocked: false, stage: 'none', cancellationState: 'none', requestedAt: null, lastActionNote: '' };
+        st.positions = [];
+        st.pendingOrders = [];
+        st.transactions = [];
+      }
+    }
+  };
+
+  function isDevEnabled() {
+    try { return global.localStorage.getItem(DEV_KEY) === 'true'; } catch (e) { return false; }
+  }
+
+  function setDevEnabled(val) {
+    try { global.localStorage.setItem(DEV_KEY, val ? 'true' : 'false'); } catch (e) {}
+  }
+
+  function applyScenario(id) {
+    var sc = SCENARIOS[id];
+    if (!sc) return null;
+    return Vajra.state.update(function (st) {
+      sc.apply(st);
+    });
+  }
+
+  Vajra.dev = {
+    SCENARIOS: SCENARIOS,
+    isEnabled: isDevEnabled,
+    setEnabled: setDevEnabled,
+    applyScenario: applyScenario
+  };
+})(window);
+</script>
+  <script defer>(function (global) {
+  'use strict';
+  var Vajra = global.Vajra = global.Vajra || {};
+
+  function updateHeaderPills(state) {
+    var st = state || Vajra.state.get();
+    var modePill = document.getElementById('hdr-mode-pill');
+    var actPill = document.getElementById('hdr-activity-pill');
+    var connPill = document.getElementById('hdr-conn-pill');
+
+    if (modePill) {
+      if (st.mode === 'live_mock') {
+        modePill.textContent = 'LIVE (MOCK)';
+        modePill.className = 'px-gutter-sm py-0.5 rounded-full font-label text-label-sm bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container';
+      } else {
+        modePill.textContent = 'SIMULATION';
+        modePill.className = 'px-gutter-sm py-0.5 rounded-full font-label text-label-sm bg-light-warning-container dark:bg-dark-warning-container text-light-on-warning-container dark:text-dark-on-warning-container';
+      }
+    }
+
+    if (actPill) {
+      var map = {
+        ready: { txt: 'READY', cls: 'bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface' },
+        running: { txt: 'RUNNING', cls: 'bg-light-success-container dark:bg-dark-success-container text-light-on-success-container dark:text-dark-on-success-container' },
+        paused: { txt: 'PAUSED', cls: 'bg-light-warning-container dark:bg-dark-warning-container text-light-on-warning-container dark:text-dark-on-warning-container' },
+        blocked: { txt: 'BLOCKED', cls: 'bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container' },
+        emergency_stopped: { txt: 'EMERGENCY STOPPED', cls: 'bg-light-error dark:bg-dark-error text-light-on-error dark:text-dark-on-error' }
+      };
+      var info = map[st.activity] || map.ready;
+      actPill.textContent = info.txt;
+      actPill.className = 'px-gutter-sm py-0.5 rounded-full font-label text-label-sm ' + info.cls;
+    }
+
+    if (connPill) {
+      if (st.broker !== 'connected') {
+        connPill.textContent = 'Broker Disconnected';
+        connPill.className = 'px-gutter-sm py-0.5 rounded-full font-label text-label-sm bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container';
+      } else if (st.marketData !== 'fresh') {
+        connPill.textContent = st.marketData === 'unavailable' ? 'Data Unavailable' : 'Data Stale';
+        connPill.className = 'px-gutter-sm py-0.5 rounded-full font-label text-label-sm bg-light-warning-container dark:bg-dark-warning-container text-light-on-warning-container dark:text-dark-on-warning-container';
+      } else {
+        connPill.textContent = 'Demo Broker · Fresh';
+        connPill.className = 'px-gutter-sm py-0.5 rounded-full font-label text-label-sm bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container';
+      }
+    }
+  }
+
+  function renderDevPanel(containerId) {
+    var host = document.getElementById(containerId || 'dev-eval-host');
+    if (!host || !Vajra.dev) return;
+    var enabled = Vajra.dev.isEnabled();
+    var st = Vajra.state.get();
+
+    var keys = Object.keys(Vajra.dev.SCENARIOS);
+    var buttonsHtml = keys.map(function (k) {
+      var active = st.scenarioId === k;
+      return '<button type="button" data-dev-scenario="' + k + '" class="px-gutter-sm py-gutter-xs rounded border font-label text-label-sm ' +
+        (active ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary border-transparent' : 'bg-light-surface-container-high dark:bg-dark-surface-container-high border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface') +
+        '">' + Vajra.dev.SCENARIOS[k].label + '</button>';
+    }).join('');
+
+    host.innerHTML =
+      '<details id="dev-eval-details" class="bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded-lg p-gutter-md">' +
+        '<summary class="cursor-pointer font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant flex items-center justify-between">' +
+          '<span>Developer Evaluation Mode (Isolated Fixture Snapshots)</span>' +
+          '<span class="font-mono text-mono-sm">' + (enabled ? 'Enabled' : 'Isolated') + '</span>' +
+        '</summary>' +
+        '<div class="mt-gutter-md flex flex-col gap-gutter-sm">' +
+          '<p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Selecting a fixture replaces the entire coherent account, position, order, and safety snapshot. Separate from real user workflows.</p>' +
+          '<div class="flex flex-wrap gap-gutter-xs">' + buttonsHtml + '</div>' +
+        '</div>' +
+      '</details>';
+
+    var btns = host.querySelectorAll('[data-dev-scenario]');
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].addEventListener('click', function () {
+        var id = this.getAttribute('data-dev-scenario');
+        Vajra.dev.setEnabled(true);
+        Vajra.dev.applyScenario(id);
+        renderDevPanel(containerId);
+      });
+    }
+  }
+
+  function wireShell() {
+    var st = Vajra.state.get();
+    Vajra.preferences.apply(st);
+    updateHeaderPills(st);
+
+    // Canonicalize all data-route links
+    var routeLinks = document.querySelectorAll('[data-route]');
+    for (var i = 0; i < routeLinks.length; i++) {
+      var key = routeLinks[i].getAttribute('data-route');
+      routeLinks[i].setAttribute('href', Vajra.routes.get(key));
+    }
+
+    // Wire sidebar toggle
+    var sbToggle = document.getElementById('sidebar-toggle');
+    var sb = document.getElementById('app-sidebar');
+    if (sbToggle && sb) {
+      sbToggle.addEventListener('click', function () {
+        sb.classList.toggle('hidden');
+        var expanded = !sb.classList.contains('hidden');
+        sbToggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+      });
+    }
+
+    // Wire theme toggle
+    var themeBtn = document.getElementById('btn-theme-toggle');
+    if (themeBtn) {
+      themeBtn.addEventListener('click', function () {
+        Vajra.preferences.toggleTheme();
+      });
+    }
+
+    // Wire header Emergency Stop button
+    var emBtn = document.getElementById('hdr-emergency-btn');
+    if (emBtn) {
+      emBtn.addEventListener('click', function () {
+        Vajra.emergency.open(this);
+      });
+    }
+
+    renderDevPanel('dev-eval-host');
+
+    Vajra.state.subscribe(function (nextSt) {
+      Vajra.preferences.apply(nextSt);
+      Vajra.perf.schedule('header-pills', function () {
+        updateHeaderPills(nextSt);
+      }, { critical: true });
+      renderDevPanel('dev-eval-host');
+    });
+  }
+
+  Vajra.shell = {
+    init: wireShell,
+    updateHeaderPills: updateHeaderPills,
+    renderDevPanel: renderDevPanel
+  };
+})(window);
+</script>
+</head>
+<body class="bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface font-body antialiased">
+  <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:px-gutter-md focus:py-gutter-sm focus:rounded focus:bg-light-primary focus:text-light-on-primary">Skip to main content</a>
+  <div id="sr-live" class="sr-only" aria-live="polite"></div>
+  <div id="sr-urgent" class="sr-only" aria-live="assertive"></div>
+
+  <div class="min-h-[1024px] flex flex-col" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+    <!-- Uncrowded Sticky Advanced Workstation Header -->
+    <header class="sticky top-0 z-30 min-h-16 px-page-margin py-gutter-sm bg-light-surface-container-low dark:bg-dark-surface-container-low border-b border-light-outline-variant dark:border-dark-outline-variant flex flex-wrap items-center justify-between gap-gutter-sm">
+      <div class="flex flex-wrap items-center gap-gutter-sm">
+        <a data-route="home" href="../home/Home.html" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
+          <span data-design-text-token="label-md" class="font-label text-label-md">Return to Simple Mode</span>
+        </a>
+        <h1 data-design-text-token="headline-sm" class="font-headline text-headline-sm text-light-on-surface dark:text-dark-on-surface">Advanced Workstation</h1>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-gutter-sm">
+        <span id="hdr-mode-pill" role="status" class="px-gutter-sm py-0.5 rounded-full font-label text-label-sm bg-light-warning-container dark:bg-dark-warning-container text-light-on-warning-container dark:text-dark-on-warning-container">SIMULATION</span>
+        <span id="hdr-activity-pill" role="status" class="px-gutter-sm py-0.5 rounded-full font-label text-label-sm bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface">READY</span>
+        <span id="hdr-conn-pill" role="status" class="px-gutter-sm py-0.5 rounded-full font-label text-label-sm bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container">Demo Broker · Fresh</span>
+        <button id="btn-theme-toggle" type="button" aria-label="Toggle light or dark theme" class="px-gutter-sm py-gutter-xs rounded bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant border border-light-outline-variant dark:border-dark-outline-variant">
+          <span id="theme-label" class="font-label text-label-sm">Dark</span>
+        </button>
+        <button id="hdr-emergency-btn" type="button" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded bg-light-error dark:bg-dark-error text-light-on-error dark:text-dark-on-error">
+          <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"></rect></svg>
+          <span data-design-text-token="label-lg" class="font-label text-label-lg">Emergency Stop</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Semantic Workstation Tablist -->
+    <nav id="adv-tablist" role="tablist" aria-label="Advanced Workstation Sections" class="px-page-margin py-gutter-sm bg-light-surface-container dark:bg-dark-surface-container border-b border-light-outline-variant dark:border-dark-outline-variant flex flex-wrap gap-gutter-xs">
+      <button type="button" role="tab" aria-selected="true" aria-controls="panel-market" tabindex="0" id="tab-market" class="px-gutter-sm py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary"><span data-design-text-token="label-md" class="font-label text-label-md">Market &amp; Order Book</span></button>
+      <button type="button" role="tab" aria-selected="false" aria-controls="panel-strategies" tabindex="-1" id="tab-strategies" class="px-gutter-sm py-gutter-xs rounded bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface-variant dark:text-dark-on-surface-variant border border-light-outline-variant dark:border-dark-outline-variant"><span data-design-text-token="label-md" class="font-label text-label-md">Strategies &amp; Backtest</span></button>
+      <button type="button" role="tab" aria-selected="false" aria-controls="panel-execution" tabindex="-1" id="tab-execution" class="px-gutter-sm py-gutter-xs rounded bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface-variant dark:text-dark-on-surface-variant border border-light-outline-variant dark:border-dark-outline-variant"><span data-design-text-token="label-md" class="font-label text-label-md">Execution &amp; Slippage</span></button>
+      <button type="button" role="tab" aria-selected="false" aria-controls="panel-portfolio" tabindex="-1" id="tab-portfolio" class="px-gutter-sm py-gutter-xs rounded bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface-variant dark:text-dark-on-surface-variant border border-light-outline-variant dark:border-dark-outline-variant"><span data-design-text-token="label-md" class="font-label text-label-md">Portfolio Allocation</span></button>
+      <button type="button" role="tab" aria-selected="false" aria-controls="panel-audit" tabindex="-1" id="tab-audit" class="px-gutter-sm py-gutter-xs rounded bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface-variant dark:text-dark-on-surface-variant border border-light-outline-variant dark:border-dark-outline-variant"><span data-design-text-token="label-md" class="font-label text-label-md">Compliance &amp; Audit</span></button>
+      <button type="button" role="tab" aria-selected="false" aria-controls="panel-diagnostics" tabindex="-1" id="tab-diagnostics" class="px-gutter-sm py-gutter-xs rounded bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface-variant dark:text-dark-on-surface-variant border border-light-outline-variant dark:border-dark-outline-variant"><span data-design-text-token="label-md" class="font-label text-label-md">System Diagnostics</span></button>
+    </nav>
+
+    <main id="main-content" class="flex-1 p-page-margin max-w-[1440px] w-full mx-auto flex flex-col gap-gutter-lg">
+
+      <!-- Shared System State Banner -->
+      <div id="adv-state-banner" class="hidden p-gutter-md rounded-lg border flex items-center justify-between gap-gutter-md">
+        <div class="flex flex-col gap-gutter-xs">
+          <span id="adv-banner-title" class="font-title text-title-sm"></span>
+          <span id="adv-banner-body" class="font-body text-body-sm"></span>
+        </div>
+        <a id="adv-banner-link" data-route="emergencyRecovery" href="../emergency-recovery/EmergencyRecovery.html" class="hidden px-gutter-md py-gutter-xs rounded bg-light-error dark:bg-dark-error text-light-on-error dark:text-dark-on-error font-label text-label-md shrink-0">Open Recovery</a>
+      </div>
+
+      <!-- Tab 1: Market & Order Book -->
+      <section id="panel-market" role="tabpanel" aria-labelledby="tab-market" class="flex flex-col gap-gutter-md">
+        <div class="flex flex-wrap items-center justify-between gap-gutter-sm">
+          <h2 data-design-text-token="title-lg" class="font-title text-title-lg">Illustrative Simulated NSE Level-1 &amp; Order Book (TCS)</h2>
+          <span id="adv-feed-status" data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">14:32:08 IST · Simulated Example Feed</span>
+        </div>
+        <div id="adv-orderbook-grid" class="grid grid-cols-1 md:grid-cols-2 gap-gutter-md">
+          <div class="bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded-lg p-gutter-md">
+            <div class="font-label text-label-md text-light-success dark:text-dark-success pb-gutter-xs">Top Bids (Illustrative Simulated)</div>
+            <div class="font-mono text-mono-md tabular-nums flex justify-between py-1"><span>₹4,059.80</span><span>120 qty</span></div>
+            <div class="font-mono text-mono-md tabular-nums flex justify-between py-1"><span>₹4,059.55</span><span>340 qty</span></div>
+            <div class="font-mono text-mono-md tabular-nums flex justify-between py-1"><span>₹4,059.10</span><span>510 qty</span></div>
+          </div>
+          <div class="bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded-lg p-gutter-md">
+            <div class="font-label text-label-md text-light-error dark:text-dark-error pb-gutter-xs">Top Asks (Illustrative Simulated)</div>
+            <div class="font-mono text-mono-md tabular-nums flex justify-between py-1"><span>₹4,060.15</span><span>95 qty</span></div>
+            <div class="font-mono text-mono-md tabular-nums flex justify-between py-1"><span>₹4,060.45</span><span>280 qty</span></div>
+            <div class="font-mono text-mono-md tabular-nums flex justify-between py-1"><span>₹4,060.90</span><span>460 qty</span></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 2: Strategies & Backtest -->
+      <section id="panel-strategies" role="tabpanel" aria-labelledby="tab-strategies" class="hidden flex flex-col gap-gutter-md">
+        <h2 data-design-text-token="title-lg" class="font-title text-title-lg">Illustrative Strategies &amp; Historical Replay (Simulated)</h2>
+        <div class="bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded-lg p-gutter-lg flex flex-col gap-gutter-sm">
+          <div class="flex justify-between"><span>NSE-MR-04 · Nifty 50 Spread Reversion</span><span class="font-mono text-mono-md text-light-success dark:text-dark-success">Sharpe 1.84 (Illustrative Backtest)</span></div>
+          <div class="flex justify-between"><span>NSE-LIQ-02 · Opening Imbalance Filter</span><span class="font-mono text-mono-md text-light-success dark:text-dark-success">Sharpe 1.61 (Illustrative Backtest)</span></div>
+          <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">All illustrative backtests include modeled NSE brokerage, STT, stamp duty, and 1.2 bps slippage. Past simulated performance does not guarantee future results.</p>
+        </div>
+      </section>
+
+      <!-- Tab 3: Execution & Slippage -->
+      <section id="panel-execution" role="tabpanel" aria-labelledby="tab-execution" class="hidden flex flex-col gap-gutter-md">
+        <h2 data-design-text-token="title-lg" class="font-title text-title-lg">Illustrative Execution Quality &amp; Latency (Simulated)</h2>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-gutter-md">
+          <div class="p-gutter-md rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant"><div class="font-label text-label-sm">Simulated Fill Latency (Example)</div><div class="font-headline text-headline-md tabular-nums">18 ms</div></div>
+          <div class="p-gutter-md rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant"><div class="font-label text-label-sm">Modeled Slippage (Example)</div><div class="font-headline text-headline-md tabular-nums">0.9 bps</div></div>
+          <div class="p-gutter-md rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant"><div class="font-label text-label-sm">Order Rejections (Simulated)</div><div class="font-headline text-headline-md tabular-nums">0</div></div>
+        </div>
+      </section>
+
+      <!-- Tab 4: Portfolio Allocation -->
+      <section id="panel-portfolio" role="tabpanel" aria-labelledby="tab-portfolio" class="hidden flex flex-col gap-gutter-md">
+        <h2 data-design-text-token="title-lg" class="font-title text-title-lg">Capital &amp; Sector Allocation (Synced with Ledger)</h2>
+        <div id="adv-portfolio-rows" class="bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded-lg p-gutter-lg flex flex-col gap-gutter-sm"></div>
+      </section>
+
+      <!-- Tab 5: Compliance & Audit -->
+      <section id="panel-audit" role="tabpanel" aria-labelledby="tab-audit" class="hidden flex flex-col gap-gutter-md">
+        <h2 data-design-text-token="title-lg" class="font-title text-title-lg">Illustrative Risk &amp; Compliance Audit Log (Simulated)</h2>
+        <div class="bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded-lg p-gutter-md font-mono text-mono-sm flex flex-col gap-gutter-xs">
+          <div>[14:32:08 IST] ILLUSTRATIVE_RISK_CHECK · Exposure checked against configured Cap</div>
+          <div>[14:28:11 IST] ILLUSTRATIVE_SIGNAL_REJECTED · RELIANCE · Spread 0.14% &gt; 0.08% max</div>
+          <div>[14:15:02 IST] ILLUSTRATIVE_SIM_FILL · TCS BUY 40 @ ₹4,060.00 · Stop ₹4,030.00</div>
+        </div>
+      </section>
+
+      <!-- Tab 6: System Diagnostics -->
+      <section id="panel-diagnostics" role="tabpanel" aria-labelledby="tab-diagnostics" class="hidden flex flex-col gap-gutter-md">
+        <h2 data-design-text-token="title-lg" class="font-title text-title-lg">Desktop Resource Budgets &amp; Engine Status (8 GB RAM Target)</h2>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-gutter-md">
+          <div class="p-gutter-md rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant"><div class="font-label text-label-sm">Target UI Memory Budget</div><div class="font-headline text-headline-md tabular-nums">&lt; 180 MB (Design Target)</div></div>
+          <div class="p-gutter-md rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant"><div class="font-label text-label-sm">Configured UI Batch Interval</div><div id="adv-batch-interval" class="font-headline text-headline-md tabular-nums">500 ms Batched</div></div>
+          <div class="p-gutter-md rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant"><div class="font-label text-label-sm">Risk Engine State</div><div id="adv-risk-heartbeat" class="font-headline text-headline-md text-light-success dark:text-dark-success">Active (Isolated)</div></div>
+        </div>
+      </section>
+
+      <div id="dev-eval-host" class="mt-gutter-sm"></div>
+    </main>
+  </div>
+
+  <script>
+    document.addEventListener('DOMContentLoaded', function () {
+      Vajra.shell.init();
+
+      var tabs = ['market', 'strategies', 'execution', 'portfolio', 'audit', 'diagnostics'];
+      var currentTabIdx = 0;
+
+      function showTab(name) {
+        currentTabIdx = tabs.indexOf(name);
+        tabs.forEach(function (t) {
+          var btn = document.getElementById('tab-' + t);
+          var panel = document.getElementById('panel-' + t);
+          btn.setAttribute('aria-selected', String(t === name));
+          btn.setAttribute('tabindex', t === name ? '0' : '-1');
+          if (t === name) {
+            btn.className = 'px-gutter-sm py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary';
+            panel.classList.remove('hidden');
+          } else {
+            btn.className = 'px-gutter-sm py-gutter-xs rounded bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface-variant dark:text-dark-on-surface-variant border border-light-outline-variant dark:border-dark-outline-variant';
+            panel.classList.add('hidden');
+          }
+        });
+      }
+
+      tabs.forEach(function (t) {
+        document.getElementById('tab-' + t).addEventListener('click', function () { showTab(t); });
+      });
+
+      document.getElementById('adv-tablist').addEventListener('keydown', function (e) {
+        if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          var next = tabs[(currentTabIdx + 1) % tabs.length];
+          showTab(next);
+          document.getElementById('tab-' + next).focus();
+        } else if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          var prev = tabs[(currentTabIdx - 1 + tabs.length) % tabs.length];
+          showTab(prev);
+          document.getElementById('tab-' + prev).focus();
+        }
+      });
+
+      function renderAll() {
+        var st = Vajra.state.get();
+        var snap = Vajra.ledger.getSnapshot(st);
+        var fmt = Vajra.state.fmtINR;
+        var eff = st.activity;
+
+        var banner = document.getElementById('adv-state-banner');
+        var bTitle = document.getElementById('adv-banner-title');
+        var bBody = document.getElementById('adv-banner-body');
+        var bLink = document.getElementById('adv-banner-link');
+
+        if (st.emergency.active || eff === 'emergency_stopped') {
+          banner.className = 'p-gutter-md rounded-lg bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container border-2 border-light-error dark:border-dark-error flex items-center justify-between gap-gutter-md';
+          bTitle.textContent = 'Emergency Stop Active · Recovery Required';
+          bBody.textContent = 'Advanced Mode cannot bypass Emergency Stop locks. Complete Emergency Recovery before resuming.';
+          bLink.classList.remove('hidden');
+        } else if (eff === 'blocked' || st.broker !== 'connected' || st.riskEngine !== 'active' || snap.dataStatus === 'unavailable') {
+          banner.className = 'p-gutter-md rounded-lg bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container border border-light-error dark:border-dark-error flex items-center justify-between gap-gutter-md';
+          bTitle.textContent = 'System Blocked · Safety Prerequisites Unmet';
+          bBody.textContent = 'Live feed diagnostics and new autonomous order execution are halted.';
+          bLink.classList.add('hidden');
+        } else if (eff === 'paused' || eff === 'ready') {
+          banner.className = 'p-gutter-md rounded-lg bg-light-warning-container dark:bg-dark-warning-container text-light-on-warning-container dark:text-dark-on-warning-container border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-gutter-md';
+          bTitle.textContent = eff === 'paused' ? 'System Paused · No New Orders' : 'System Ready (Stopped) · Simulation Mode';
+          bBody.textContent = 'Data below reflects the shared simulated ledger snapshot (' + snap.timestampIST + ').';
+          bLink.classList.add('hidden');
+        } else {
+          banner.classList.add('hidden');
+        }
+
+        document.getElementById('adv-feed-status').textContent = (st.broker === 'connected' && snap.dataStatus !== 'unavailable')
+          ? (snap.timestampIST + ' · ' + (snap.dataStatus === 'stale' ? 'Stale Market Data (>3s)' : 'Simulated Example Feed'))
+          : 'Feed Unavailable (Broker or Market Data Offline)';
+
+        var portRows = document.getElementById('adv-portfolio-rows');
+        if (st.broker !== 'connected' || snap.dataStatus === 'unavailable' || snap.openExposure === null) {
+          portRows.innerHTML = '<div class="font-body text-body-md text-light-warning dark:text-dark-warning">Allocation unavailable while broker, ledger, or exposure verification is offline.</div>';
+        } else if (snap.positions.length === 0) {
+          portRows.innerHTML = '<div class="flex justify-between"><span>Cash Reserve (Unexposed)</span><span class="font-mono text-mono-md tabular-nums">100.0% (' + fmt(snap.availableFunds) + ')</span></div>';
+        } else {
+          var totalVal = snap.totalAccountValue || st.limits.maxCapital;
+          var cash = Math.max(0, snap.availableFunds);
+          var html = '<div class="flex justify-between"><span>Cash Reserve (Unexposed)</span><span class="font-mono text-mono-md tabular-nums">' + ((cash / totalVal) * 100).toFixed(1) + '% (' + fmt(cash) + ')</span></div>';
+          snap.positions.forEach(function (p) {
+            html += '<div class="flex justify-between"><span>' + p.symbol + ' (' + p.qty + ' qty)</span><span class="font-mono text-mono-md tabular-nums">' + ((p.exposed / totalVal) * 100).toFixed(1) + '% (' + fmt(p.exposed) + ')</span></div>';
+          });
+          portRows.innerHTML = html;
+        }
+
+        document.getElementById('adv-batch-interval').textContent = ((st.preferences && st.preferences.batchIntervalMs) || 500) + ' ms Batched';
+        var rh = document.getElementById('adv-risk-heartbeat');
+        rh.textContent = st.riskEngine === 'active' ? 'Active (Isolated)' : 'Unavailable';
+        rh.className = 'font-headline text-headline-md ' + (st.riskEngine === 'active' ? 'text-light-success dark:text-dark-success' : 'text-light-error dark:text-dark-error');
+      }
+
+      Vajra.state.subscribe(renderAll);
+      globalThis.addEventListener('storage', renderAll);
+      renderAll();
+    });
+  </script>
+
+
+</body></html>

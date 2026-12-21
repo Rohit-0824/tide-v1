@@ -1,0 +1,31 @@
+{
+  "runtime": [
+    "3.11.5",
+    "protobuf==7.36.0 websockets==16.0 tzdata==2025.1"
+  ],
+  "source_fingerprints": [
+    {
+      "sha256": "c0d78fb501dddcb0f51adfff1e72f4b4e04deee1671bd34809e3046677064b55",
+      "path": "feed/capture.py"
+    },
+    {
+      "sha256": "ad27f93b2618072ab911472d897cfc023402a20061fff210d3d4ff47d58fbaa0",
+      "path": "feed/requirements.txt"
+    },
+    {
+      "sha256": "417cfc562d393c8a7cdf655ec04f87cfbf86c9d59a30dccdb3e5a12fe828701c",
+      "path": "feed/test_capture.py"
+    },
+    {
+      "sha256": "ac27b867652e6781564874509ef23fea1b5c080290fa6580d6be5d87779b651a",
+      "path": "feed/wire.py"
+    }
+  ],
+  "command": "python -B -m unittest discover -s feed -v",
+  "unchanged": true,
+  "exit_code": 0,
+  "revision": "1c5c2087f387e4aeddfcc7c78eead83aef73f379",
+  "scope": "synthetic frames and mocked transport only",
+  "timestamp": "2026-12-20T20:30:54.2632001+05:30",
+  "log": "reports/master/evidence/J-feed-offline-f7bcd69ce5ef48e7a1f47e83107297d9.txt"
+}

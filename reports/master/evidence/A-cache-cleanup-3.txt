@@ -1,0 +1,12 @@
+﻿# Owner-authorized selective desktop-ui build-output cleanup
+# root: E:\Tide-Workspace\Tide\desktop\target\debug\build\desktop-ui
+# preserved: E:\Tide-Workspace\Tide\desktop\target\debug\build\desktop-ui\2a6687c862c5588f
+# current exe sha256: 6726ae3877e86473ec34890ffdf75cc4d4691501be3bf1521576b59f07b5e523
+# E: free before: 1546604544
+# candidates: 5 bytes: 1844481436
+E:\Tide-Workspace\Tide\desktop\target\debug\build\desktop-ui\193b92df2b657c33	378766140	desktop_ui.exe=4FED33E96555E27A
+E:\Tide-Workspace\Tide\desktop\target\debug\build\desktop-ui\811f7e29bdd7dd55	375407729	desktop_ui.exe=BD6EFED432237FD5
+E:\Tide-Workspace\Tide\desktop\target\debug\build\desktop-ui\499d06db5d8be073	374329866	desktop_ui-499d06db5d8be073.exe=973A4EED54AEB42C
+E:\Tide-Workspace\Tide\desktop\target\debug\build\desktop-ui\363aa4a6d5deecfe	373174047	desktop_ui.exe=25A719542994A844
+E:\Tide-Workspace\Tide\desktop\target\debug\build\desktop-ui\bd8a14052789753f	342803654	desktop_ui-bd8a14052789753f.exe=21D2877F68763EB0
+# E: free after: 3391279104

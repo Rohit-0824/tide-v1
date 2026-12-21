@@ -1,0 +1,3 @@
+protobuf==7.36.0
+websockets==16.0
+tzdata==2025.1

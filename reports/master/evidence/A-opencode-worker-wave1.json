@@ -1,0 +1,55 @@
+{
+  "peak_concurrent_processes": 4,
+  "sampled_peak_worker_mib": 390.09,
+  "physical_before_kib": 639088,
+  "commit_before_kib": 3979032,
+  "physical_after_kib": 135096,
+  "commit_after_kib": 1650928,
+  "duration_seconds": 14.722069,
+  "assignments": [
+    {
+      "assignment": "W05",
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "pid": 15120,
+      "exited": true,
+      "exit_code": 0,
+      "session_id": "ses_d72e9f388ffexPd8yX5JLO5DpC",
+      "cost": 0.0,
+      "finished_steps": 1,
+      "output": "E:\\Tide-Workspace\\Tide\\reports\\master\\evidence\\A-opencode-W05.jsonl"
+    },
+    {
+      "assignment": "W06",
+      "model": "opencode/hy4-flash-free",
+      "pid": 15172,
+      "exited": true,
+      "exit_code": 0,
+      "session_id": "ses_d72e9f027ffeKx0myRYPdyJTJF",
+      "cost": 0.0,
+      "finished_steps": 1,
+      "output": "E:\\Tide-Workspace\\Tide\\reports\\master\\evidence\\A-opencode-W06.jsonl"
+    },
+    {
+      "assignment": "W07",
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "pid": 26744,
+      "exited": true,
+      "exit_code": 0,
+      "session_id": "ses_d72e9f38affe3gQxiJgYQ3Cr1e",
+      "cost": 0.0,
+      "finished_steps": 1,
+      "output": "E:\\Tide-Workspace\\Tide\\reports\\master\\evidence\\A-opencode-W07.jsonl"
+    },
+    {
+      "assignment": "W09",
+      "model": "opencode/hy4-flash-free",
+      "pid": 18436,
+      "exited": true,
+      "exit_code": 0,
+      "session_id": "ses_d72e9f029ffeqCYVAurRYCQ1Sj",
+      "cost": 0.0,
+      "finished_steps": 1,
+      "output": "E:\\Tide-Workspace\\Tide\\reports\\master\\evidence\\A-opencode-W09.jsonl"
+    }
+  ]
+}

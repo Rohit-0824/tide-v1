@@ -1,0 +1,8 @@
+    Updating crates.io index
+    Updating hashlink v0.11.1 -> v0.12.3
+    Updating libsqlite3-sys v0.37.0 -> v0.41.0
+    Removing rsqlite-vfs v0.1.1
+    Updating rusqlite v0.39.0 -> v0.44.0
+    Removing sqlite-wasm-rs v0.5.5
+note: pass `--verbose` to see 30 unchanged dependencies behind latest
+exit=0
