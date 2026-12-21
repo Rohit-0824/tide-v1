@@ -31,6 +31,7 @@ pub enum ReplayCommand {
     Stop,
     Rewind,
     Close,
+    SetPaperMatching(bool),
 }
 
 fn verify_replay_path(path: &Path) -> Result<(), AppError> {
@@ -88,6 +89,8 @@ pub(super) struct ActiveReplay {
     monotonic_origin: Instant,
     last_receive_ms: Option<u64>,
     frames_applied: u64,
+    cohort_seq: u64,
+    paper_matching_enabled: bool,
     gaps: u64,
     fault: Option<String>,
 }
@@ -143,6 +146,8 @@ impl ActiveReplay {
             monotonic_origin: Instant::now(),
             last_receive_ms: None,
             frames_applied: 0,
+            cohort_seq: 0,
+            paper_matching_enabled: false,
             gaps: 0,
             fault: None,
         })
@@ -265,6 +270,36 @@ impl ControlService {
         }
         replay.last_receive_ms = Some(batch.receive_ms);
         replay.frames_applied += batch.frames.len() as u64;
+        replay.cohort_seq = replay.cohort_seq.checked_add(1).ok_or(ReplayError::ClockTime)?;
+        if replay.paper_matching_enabled {
+            let gap_before = batch.frames[0].gap_before;
+            let session_status = replay.registration.session.status_at(batch.receive_ms);
+            let (allow_entries, allow_exits) = match session_status {
+                ReplaySessionStatus::Open => (true, true),
+                ReplaySessionStatus::ExitOnly => (false, true),
+                ReplaySessionStatus::BeforeOpen | ReplaySessionStatus::Closed => (false, false),
+            };
+            let mark = self.normalizer.usable_mark_at(
+                replay.registration.stream_id.as_str(),
+                replay.registration.instrument.instrument_id.as_str(),
+                batch.receive_ms,
+            );
+            let input = oms::ReplayCohortInput {
+                run_id: replay.clock.run_id(),
+                cohort_seq: replay.cohort_seq,
+                dataset_sha256: &replay.registration.expected_sha256,
+                receive_ms: batch.receive_ms,
+                now_ns: batch.receive_ms.saturating_mul(1_000_000),
+                symbol: replay.registration.instrument.instrument_id.as_str(),
+                best_bid: mark.and_then(|m| m.bids().first().copied()),
+                best_ask: mark.and_then(|m| m.asks().first().copied()),
+                allow_entries,
+                allow_exits,
+                market_invalid: gap_before || replay.fault.is_some() || mark.is_none(),
+                max_eligible_order_id: None,
+            };
+            self.oms.match_replay_cohort(&input)?;
+        }
         Ok(())
     }
 
@@ -351,6 +386,10 @@ impl ControlService {
             ReplayCommand::Stop => {
                 let replay = self.replay.as_mut().ok_or(ReplayError::ClockState)?;
                 replay.clock.stop();
+            }
+            ReplayCommand::SetPaperMatching(enabled) => {
+                let replay = self.replay.as_mut().ok_or(ReplayError::ClockState)?;
+                replay.paper_matching_enabled = enabled;
             }
             ReplayCommand::Inspect => {}
         }
@@ -447,6 +486,76 @@ mod tests {
         let replayed = step(&mut service);
         assert_eq!((replayed.run_id, replayed.frames_applied, replayed.last_receive_ms), (2, 2, Some(100)));
         drop(service);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn replay_paper_matching_persists_run_id_and_respects_session_window() {
+        let dir = std::env::temp_dir().join(format!("tide-replay-match-{}", generate_session_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let data = b"now_ms,source_ms,bid_p,ask_p,bid_qty,ask_qty\n100,95,100,101,5,5\n600,595,102,103,5,5\n";
+        let tape = dir.join("tape.csv");
+        std::fs::write(&tape, data).unwrap();
+        let sha = format!("{:x}", Sha256::digest(data));
+        let config = AppConfig {
+            data_dir: dir.display().to_string(),
+            journal_path: dir.join("journal.sqlite").display().to_string(),
+            emergency_lock_path: dir.join("emergency.lock").display().to_string(),
+            ..AppConfig::default()
+        };
+        let manifest = dir.join("manifest.json");
+        std::fs::write(
+            &manifest,
+            serde_json::to_vec(&serde_json::json!({
+                "path": tape,
+                "expected_sha256": sha,
+                "stream_id": "fixture",
+                "instrument": {
+                    "instrument_id": "TCS",
+                    "source_class": "Synthetic",
+                    "tick_size_paise": 1,
+                    "lot_size_shares": 1,
+                    "lower_circuit_paise": null,
+                    "upper_circuit_paise": null,
+                    "valid_from_ms": 0,
+                    "valid_until_ms": null
+                },
+                "session": {
+                    "calendar_version": "synthetic-test-v1",
+                    "open_ms": 100,
+                    "entry_cutoff_ms": 500,
+                    "close_ms": 1000,
+                    "verified_open_session": true
+                },
+                "max_gap_ms": 600
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let mut service = ControlService::open(config.clone()).unwrap();
+        assert_eq!(service.replay_run_id, 0);
+        service
+            .handle_command_now(ControlCommand::Replay(ReplayCommand::LoadManifest(
+                manifest.clone(),
+            )))
+            .unwrap();
+        service
+            .handle_command_now(ControlCommand::Replay(ReplayCommand::SetPaperMatching(true)))
+            .unwrap();
+        service
+            .handle_command_now(ControlCommand::Replay(ReplayCommand::Step))
+            .unwrap();
+        assert_eq!(service.replay_run_id, 1);
+        assert_eq!(service.oms.max_matcher_run_id(), 1);
+        service
+            .handle_command_now(ControlCommand::Replay(ReplayCommand::Close))
+            .unwrap();
+        drop(service);
+
+        let reopened = ControlService::open(config).unwrap();
+        assert_eq!(reopened.replay_run_id, 1);
+        drop(reopened);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

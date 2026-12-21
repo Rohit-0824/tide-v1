@@ -1,15 +1,14 @@
 #![forbid(unsafe_code)]
 
 pub mod ledger;
-#[cfg(test)]
 mod replay_match_plan;
 
 use core_types::{average_price, Money, Price, Qty, Side};
 use core_types::fees::{FeeBreakdown, FeePolicyVersion, FeeProgress};
 use event_journal::{
-    AccountRecord, AccountSnapshot, EventJournal, FillRecord, IdempotencyRecord, LedgerEntry,
-    LotRecord, OrderRecord, OrderStateUpdate, PersistentEventIdentity, RiskStateRecord,
-    SessionRecord,
+    AccountRecord, AccountSnapshot, CohortFillBundle, EventJournal, FillRecord, IdempotencyRecord,
+    LedgerEntry, LotRecord, MatcherCohortRecord, OrderRecord, OrderStateUpdate,
+    PersistentEventIdentity, RiskStateRecord, SessionRecord,
 };
 use ledger::{LedgerAccount, LedgerError, PositionSnapshot, PositionValuationState, ValuedFinancialSummary};
 #[cfg(test)]
@@ -347,6 +346,31 @@ pub enum ObservationOutcome {
     },
 }
 
+#[derive(Clone, Debug)]
+pub struct ReplayCohortInput<'a> {
+    pub run_id: u64,
+    pub cohort_seq: u64,
+    pub dataset_sha256: &'a str,
+    pub receive_ms: u64,
+    pub now_ns: u64,
+    pub symbol: &'a str,
+    pub best_bid: Option<market_data::DepthLevel>,
+    pub best_ask: Option<market_data::DepthLevel>,
+    pub allow_entries: bool,
+    pub allow_exits: bool,
+    pub market_invalid: bool,
+    pub max_eligible_order_id: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplayCohortMatchOutcome {
+    pub run_id: u64,
+    pub cohort_seq: u64,
+    pub already_committed: bool,
+    pub fills_committed: usize,
+    pub filled_order_ids: Vec<u64>,
+}
+
 pub struct OrderManager {
     orders: HashMap<u64, Order>,
     idempotency_map: HashMap<String, u64>,
@@ -359,6 +383,8 @@ pub struct OrderManager {
     ledger: LedgerAccount,
     total_reserved: Money,
     validated_fee_policy: FeePolicyVersion,
+    committed_cohorts: HashMap<(u64, u64), MatcherCohortRecord>,
+    max_matcher_run_id: u64,
     recovery_blocked: bool,
     recovery_error: Option<String>,
 }
@@ -434,6 +460,8 @@ impl OrderManager {
                 ledger,
                 total_reserved: Money::ZERO,
                 validated_fee_policy: FeePolicyVersion::default(),
+                committed_cohorts: HashMap::new(),
+                max_matcher_run_id: 0,
                 recovery_blocked: false,
                 recovery_error: None,
             }),
@@ -481,6 +509,8 @@ impl OrderManager {
                             ledger,
                             total_reserved: Money::ZERO,
                             validated_fee_policy: FeePolicyVersion::default(),
+                            committed_cohorts: HashMap::new(),
+                            max_matcher_run_id: 0,
                             recovery_blocked: false,
                             recovery_error: None,
                         };
@@ -595,6 +625,8 @@ impl OrderManager {
                     ledger: LedgerAccount::new(account_id, ledger_start),
                     total_reserved: Money::ZERO,
                     validated_fee_policy: FeePolicyVersion::default(),
+                    committed_cohorts: HashMap::new(),
+                    max_matcher_run_id: 0,
                     recovery_blocked: true,
                     recovery_error: Some(e.to_string()),
                 })
@@ -1124,6 +1156,47 @@ impl OrderManager {
             })
             .map_err(|e| OmsError::JournalError(e.to_string()))?;
 
+        let cohort_recs = journal
+            .load_matcher_cohorts()
+            .map_err(|e| OmsError::JournalError(e.to_string()))?;
+        let mut committed_cohorts: HashMap<(u64, u64), MatcherCohortRecord> = HashMap::new();
+        let mut max_seq_by_run: HashMap<u64, u64> = HashMap::new();
+        let mut max_matcher_run_id: u64 = 0;
+        let mut total_cohort_fills: u64 = 0;
+        for rec in cohort_recs {
+            if rec.run_id == 0
+                || rec.cohort_seq == 0
+                || rec.dataset_sha256.len() != 64
+                || !rec.dataset_sha256.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return inconsistent(format!(
+                    "invalid matcher cohort record ({}, {})",
+                    rec.run_id, rec.cohort_seq
+                ));
+            }
+            if let Some(&prev) = max_seq_by_run.get(&rec.run_id) {
+                if rec.cohort_seq <= prev {
+                    return inconsistent(format!(
+                        "non-monotonic matcher cohort_seq {} for run {}",
+                        rec.cohort_seq, rec.run_id
+                    ));
+                }
+            }
+            total_cohort_fills = total_cohort_fills
+                .checked_add(rec.fills_committed)
+                .ok_or(OmsError::Overflow)?;
+            if total_cohort_fills > fill_recs.len() as u64 {
+                return inconsistent(format!(
+                    "matcher cohort fills {} exceed persisted fills {}",
+                    total_cohort_fills,
+                    fill_recs.len()
+                ));
+            }
+            max_seq_by_run.insert(rec.run_id, rec.cohort_seq);
+            max_matcher_run_id = max_matcher_run_id.max(rec.run_id);
+            committed_cohorts.insert((rec.run_id, rec.cohort_seq), rec);
+        }
+
         Ok(Self {
             orders,
             idempotency_map: idem_map,
@@ -1136,6 +1209,8 @@ impl OrderManager {
             ledger,
             total_reserved: Money(expected_reserved_total as i64),
             validated_fee_policy: FeePolicyVersion::default(),
+            committed_cohorts,
+            max_matcher_run_id,
             recovery_blocked: false,
             recovery_error: None,
         })
@@ -1229,6 +1304,389 @@ impl OrderManager {
     }
     pub fn total_reserved(&self) -> Money {
         self.total_reserved
+    }
+
+    pub fn max_matcher_run_id(&self) -> u64 {
+        self.max_matcher_run_id
+    }
+
+    /// Match resting eligible orders for one validated replay cohort against
+    /// top-of-book depth using deterministic price-time priority and single-use
+    /// liquidity per side. All proposed fills and the durable `matcher_cohorts`
+    /// cursor commit atomically in one SQLite transaction before any in-memory
+    /// or risk-mirror state changes.
+    pub fn match_replay_cohort(
+        &mut self,
+        input: &ReplayCohortInput<'_>,
+    ) -> Result<ReplayCohortMatchOutcome, OmsError> {
+        self.check_not_blocked()?;
+        if input.run_id == 0 || input.cohort_seq == 0 {
+            return Err(OmsError::RecoveryInconsistent(
+                "matcher cohort run_id and cohort_seq must be > 0".into(),
+            ));
+        }
+        let digest = input.dataset_sha256.to_ascii_lowercase();
+        if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(OmsError::RecoveryInconsistent(
+                "matcher cohort dataset_sha256 must be 64 hex characters".into(),
+            ));
+        }
+
+        if let Some(existing) = self.committed_cohorts.get(&(input.run_id, input.cohort_seq)) {
+            if existing.dataset_sha256.eq_ignore_ascii_case(&digest)
+                && existing.receive_ms == input.receive_ms
+                && existing.symbol == input.symbol
+            {
+                return Ok(ReplayCohortMatchOutcome {
+                    run_id: input.run_id,
+                    cohort_seq: input.cohort_seq,
+                    already_committed: true,
+                    fills_committed: 0,
+                    filled_order_ids: Vec::new(),
+                });
+            }
+            return Err(OmsError::RecoveryInconsistent(
+                "matcher cohort identity mismatch".into(),
+            ));
+        }
+        if self
+            .committed_cohorts
+            .keys()
+            .any(|&(r, s)| r == input.run_id && s >= input.cohort_seq)
+        {
+            return Err(OmsError::RecoveryInconsistent(
+                "non-monotonic matcher cohort_seq".into(),
+            ));
+        }
+
+        // Fail closed on gaps, stale marks, or faulted replay state without
+        // consuming liquidity or mutating orders.
+        if input.market_invalid {
+            return Ok(ReplayCohortMatchOutcome {
+                run_id: input.run_id,
+                cohort_seq: input.cohort_seq,
+                already_committed: false,
+                fills_committed: 0,
+                filled_order_ids: Vec::new(),
+            });
+        }
+
+        let durable_lock = match &self.journal {
+            Some(j) => j
+                .load_emergency_lock()
+                .map_err(|e| OmsError::JournalError(e.to_string()))?,
+            None => false,
+        };
+        let locked = self.risk_engine.get_session_state().emergency_locked || durable_lock;
+
+        let pre_cohort_orders: Vec<&Order> = self
+            .orders
+            .values()
+            .filter(|o| {
+                o.symbol == input.symbol
+                    && matches!(o.state, OrderState::Accepted | OrderState::PartiallyFilled)
+                    && input
+                        .max_eligible_order_id
+                        .map_or(true, |max_id| o.order_id <= max_id)
+            })
+            .collect();
+
+        let mut planned: Vec<(Side, replay_match_plan::ProposedFill)> = Vec::new();
+        if !locked && input.allow_entries {
+            if let Some(ask) = input.best_ask {
+                for fill in replay_match_plan::plan_level(
+                    pre_cohort_orders.iter().copied(),
+                    input.symbol,
+                    Side::Buy,
+                    ask,
+                ) {
+                    planned.push((Side::Buy, fill));
+                }
+            }
+        }
+        if input.allow_exits {
+            if let Some(bid) = input.best_bid {
+                let sell_orders = pre_cohort_orders
+                    .iter()
+                    .copied()
+                    .filter(|o| !locked || o.reduce_only);
+                for fill in replay_match_plan::plan_level(
+                    sell_orders,
+                    input.symbol,
+                    Side::Sell,
+                    bid,
+                ) {
+                    planned.push((Side::Sell, fill));
+                }
+            }
+        }
+
+        struct StagedCohortFill {
+            order_id: u64,
+            side: Side,
+            release: Money,
+            fee: Money,
+            cash_delta: Money,
+            realized_pnl_delta: Money,
+            fill: FillRecord,
+            ledger: LedgerEntry,
+            order_update: OrderStateUpdate,
+            account: AccountSnapshot,
+            lots: Vec<LotRecord>,
+            risk: RiskStateRecord,
+        }
+
+        let mut preview_ledger = self.ledger.clone();
+        let mut preview_reserved = self.total_reserved;
+        let mut preview_orders = self.orders.clone();
+        let st = self.risk_engine.get_session_state();
+        let mut running_daily = st.daily_pnl;
+        let mut running_realized = st.realized_pnl;
+        let mut running_cash = st.cash_balance;
+        let mut running_fees = st.cumulative_fees;
+        let running_mtm_peak = st.max_peak_equity;
+        let mut running_cost_peak = st.max_cost_basis_equity;
+        let mut staged: Vec<StagedCohortFill> = Vec::with_capacity(planned.len());
+
+        for (side, prop) in planned {
+            let ord = preview_orders
+                .get(&prop.order_id)
+                .cloned()
+                .ok_or(OmsError::OrderNotFound(prop.order_id))?;
+            if prop.cumulative_qty.0 <= ord.filled_qty.0 || prop.cumulative_qty.0 > ord.qty.0 {
+                return Err(OmsError::IllegalStateTransition(
+                    prop.order_id,
+                    ord.state,
+                    format!(
+                        "invalid cohort fill cumulative {} for order qty {}",
+                        prop.cumulative_qty.0, ord.qty.0
+                    ),
+                ));
+            }
+            let delta = Qty(prop.cumulative_qty.0 - ord.filled_qty.0);
+            let new_state = if prop.cumulative_qty.0 >= ord.qty.0 {
+                OrderState::Filled
+            } else {
+                OrderState::PartiallyFilled
+            };
+            let fill_id = PersistentEventIdentity::try_new()
+                .map_err(|error| OmsError::JournalError(error.to_string()))?;
+            let prior = FeeProgress {
+                executed_qty: ord.filled_qty,
+                turnover: ord.executed_turnover,
+            };
+            let (fee_progress, components) = ord.preview_fee(prior, prop.price, delta)?;
+            let fee = components.total().ok_or(OmsError::Overflow)?;
+            let effects = preview_ledger
+                .apply_charged_fill(fill_id.0, input.symbol, side, delta, prop.price, fee)
+                .map_err(|e| match e {
+                    LedgerError::InsufficientHoldings {
+                        symbol: s,
+                        required,
+                        available,
+                    } => OmsError::InsufficientHoldings(prop.order_id, s, required, available),
+                    other => OmsError::Ledger(other),
+                })?;
+
+            let new_reserved_this = ord.reservation_after_fill(fee_progress)?;
+            let release = ord
+                .reserved_capital
+                .checked_sub(new_reserved_this)
+                .filter(|amount| amount.0 >= 0)
+                .ok_or(OmsError::Overflow)?;
+            preview_reserved = preview_reserved
+                .checked_sub(release)
+                .ok_or(OmsError::Overflow)?;
+            if side == Side::Buy
+                && ord.fee_policy != FeePolicyVersion::LegacyShare20V1
+                && preview_ledger.cash_balance < preview_reserved
+            {
+                return Err(OmsError::InsufficientAvailableFunds(
+                    prop.order_id,
+                    preview_reserved,
+                    preview_ledger.cash_balance,
+                ));
+            }
+
+            let snap = self.account_snapshot(preview_reserved, &preview_ledger);
+            let upd = OrderStateUpdate {
+                order_id: prop.order_id,
+                status: new_state.as_str().to_string(),
+                filled_qty: prop.cumulative_qty.0,
+                reserved_amount: new_reserved_this.0,
+                updated_at_ns: i64_ns(input.now_ns),
+            };
+            let fill_rec = FillRecord {
+                id: fill_id,
+                order_id: prop.order_id,
+                qty: delta.0,
+                price: prop.price.0,
+                classification: "SIMULATION_ONLY".to_string(),
+                side: Some(side_str(side).to_string()),
+                fee_amount: Some(effects.fee.0),
+                cumulative_qty: Some(prop.cumulative_qty.0),
+                fee_components: Some(components),
+            };
+            let ledger_rec = LedgerEntry {
+                id: fill_id.0,
+                fill_id: fill_id.0,
+                amount: effects.gross.0,
+                classification: "SIMULATION_ONLY".to_string(),
+                fee_amount: Some(effects.fee.0),
+                cash_delta: Some(effects.cash_delta.0),
+                realized_pnl_delta: Some(effects.realized_pnl_delta.0),
+                entry_kind: if side == Side::Buy {
+                    "BuyFill".to_string()
+                } else {
+                    "SellFill".to_string()
+                },
+            };
+            let lots: Vec<LotRecord> = preview_ledger
+                .lots_for(input.symbol)
+                .iter()
+                .map(|l| LotRecord {
+                    fill_id: l.fill_id,
+                    session_id: self.session_id,
+                    account_id: self.account_id,
+                    symbol: input.symbol.to_string(),
+                    qty_remaining: l.quantity.0,
+                    unit_cost: l.unit_cost.0,
+                    sequence: l.sequence as i64,
+                    extra_cost_qty: l.extra_cost_qty.0,
+                })
+                .collect();
+
+            running_daily = running_daily
+                .checked_add(effects.realized_pnl_delta)
+                .ok_or(OmsError::Overflow)?;
+            running_realized = running_realized
+                .checked_add(effects.realized_pnl_delta)
+                .ok_or(OmsError::Overflow)?;
+            running_cash = running_cash
+                .checked_add(effects.cash_delta)
+                .ok_or(OmsError::Overflow)?;
+            running_fees = running_fees
+                .checked_add(effects.fee)
+                .ok_or(OmsError::Overflow)?;
+            let next_cost_peak = Self::projected_cost_peak(&preview_ledger, running_cost_peak)?;
+            running_cost_peak = Money(next_cost_peak);
+
+            let risk_rec = RiskStateRecord {
+                session_id: self.session_id,
+                emergency_locked: locked,
+                daily_realized_pnl: running_daily.0,
+                realized_pnl: running_realized.0,
+                max_peak_equity: running_mtm_peak.0,
+                max_cost_basis_equity: next_cost_peak,
+                cash_balance: running_cash.0,
+                reserved_funds: preview_reserved.0,
+                cumulative_fees: running_fees.0,
+            };
+
+            if let Some(o) = preview_orders.get_mut(&prop.order_id) {
+                o.filled_qty = prop.cumulative_qty;
+                o.executed_turnover = fee_progress.turnover;
+                o.reserved_capital = new_reserved_this;
+                o.state = new_state;
+                o.updated_at_ns = input.now_ns;
+            }
+            staged.push(StagedCohortFill {
+                order_id: prop.order_id,
+                side,
+                release,
+                fee: effects.fee,
+                cash_delta: effects.cash_delta,
+                realized_pnl_delta: effects.realized_pnl_delta,
+                fill: fill_rec,
+                ledger: ledger_rec,
+                order_update: upd,
+                account: snap,
+                lots,
+                risk: risk_rec,
+            });
+        }
+
+        let cohort_record = MatcherCohortRecord {
+            run_id: input.run_id,
+            cohort_seq: input.cohort_seq,
+            dataset_sha256: digest,
+            receive_ms: input.receive_ms,
+            symbol: input.symbol.to_string(),
+            fills_committed: staged.len() as u64,
+        };
+
+        let newly_committed = if let Some(j) = &mut self.journal {
+            let bundles: Vec<CohortFillBundle<'_>> = staged
+                .iter()
+                .map(|s| CohortFillBundle {
+                    fill: &s.fill,
+                    ledger: &s.ledger,
+                    order_update: &s.order_update,
+                    account: &s.account,
+                    lots_symbol: input.symbol,
+                    lots_for_symbol: &s.lots,
+                    risk: Some(&s.risk),
+                })
+                .collect();
+            j.record_matcher_cohort_and_fills(&cohort_record, &bundles)
+                .map_err(|e| OmsError::JournalError(e.to_string()))?
+        } else {
+            true
+        };
+
+        if !newly_committed {
+            return Ok(ReplayCohortMatchOutcome {
+                run_id: input.run_id,
+                cohort_seq: input.cohort_seq,
+                already_committed: true,
+                fills_committed: 0,
+                filled_order_ids: Vec::new(),
+            });
+        }
+
+        self.ledger = preview_ledger;
+        self.total_reserved = preview_reserved;
+        self.orders = preview_orders;
+        self.max_matcher_run_id = self.max_matcher_run_id.max(input.run_id);
+        self.committed_cohorts
+            .insert((input.run_id, input.cohort_seq), cohort_record);
+
+        let mut filled_order_ids = Vec::with_capacity(staged.len());
+        for s in &staged {
+            filled_order_ids.push(s.order_id);
+            if s.side == Side::Buy && s.release.0 > 0 {
+                if let Err(error) = self.risk_engine.release_reservation(s.release) {
+                    self.recovery_blocked = true;
+                    self.recovery_error =
+                        Some(format!("post-commit reservation release failed: {error}"));
+                    return Err(OmsError::RiskEngine(error));
+                }
+            }
+            let risk_pos = self
+                .ledger
+                .position(input.symbol)
+                .map(|p| risk_position_from_snapshot(&p));
+            if let Err(error) = self.risk_engine.apply_ledger_fill(
+                input.symbol,
+                s.fee,
+                s.cash_delta,
+                s.realized_pnl_delta,
+                risk_pos,
+            ) {
+                self.recovery_blocked = true;
+                self.recovery_error =
+                    Some(format!("post-commit risk mirror update failed: {error}"));
+                return Err(OmsError::RiskEngine(error));
+            }
+        }
+
+        Ok(ReplayCohortMatchOutcome {
+            run_id: input.run_id,
+            cohort_seq: input.cohort_seq,
+            already_committed: false,
+            fills_committed: staged.len(),
+            filled_order_ids,
+        })
     }
 
     /// Applies to future validated paper orders; an accepted order retains its version.
@@ -6044,6 +6502,322 @@ mod tests {
         }
         assert_eq!(oms.total_reserved(), Money::ZERO);
         drop(conn);
+        cleanup_journal(&path);
+    }
+
+    #[test]
+    fn match_replay_cohort_enforces_price_time_partial_fills_and_single_use_liquidity() {
+        let path = tmp_journal("matcher-price-time");
+        let cfg = ledger_config();
+        let mut oms =
+            OrderManager::new_with_account(cfg, Some(path.clone()), 201, 6101, START, 1_000_000)
+                .unwrap();
+        let md = md_for("RELIANCE");
+        // Rest 3 buys: id1 @ 2500 (6), id2 @ 2510 (4), id3 @ 2500 (5) -> priority: id2, id1, id3.
+        let id1 = oms
+            .submit_order(
+                "m-b1",
+                "RELIANCE".into(),
+                Side::Buy,
+                Price(2500_00),
+                Qty(6),
+                Some(&md),
+                1_000,
+            )
+            .unwrap();
+        let id2 = oms
+            .submit_order(
+                "m-b2",
+                "RELIANCE".into(),
+                Side::Buy,
+                Price(2510_00),
+                Qty(4),
+                Some(&md),
+                2_000,
+            )
+            .unwrap();
+        let id3 = oms
+            .submit_order(
+                "m-b3",
+                "RELIANCE".into(),
+                Side::Buy,
+                Price(2500_00),
+                Qty(5),
+                Some(&md),
+                3_000,
+            )
+            .unwrap();
+
+        let digest = "1".repeat(64);
+        // Ask liquidity of 7 @ 2499_00 fills id2 completely (4) and id1 partially (3); id3 untouched.
+        let out = oms
+            .match_replay_cohort(&ReplayCohortInput {
+                run_id: 1,
+                cohort_seq: 1,
+                dataset_sha256: &digest,
+                receive_ms: 100,
+                now_ns: 100_000_000,
+                symbol: "RELIANCE",
+                best_bid: None,
+                best_ask: Some(market_data::DepthLevel {
+                    price: Price(2499_00),
+                    qty: Qty(7),
+                }),
+                allow_entries: true,
+                allow_exits: true,
+                market_invalid: false,
+                max_eligible_order_id: Some(id3),
+            })
+            .unwrap();
+        assert!(!out.already_committed);
+        assert_eq!(out.fills_committed, 2);
+        assert_eq!(out.filled_order_ids, vec![id2, id1]);
+        assert_eq!(oms.get_order(id2).unwrap().state, OrderState::Filled);
+        assert_eq!(oms.get_order(id2).unwrap().filled_qty, Qty(4));
+        assert_eq!(oms.get_order(id1).unwrap().state, OrderState::PartiallyFilled);
+        assert_eq!(oms.get_order(id1).unwrap().filled_qty, Qty(3));
+        assert_eq!(oms.get_order(id3).unwrap().state, OrderState::Accepted);
+        assert_eq!(oms.get_order(id3).unwrap().filled_qty, Qty(0));
+        assert_eq!(oms.ledger().position("RELIANCE").unwrap().quantity, Qty(7));
+        assert_eq!(oms.max_matcher_run_id(), 1);
+        drop(oms);
+        cleanup_journal(&path);
+    }
+
+    #[test]
+    fn match_replay_cohort_prevents_duplicates_and_recovers_committed_prefix() {
+        let path = tmp_journal("matcher-recover");
+        let cfg = ledger_config();
+        let digest = "2".repeat(64);
+        let id1;
+        {
+            let mut oms = OrderManager::new_with_account(
+                cfg.clone(),
+                Some(path.clone()),
+                202,
+                6102,
+                START,
+                1_000_000,
+            )
+            .unwrap();
+            let md = md_for("RELIANCE");
+            id1 = oms
+                .submit_order(
+                    "r-b1",
+                    "RELIANCE".into(),
+                    Side::Buy,
+                    Price(2500_00),
+                    Qty(10),
+                    Some(&md),
+                    1_000,
+                )
+                .unwrap();
+            let input = ReplayCohortInput {
+                run_id: 3,
+                cohort_seq: 1,
+                dataset_sha256: &digest,
+                receive_ms: 500,
+                now_ns: 500_000_000,
+                symbol: "RELIANCE",
+                best_bid: None,
+                best_ask: Some(market_data::DepthLevel {
+                    price: Price(2500_00),
+                    qty: Qty(4),
+                }),
+                allow_entries: true,
+                allow_exits: true,
+                market_invalid: false,
+                max_eligible_order_id: Some(id1),
+            };
+            let first = oms.match_replay_cohort(&input).unwrap();
+            assert_eq!((first.already_committed, first.fills_committed), (false, 1));
+            // Same cohort re-submitted: idempotent no-op.
+            let dup = oms.match_replay_cohort(&input).unwrap();
+            assert_eq!((dup.already_committed, dup.fills_committed), (true, 0));
+            assert_eq!(oms.get_order(id1).unwrap().filled_qty, Qty(4));
+        }
+
+        // Reopen and verify committed prefix and duplicate protection persist.
+        let mut recovered = OrderManager::recover(cfg, path.clone(), 202, 6102, 2_000_000).unwrap();
+        assert_eq!(recovered.max_matcher_run_id(), 3);
+        assert_eq!(recovered.get_order(id1).unwrap().filled_qty, Qty(4));
+        let dup_after_restart = recovered
+            .match_replay_cohort(&ReplayCohortInput {
+                run_id: 3,
+                cohort_seq: 1,
+                dataset_sha256: &digest,
+                receive_ms: 500,
+                now_ns: 500_000_000,
+                symbol: "RELIANCE",
+                best_bid: None,
+                best_ask: Some(market_data::DepthLevel {
+                    price: Price(2500_00),
+                    qty: Qty(4),
+                }),
+                allow_entries: true,
+                allow_exits: true,
+                market_invalid: false,
+                max_eligible_order_id: Some(id1),
+            })
+            .unwrap();
+        assert_eq!(
+            (dup_after_restart.already_committed, dup_after_restart.fills_committed),
+            (true, 0)
+        );
+        assert_eq!(recovered.get_order(id1).unwrap().filled_qty, Qty(4));
+
+        // Tampered digest for an already-committed cohort must fail closed.
+        let bad_digest = "3".repeat(64);
+        assert!(matches!(
+            recovered.match_replay_cohort(&ReplayCohortInput {
+                run_id: 3,
+                cohort_seq: 1,
+                dataset_sha256: &bad_digest,
+                receive_ms: 500,
+                now_ns: 500_000_000,
+                symbol: "RELIANCE",
+                best_bid: None,
+                best_ask: None,
+                allow_entries: false,
+                allow_exits: false,
+                market_invalid: false,
+                max_eligible_order_id: None,
+            }),
+            Err(OmsError::RecoveryInconsistent(_))
+        ));
+        drop(recovered);
+        cleanup_journal(&path);
+    }
+
+    #[test]
+    fn match_replay_cohort_respects_gap_stale_session_and_emergency_lock() {
+        let path = tmp_journal("matcher-safety");
+        let cfg = ledger_config();
+        let mut oms =
+            OrderManager::new_with_account(cfg, Some(path.clone()), 203, 6103, START, 1_000_000)
+                .unwrap();
+        let md = md_for("RELIANCE");
+        let buy_id = oms
+            .submit_order(
+                "s-b1",
+                "RELIANCE".into(),
+                Side::Buy,
+                Price(2500_00),
+                Qty(10),
+                Some(&md),
+                1_000,
+            )
+            .unwrap();
+        let digest = "4".repeat(64);
+
+        // Gap/stale invalidates cohort with 0 fills.
+        let gap_out = oms
+            .match_replay_cohort(&ReplayCohortInput {
+                run_id: 1,
+                cohort_seq: 1,
+                dataset_sha256: &digest,
+                receive_ms: 100,
+                now_ns: 100_000_000,
+                symbol: "RELIANCE",
+                best_bid: None,
+                best_ask: Some(market_data::DepthLevel {
+                    price: Price(2500_00),
+                    qty: Qty(10),
+                }),
+                allow_entries: true,
+                allow_exits: true,
+                market_invalid: true,
+                max_eligible_order_id: None,
+            })
+            .unwrap();
+        assert_eq!(gap_out.fills_committed, 0);
+        assert_eq!(oms.get_order(buy_id).unwrap().filled_qty, Qty(0));
+
+        // ExitOnly (allow_entries=false) blocks buy fills.
+        let exit_only_out = oms
+            .match_replay_cohort(&ReplayCohortInput {
+                run_id: 1,
+                cohort_seq: 1,
+                dataset_sha256: &digest,
+                receive_ms: 200,
+                now_ns: 200_000_000,
+                symbol: "RELIANCE",
+                best_bid: None,
+                best_ask: Some(market_data::DepthLevel {
+                    price: Price(2500_00),
+                    qty: Qty(10),
+                }),
+                allow_entries: false,
+                allow_exits: true,
+                market_invalid: false,
+                max_eligible_order_id: None,
+            })
+            .unwrap();
+        assert_eq!(exit_only_out.fills_committed, 0);
+
+        // Valid Open cohort fills buy (6 shares).
+        let open_out = oms
+            .match_replay_cohort(&ReplayCohortInput {
+                run_id: 1,
+                cohort_seq: 2,
+                dataset_sha256: &digest,
+                receive_ms: 300,
+                now_ns: 300_000_000,
+                symbol: "RELIANCE",
+                best_bid: None,
+                best_ask: Some(market_data::DepthLevel {
+                    price: Price(2500_00),
+                    qty: Qty(6),
+                }),
+                allow_entries: true,
+                allow_exits: true,
+                market_invalid: false,
+                max_eligible_order_id: None,
+            })
+            .unwrap();
+        assert_eq!(open_out.fills_committed, 1);
+        assert_eq!(oms.ledger().position("RELIANCE").unwrap().quantity, Qty(6));
+
+        // Engage emergency lock and submit a reduce-only exit for 4 shares.
+        oms.engage_emergency_lock().unwrap();
+        let ro_id = oms
+            .submit_reduce_only_exit(
+                "s-ro1",
+                "RELIANCE".into(),
+                Price(2500_00),
+                Qty(4),
+                Some(&md),
+                400_000_000,
+                400,
+            )
+            .unwrap();
+        // Under emergency lock, resting buy stays blocked while reduce-only exit fills.
+        let locked_out = oms
+            .match_replay_cohort(&ReplayCohortInput {
+                run_id: 1,
+                cohort_seq: 3,
+                dataset_sha256: &digest,
+                receive_ms: 400,
+                now_ns: 400_000_000,
+                symbol: "RELIANCE",
+                best_bid: Some(market_data::DepthLevel {
+                    price: Price(2500_00),
+                    qty: Qty(4),
+                }),
+                best_ask: Some(market_data::DepthLevel {
+                    price: Price(2500_00),
+                    qty: Qty(4),
+                }),
+                allow_entries: true,
+                allow_exits: true,
+                market_invalid: false,
+                max_eligible_order_id: None,
+            })
+            .unwrap();
+        assert_eq!(locked_out.filled_order_ids, vec![ro_id]);
+        assert_eq!(oms.get_order(buy_id).unwrap().filled_qty, Qty(6));
+        assert_eq!(oms.ledger().position("RELIANCE").unwrap().quantity, Qty(2));
+        drop(oms);
         cleanup_journal(&path);
     }
 }

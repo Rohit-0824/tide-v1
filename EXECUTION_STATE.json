@@ -2,7 +2,7 @@
   "mission": "TIDE_MASTER_V5",
   "updated": "2026-12-21",
   "revision": "1c5c2087f387e4aeddfcc7c78eead83aef73f379",
-  "working_tree": "CLOUD_VERIFIED_WAVE2 on feat/wave2-t04-t07-verify (408/408 passed, 0 failed, 16/16 focused tests green)",
+  "working_tree": "CLOUD_VERIFIED_T08 on feat/t08-market-aware-matcher (151/151 passed at single revision 43f3b9af)",
   "commander_model": "Antigravity Commander (Gemini Neon High)",
   "worker_receipts": [
     {"task": "W-FEE-CONTRACT", "model": "opencode/deepseek-v4.1-flash-free", "status": "BLOCKED_QUOTA", "session": "ses_d715aedaeffeNyJpipBluCAwIq"},
@@ -116,8 +116,9 @@
     {
       "id": "T-MATCHER",
       "objective": "Market-aware deterministic matcher through the existing OMS adapter",
-      "status": "DEPENDENCY_BLOCKED",
-      "depends_on": ["T-INVENTORY-INTEGRITY", "T-REPLAY-INTEGRATION", "T-FEE-LEDGER"]
+      "status": "CLOUD_VERIFIED",
+      "depends_on": ["T-INVENTORY-INTEGRITY", "T-REPLAY-INTEGRATION", "T-FEE-LEDGER"],
+      "evidence": "Cloud CI run 50823156248 (reports/master/evidence/cloud-T08-matcher-50823156248.json, commit 43f3b9afbc2a85474e569d9eb8d1d55a1c312202, lock 03109aca...): event-journal 28/28, oms 77/77 (incl. all 3 crash barriers + 3 new match_replay_cohort tests), hft-app 46/46 (incl. replay_paper_matching_persists_run_id_and_respects_session_window) — 151/151 passed at one revision."
     },
     {
       "id": "T-SUPERVISOR",
@@ -197,7 +198,7 @@
     {"id":"R05","gates":"C/I (M06-G02/G05, BUILD 04/07)","priority":1,"depends_on":["R01","R04"],"owner":"Commander","resources":"cloud Rust CI + owner-side native desktop fixture","acceptance":"Reproduce original failure, then observe 2/Open/0, 3/ExitOnly/0, 4/Closed/1, Finished","verification":"runs 50762458755 (replay_control) and 50765037642 (replay_panel); native fixture test pending owner","evidence":"CLOUD_VERIFIED backend & panel tests (replay_control_checks_provenance_cohorts_and_calendar, matching_replay_reply_clears_timeout_but_preserves_command_error). Native GUI step verification remains owner-side gate.","next":"Run native replay fixture steps on release candidate during R13/R17."},
     {"id":"R06","gates":"D (BUILD 05)","priority":1,"depends_on":["R01","R03"],"owner":"Commander","resources":"cloud Rust CI","acceptance":"Versioned fee deltas, exact FIFO, reserves, migration and legacy 5000600 cash/400 fees/+600 net","verification":"runs 50760104555 (oms 74/74 incl. crash barriers) and 50762458755 (core-types 20/20, event-journal 27/27)","evidence":"CLOUD_VERIFIED_LIB incl. backup.rs::restore_to_new canonical-path fix, schema_v4_buy_lot, online_backup_and_restore, versioned_fee_recovers, and versioned_fee_survives_both_crash_barriers.","next":"Preserve invariants during T08 matcher cohort transaction integration."},
     {"id":"R07","gates":"C (BUILD 04)","priority":2,"depends_on":["R01","R05"],"owner":"Commander","resources":"guarded Rust, synthetic calendar fixture","acceptance":"Provenance, cohort order, gaps, playback controls, calendar denies unknown dates","verification":"guarded market-data and hft-app replay tests, replay-inspect --manifest <synthetic manifest> --batches 4","evidence":"Inspection-only replay source and fixture; official market calendar unqualified","next":"Qualify current parser, timeline, authorization and calendar contract."},
-    {"id":"R08","gates":"E (BUILD 06)","priority":2,"depends_on":["R03","R06","R07"],"owner":"Commander","resources":"guarded Rust and synthetic book","acceptance":"Deterministic eligible liquidity, price-time, no duplicated liquidity, durable progress","verification":"focused replay_match_plan test; add production integration and pre/post commit fault coverage","evidence":"pure test-only planner; T-MATCHER blocked","next":"Implement production transaction/cursor per continuation.matcher_contract after dependencies pass."},
+    {"id":"R08","gates":"E (BUILD 06)","priority":2,"depends_on":["R03","R06","R07"],"owner":"Commander","resources":"cloud Rust CI","acceptance":"Deterministic eligible liquidity, price-time, no duplicated liquidity, durable progress","verification":"cloud run 50823156248 (event-journal 28/28, oms 77/77, hft-app 46/46 at 43f3b9af)","evidence":"CLOUD_VERIFIED (cloud-T08-matcher-50823156248.json): schema v7 matcher_cohorts, atomic OrderManager::match_replay_cohort, replay_run_id persistence, gap/stale/session/emergency guards, duplicate & tamper rejection all PASSED.","next":"Merge PR #5, remove dead match_order_against_book / ord_filled, and proceed to R10 (T09 autonomous paper supervisor)."},
     {"id":"R09","gates":"D/E/K (BUILD 03/05/09)","priority":2,"depends_on":["R06","R08"],"owner":"Commander","resources":"guarded Rust and isolated SQLite fixtures","acceptance":"Cash/fees/FIFO/reservations and duplicate/crash conservation incl. rollback","verification":"guarded crash-helper and workspace tests --test-threads=1; disposable backup restore","evidence":"Historical C-D 353/353; current production scope open","next":"Rebuild crash helper; verify committed prefixes and restore invariants."},
     {"id":"R10","gates":"H (BUILD 06)","priority":2,"depends_on":["R04","R08","R09"],"owner":"Commander","resources":"guarded Rust","acceptance":"Authenticated autonomous readiness, pause, exit, stop/drain and fault recovery","verification":"guarded hft-app integration tests over synthetic replay lifecycle","evidence":"Existing serial ControlService; T-SUPERVISOR dependency blocked","next":"Implement supervisor contract using one OMS owner."},
     {"id":"R11","gates":"G (BUILD 06/12)","priority":2,"depends_on":["R08"],"owner":"Commander; strategy_review read-only completed","resources":"light Python; guarded lab; eligible dataset for qualification","acceptance":"Frozen strategies, four policies, stresses, complete metrics and mean daily net interval","verification":"python -B -m unittest discover -s agents -v with guarded, matching executable; synthetic matcher stress and eligible holdout","evidence":"G-daily-net-63b2b33ad178410e97acdb5b72d37807.json 3/3 pure Python; G-evaluator-runtime-561676fb03584841afd6207ec7ec250f.json 6/6 using fingerprinted prebuilt executable with unverified source/build provenance; immutable registry reviewed","next":"Rebuild matching lab artifact when admitted; implement market-aware stress and metrics. Market qualification requires eligible data."},
@@ -219,6 +220,14 @@
       "status": "VERIFIED",
       "evidence": "reports/master/UPSTREAM_EVALUATION.md — all 7 required candidates evaluated (5 REFERENCE_ONLY: barter-rs, nautilus_trader, hftbacktest, flowsurface, Lean; 2 REJECT: marketcalls/openalgo, KartikBuilds/ai-trade-india)."
     },
+    "T08_MATCHER": {
+      "status": "CLOUD_VERIFIED",
+      "run_id": 50823156248,
+      "url": "https://github.com/Rohit-0824/tide-v1/actions/runs/50823156248",
+      "commit": "43f3b9afbc2a85474e569d9eb8d1d55a1c312202",
+      "result": "Single current-revision acceptance: event-journal 28/28, oms 77/77 (incl. 3 crash barriers), hft-app 46/46 — 151/151 passed, 0 failed.",
+      "evidence": "reports/master/evidence/cloud-T08-matcher-50823156248.json"
+    },
     "WAVE2_CLOUD_VERIFICATION": {
       "status": "VERIFIED",
       "total_passed": 408,
@@ -229,5 +238,5 @@
     }
   },
   "owner_pause_handover": {"status":"RESUMED","report":"reports/master/CODEX_WORK_HANDOVER.md","interrupted_drafts":["desktop/Cargo.toml release profile","scripts/New-TideReleasePackage.ps1","scripts/release/Install-Tide.ps1.in","desktop/src/market-data/src/feed_supervisor.rs"],"verification":"scripts/release/operator-guide.md created; scripts/Test-TideReleasePackage.ps1 7/7 passed; W11 reviewed feed_supervisor.rs (unregistered in lib.rs). Cargo builds blocked at 0.997 GiB free physical RAM (<1.0 GiB guard)."},
-  "next_actionable": "Review and merge PR #4 (feat/wave2-t04-t07-verify -> main) containing Windows GNU CI fixes, backup.rs canonicalization fix, T04 bridge emergency error redaction, T07 feed_supervisor registration + tests, and Wave 2 cloud verification receipts (408/408 passed, 16/16 focused tests green). Then begin Wave 3: T08 market-aware paper matcher + durable cohort cursor in event-journal/oms/hft-app and remove dead match_order_against_book."
+  "next_actionable": "Review and merge PR #5 (feat/t08-market-aware-matcher -> main): T08/R08 market-aware paper matcher + schema v7 matcher_cohorts cursor verified 151/151 at single revision 43f3b9af. After merge, remove dead match_order_against_book / ord_filled and implement T09/R10 autonomous paper-trading supervisor."
 }

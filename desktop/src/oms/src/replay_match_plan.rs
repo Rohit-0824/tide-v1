@@ -5,22 +5,26 @@ use super::{Order, OrderState, Price, Qty, Side};
 use market_data::DepthLevel;
 
 #[derive(Debug, PartialEq, Eq)]
-struct ProposedFill {
-    order_id: u64,
-    price: Price,
-    cumulative_qty: Qty,
+pub(crate) struct ProposedFill {
+    pub(crate) order_id: u64,
+    pub(crate) price: Price,
+    pub(crate) cumulative_qty: Qty,
 }
 
-fn plan_level<'a>(
+pub(crate) fn plan_level<'a>(
     orders: impl Iterator<Item = &'a Order>,
     symbol: &str,
     side: Side,
     level: DepthLevel,
 ) -> Vec<ProposedFill> {
+    if level.price.0 <= 0 || level.qty.0 <= 0 {
+        return Vec::new();
+    }
     let mut eligible: Vec<_> = orders
         .filter(|order| {
             order.symbol == symbol
                 && order.side == side
+                && order.remaining_qty().0 > 0
                 && matches!(order.state, OrderState::Accepted | OrderState::PartiallyFilled)
                 && match side {
                     Side::Buy => order.price >= level.price,
@@ -54,6 +58,7 @@ fn plan_level<'a>(
     fills
 }
 
+#[cfg(test)]
 fn order(id: u64, side: Side, price: i64, qty: i64, filled: i64) -> Order {
     Order {
         order_id: id,
