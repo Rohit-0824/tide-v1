@@ -6,7 +6,7 @@
 //! and every market event executes through `self.normalizer`.
 
 use super::*;
-use market_data::{FeedAction, FeedEvent, FeedFailure, FeedStatus, FeedSupervisor};
+use market_data::{FeedAction, FeedEvent, FeedFailure, FeedStatus};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SupervisorReadiness {
@@ -519,7 +519,13 @@ mod tests {
     fn setup_service(label: &str) -> (PathBuf, ControlService) {
         let dir = std::env::temp_dir().join(format!("tide-sup-{}-{}", label, generate_session_id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let svc = ControlService::open(test_config(&dir)).unwrap();
+        let config = AppConfig {
+            data_dir: dir.display().to_string(),
+            journal_path: dir.join("journal.sqlite").display().to_string(),
+            emergency_lock_path: dir.join("emergency.lock").display().to_string(),
+            ..AppConfig::default()
+        };
+        let svc = ControlService::open(config).unwrap();
         (dir, svc)
     }
 
