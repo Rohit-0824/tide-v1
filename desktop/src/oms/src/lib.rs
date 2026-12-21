@@ -625,6 +625,8 @@ impl OrderManager {
                     ledger: LedgerAccount::new(account_id, ledger_start),
                     total_reserved: Money::ZERO,
                     validated_fee_policy: FeePolicyVersion::default(),
+                    committed_cohorts: HashMap::new(),
+                    max_matcher_run_id: 0,
                     recovery_blocked: true,
                     recovery_error: Some(e.to_string()),
                 })
