@@ -1,0 +1,104 @@
+[CmdletBinding()]
+param([switch]$StageOnly)
+
+$ErrorActionPreference = 'Stop'
+$ExpectedManifestSha256 = '__TIDE_MANIFEST_SHA256__'
+
+function Get-TideSha256([string]$Path) {
+    (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
+function Assert-TidePlainPath([string]$Path) {
+    $absolute = [IO.Path]::GetFullPath($Path)
+    $cursor = $absolute
+    while ($cursor) {
+        if (Test-Path -LiteralPath $cursor) {
+            $item = Get-Item -LiteralPath $cursor -Force
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw "Reparse point is not allowed in an installation path: $cursor"
+            }
+        }
+        $cursor = [IO.Path]::GetDirectoryName($cursor)
+    }
+}
+
+function Read-TidePayload([string]$PackageRoot, [string]$ManifestHash) {
+    $manifestPath = Join-Path $PackageRoot 'payload-manifest.json'
+    Assert-TidePlainPath $manifestPath
+    if ((Get-TideSha256 $manifestPath) -cne $ManifestHash) { throw 'Package manifest checksum mismatch.' }
+    $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+    if ($manifest.schema -ne 1 -or $manifest.classification -cne 'SIMULATION_ONLY' -or
+        $manifest.version -cnotmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?$') {
+        throw 'Unsupported Tide package manifest.'
+    }
+    $expected = @('desktop-ui.exe', 'hft-app.exe', 'Cargo.lock', 'operator-guide.md', 'test-log.txt')
+    $entries = @($manifest.files)
+    if ($entries.Count -ne $expected.Count) { throw 'Unexpected package file count.' }
+    foreach ($name in $expected) {
+        $entry = @($entries | Where-Object { $_.name -ceq $name })
+        if ($entry.Count -ne 1 -or $entry[0].sha256 -cnotmatch '^[a-f0-9]{64}$') {
+            throw "Invalid checksum record for $name."
+        }
+        $file = Join-Path $PackageRoot $name
+        Assert-TidePlainPath $file
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf) -or (Get-TideSha256 $file) -cne $entry[0].sha256) {
+            throw "Package file checksum mismatch: $name"
+        }
+    }
+    return $manifest
+}
+
+function Install-TidePayload([string]$PackageRoot, [string]$InstallRoot, [string]$ManifestHash) {
+    $manifest = Read-TidePayload $PackageRoot $ManifestHash
+    $versions = Join-Path $InstallRoot 'versions'
+    $destination = Join-Path $versions $manifest.version
+    $staging = Join-Path $versions ('.staging-' + [guid]::NewGuid().ToString('N'))
+    Assert-TidePlainPath $destination
+    if (Test-Path -LiteralPath $destination) {
+        throw "Tide version already exists; an existing release is never overwritten: $destination"
+    }
+    New-Item -ItemType Directory -Path $versions -Force | Out-Null
+    New-Item -ItemType Directory -Path $staging | Out-Null
+    foreach ($entry in $manifest.files) {
+        Copy-Item -LiteralPath (Join-Path $PackageRoot $entry.name) -Destination (Join-Path $staging $entry.name)
+    }
+    Copy-Item -LiteralPath (Join-Path $PackageRoot 'payload-manifest.json') -Destination $staging
+    $null = Read-TidePayload $staging $ManifestHash
+    # The version directory is published only after every staged file is verified.
+    # Failures leave a uniquely named staging directory for diagnostics.
+    [IO.Directory]::Move([IO.Path]::GetFullPath($staging), [IO.Path]::GetFullPath($destination))
+    return $destination
+}
+
+function Enable-TideFirstInstall([string]$VersionDirectory, [string]$ProgramsDirectory, [string]$DataDirectory) {
+    $shortcut = Join-Path $ProgramsDirectory 'Tide.lnk'
+    Assert-TidePlainPath $shortcut
+    if ((Test-Path -LiteralPath $DataDirectory) -or (Test-Path -LiteralPath $shortcut)) {
+        throw 'Existing Tide data or shortcut detected. Stage the release and verify an upgrade on a separate backup before activating it.'
+    }
+    $shell = New-Object -ComObject WScript.Shell
+    $temporary = Join-Path $ProgramsDirectory ('Tide-' + [guid]::NewGuid().ToString('N') + '.lnk')
+    $link = $shell.CreateShortcut($temporary)
+    $link.TargetPath = Join-Path $VersionDirectory 'desktop-ui.exe'
+    $link.WorkingDirectory = $VersionDirectory
+    $link.Description = 'Tide local paper-trading application'
+    $link.Save()
+    [IO.File]::Move([IO.Path]::GetFullPath($temporary), [IO.Path]::GetFullPath($shortcut))
+    return $shortcut
+}
+
+# A trusted Authenticode signature on this script binds the exact payload
+# manifest digest above. An unsigned candidate cannot install even if its
+# checksums match. Signing takes place outside the build workspace.
+$signature = Get-AuthenticodeSignature -LiteralPath $PSCommandPath
+if ($signature.Status -ne 'Valid') { throw 'Tide installer requires a valid trusted Authenticode signature.' }
+
+$installRoot = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Programs\Tide'
+$programs = [Environment]::GetFolderPath('Programs')
+$dataDirectory = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'Tide'
+if (-not $StageOnly -and ((Test-Path -LiteralPath $dataDirectory) -or (Test-Path -LiteralPath (Join-Path $programs 'Tide.lnk')))) {
+    throw 'Existing account or installation detected. Use -StageOnly and follow the backup-based upgrade procedure.'
+}
+$destination = Install-TidePayload $PSScriptRoot $installRoot $ExpectedManifestSha256
+$shortcut = if (-not $StageOnly) { Enable-TideFirstInstall $destination $programs $dataDirectory } else { $null }
+[pscustomobject]@{ version_directory = $destination; shortcut = $shortcut; staged_only = [bool]$StageOnly; classification = 'SIMULATION_ONLY' } | ConvertTo-Json

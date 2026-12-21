@@ -1,0 +1,13 @@
+﻿COMMAND: cargo test --locked --offline -j 1 -p session-lock --lib -- --test-threads=1
+EXIT=0
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.95s
+     Running unittests src\lib.rs (target\debug\build\session-lock/bb0aaf4eb98aea67\out\session_lock-bb0aaf4eb98aea67.exe)
+
+running 4 tests
+test platform::tests::initial_session_state_is_queryable ... ok
+test platform::tests::native_constants_map_to_explicit_events ... ok
+test platform::tests::second_monitor_is_rejected_and_shutdown_is_repeatable ... ok
+test platform::tests::synthetic_notifications_are_delivered_in_order ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+

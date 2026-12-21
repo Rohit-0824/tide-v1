@@ -1,0 +1,28 @@
+﻿COMMAND: core-types harness --test-threads=1
+ARTIFACT: E:\Tide-Workspace\Tide\desktop\target\debug\build\core-types/d13427ddf23b7379\out\core_types-d13427ddf23b7379.exe
+ARTIFACT_SHA256: cfc4a55d2679190deb67dfb7d6935544da4230e2b64adc0ba48aa50f6d0533e4
+EXIT=0
+
+running 19 tests
+test fees::tests::estimated_components_and_partial_rounding_are_cumulative ... ok
+test fees::tests::fee_inputs_and_reservation_overflow_fail_closed ... ok
+test fees::tests::legacy_split_compatibility_roundtrip_is_exact ... ok
+test tests::average_price_exact_and_half_even ... ok
+test tests::deserialize_price_rejects_non_positive ... ok
+test tests::deserialize_qty_rejects_negative ... ok
+test tests::exact_decimal_parsing ... ok
+test tests::explicit_rounding_rules ... ok
+test tests::financial_rounding_boundary ... ok
+test tests::inr_formatting_exact_no_float ... ok
+test tests::invalid_negative_qty ... ok
+test tests::overflow_boundaries ... ok
+test tests::overflow_rejection ... ok
+test tests::price_qty_validate_method ... ok
+test tests::price_times_quantity_and_checked_money ... ok
+test tests::rejection_of_invalid_input ... ok
+test tests::scale_100x_discrepancy_price_250000 ... ok
+test tests::scale_conversion ... ok
+test tests::valid_arithmetic ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+

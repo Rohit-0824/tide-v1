@@ -1,0 +1,9 @@
+[package]
+name = "tide-lab"
+version = "0.1.0"
+edition = "2021"
+publish = false
+default-run = "tide-lab"
+
+[profile.release]
+overflow-checks = true

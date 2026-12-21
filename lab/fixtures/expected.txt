@@ -1,0 +1,15 @@
+SIMULATION_ONLY policy=Paper tick_p=1
+1 WAIT_RISE
+2 WAIT_RISE
+3 BUY_INTENT cap_p=10001
+4 BUY qty=100 price_p=10000
+5 HOLD
+6 EXIT_INTENT Target
+7 SELL Target price_p=10038 gross_p=3800 fees_p=2720 net_p=1080
+8 WAIT_RISE
+9 WAIT_RISE
+10 BUY_INTENT cap_p=10001
+11 BUY qty=100 price_p=10000
+12 EXIT_INTENT Stop
+13 SELL Stop price_p=9991 gross_p=-900 fees_p=2713 net_p=-3613
+state=FLAT entries=2 closed_net_p=-2533 locked=false

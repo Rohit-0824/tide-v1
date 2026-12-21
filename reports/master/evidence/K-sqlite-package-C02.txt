@@ -1,0 +1,57 @@
+# K - SQLite security package acquisition and static validation (C02)
+Date: 2026-12-19. Owner-authorized narrow patch (RUSTSEC-2026-0459 /
+CVE-2026-119375). No broad update was performed.
+
+## Lock diff (desktop/Cargo.lock vs .tmp/v5-before-sqlite-upgrade.lock)
+7 insertions, 30 deletions; exactly the necessary changes:
+- hashlink 0.11.1 -> 0.12.3
+- libsqlite3-sys 0.37.0 -> 0.41.0
+- rusqlite 0.39.0 -> 0.44.0
+- rsqlite-vfs 0.1.1 REMOVED
+- sqlite-wasm-rs 0.5.5 REMOVED
+Matches receipt K-sqlite-lock-update.txt (cargo update exit 0).
+
+## Fetched archives (cargo fetch --locked, exit 0; crates.io only)
+| crate | version | bytes | sha256 (archive = Cargo.lock checksum) | license | MSRV | edition |
+|---|---|---|---|---|---|---|
+| rusqlite | 0.44.0 | 184928 | 18c59678a9392184cbb205d0b162dd5a96950101ed44679c7afbe676dd6e2cb9 | MIT | 1.89.0 | 2024 |
+| libsqlite3-sys | 0.41.0 | 2822461 | 7afda52a0fe64b054cb7027592478e1121f85e3a81cb767e9920eeb4578572aa | MIT | 1.88.0 | 2024 |
+| hashlink | 0.12.3 | 33688 | 8fe4badf6aa94b0c8888a01da97c6c5b5757556ca683880f3bc77ff3ca3d2aae | MIT OR Apache-2.0 | 1.85 | 2024 |
+
+Toolchain: rustc/cargo 1.100.0 -> every MSRV satisfied.
+
+## Bundled SQLite (read statically from libsqlite3-sys-0.41.0/sqlite3/sqlite3.h)
+SQLITE_VERSION "3.55.0"; SQLITE_SOURCE_ID "2026-12-07 14:18:39
+c63252be05c68d554991a6c822b67595ea358916c16f2c27d1c611000e56a985".
+Satisfies the patched floor >= 3.54.0 (previous 3.51.3 WAL-reset fix insufficient).
+
+## Resolved Windows GNU graph
+cargo metadata --locked --offline --format-version 1 --filter-platform
+x86_64-pc-windows-gnu -> exit 0, 238 target-resolved packages; the only
+sqlite-related packages are hashlink, libsqlite3-sys, rusqlite (no rsqlite-vfs,
+no sqlite-wasm-rs).
+
+## Offline advisory audit (scripts/audit-lockfile.py + preserved RustSec snapshot)
+New receipt: reports/master/evidence/K-current-lock-audit-C02.json.
+- Old receipt preserved: 450 lock packages / 441 registry / 1 applicable
+  vulnerability (libsqlite3-sys 0.37.0, target-resolved) + 4 informational
+  non-target unmaintained warnings.
+- New: 448 lock packages / 439 registry / 0 applicable vulnerabilities; the
+  same 4 informational non-target warnings remain. Classification stays
+  PRELIMINARY_REVIEW_REQUIRED by design; an independent final audit remains
+  necessary.
+
+## Necessity and rollback
+Necessity: patched bundled SQLite. Rollback: restore
+.tmp/v5-before-sqlite-upgrade.lock; fetched archives are inert unless locked.
+
+## NOT PERFORMED (genuine admission blocker)
+- Native compile and linked-runtime test. Measured: physical RAM ~567 MB free
+  (below the ~0.75 GB lightweight floor and far below build needs), E: 1.51 GiB
+  free (below the 2 GiB reserve). Guards were not lowered.
+- Runtime acceptance source was strengthened to the 3.54.0 floor
+  (desktop/src/event-journal/src/lib.rs, runtime_sqlite_is_patched_and_configured)
+  but is UNVERIFIED BY EXECUTION until a build is admitted.
+- Authorized old-incremental cleanup was not executed: even its ~297 MB would
+  leave E: below 2 GiB, so it does not unblock admission; per-path revalidation
+  remains available work.

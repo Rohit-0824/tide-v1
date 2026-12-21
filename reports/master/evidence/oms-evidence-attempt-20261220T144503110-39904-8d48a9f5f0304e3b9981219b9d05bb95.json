@@ -1,0 +1,64 @@
+﻿{
+    "exit_code":  4,
+    "created_at":  "2026-12-20T14:45:02.6297473+05:30",
+    "resources_before":  {
+                             "FreePhysicalGB":  0.071,
+                             "FreeVirtualGB":  0.882,
+                             "TotalPhysicalGB":  7.346,
+                             "TotalVirtualGB":  26.859,
+                             "DiskFreeGB":  {
+                                                "C":  8.55,
+                                                "E":  9.038
+                                            },
+                             "TempDrive":  "C",
+                             "ActiveCompilerProcesses":  [
+
+                                                         ],
+                             "SimulatedFields":  [
+
+                                                 ]
+                         },
+    "admission":  {
+                      "min_free_physical_gb":  1,
+                      "min_free_virtual_gb":  3,
+                      "shortfalls":  [
+                                         "FreePhysicalGB have=0.071 need=1",
+                                         "FreeVirtualGB have=0.882 need=3"
+                                     ],
+                      "min_disk_free_gb":  2
+                  },
+    "revision":  "1c5c208",
+    "cargo_started":  false,
+    "status":  "BLOCKED_RAM",
+    "cargo_lock_sha256":  "03109acacdff569111fda805fbf79fedc15c8c0e7f72a76823f7886235471319",
+    "fingerprints":  {
+                         "desktop\\Cargo.lock":  "03109acacdff569111fda805fbf79fedc15c8c0e7f72a76823f7886235471319",
+                         "desktop\\Cargo.toml":  "e6389964808d82751932201628827baab32d9cce13aa3ec7821433c5e91ca941",
+                         "desktop\\src\\core-types\\Cargo.toml":  "592618db8201a8f32afef635bc893f981d03761aa22583aae8b6715751b09eae",
+                         "desktop\\src\\core-types\\src\\fees.rs":  "8395ea9f3207f9cdc89a942937cc1080f51d22d5bcf6f8cbb37f87870d67f915",
+                         "desktop\\src\\core-types\\src\\lib.rs":  "52fa061b104f8bd8dcd0541c1bc8f50567928ac5febd1a2a4f0b842d09603298",
+                         "desktop\\src\\event-journal\\Cargo.toml":  "3b7ed93d714ea91875d140b4f48d4bd0574ec29ed57f5aac013f7ec42c291522",
+                         "desktop\\src\\event-journal\\src\\backup.rs":  "393f79e47160dd18b0e76cf170aebe7580159c1231637b4b71fdd83059c6ab1d",
+                         "desktop\\src\\event-journal\\src\\lib.rs":  "6d4e9ad9f2d83c6aa562239ea0dba4439f55dc1f36664425fb2d4fc103c260d1",
+                         "desktop\\src\\event-journal\\src\\ownership.rs":  "48fad1b7931672f724a1bce121edc255f0c5eb577e1e73f3bbd175f006e35d7d",
+                         "desktop\\src\\market-data\\Cargo.toml":  "f8e053487195be776edc6228359717f47ee8fed56b0765968f1272b59b631180",
+                         "desktop\\src\\market-data\\fixtures\\invalid.json":  "38c9df9b5d9fcbe76ef6440c856f245f6ecd969edcbdfdd644a3237dd3ad294a",
+                         "desktop\\src\\market-data\\fixtures\\valid.json":  "6a381a7c9d779a79d30ac9f062d23b687033ba39957598c7c92b9f3808a10036",
+                         "desktop\\src\\market-data\\src\\analytics.rs":  "f4559c9c286df0eb77e3f1975fb0be6fc1604b7c2eeb577939e8c113b32eee5b",
+                         "desktop\\src\\market-data\\src\\book.rs":  "43c4e6a1746fc7dc0a5117222b04f64e8b6ba3d9ac0da95d9543294d98ff3f34",
+                         "desktop\\src\\market-data\\src\\contracts.rs":  "db0b4f2c8c249a515bdb28011d3c6db33034d4e8f64bb6cc7ce20a1af878e628",
+                         "desktop\\src\\market-data\\src\\feed.rs":  "239c243bb74541ae42f069f5027f1c38be64acc9f2ecc62f917a4d208f9991f3",
+                         "desktop\\src\\market-data\\src\\instrument.rs":  "aab462f6f628c01ae28b11ed901f9296ce28d98a4c18fc3a20a2d759976f569f",
+                         "desktop\\src\\market-data\\src\\lib.rs":  "73bb70710c736ec3e63f3a3cd9215ceff8b7a32d3676bb23d00ba692df6e68c1",
+                         "desktop\\src\\market-data\\src\\replay.rs":  "379a16b4d430754b63c10f603b67dd5df8f8c7274d392058be546da265f6a732",
+                         "desktop\\src\\oms\\Cargo.toml":  "3c61c0375e48ce6b2a2f614066e209b4b37b96ae27053455e5ba4ed517191e64",
+                         "desktop\\src\\oms\\crash_test_helper.rs":  "74ad07dfc8bd32b4f4dbde4d85a5813b3ab7aa0bd780639185412092bf08fd74",
+                         "desktop\\src\\oms\\src\\ledger.rs":  "d9a6288782a100a75e2c589b673217fce9d8eaeb4280c8e7635d9afc05ce5e91",
+                         "desktop\\src\\oms\\src\\lib.rs":  "8d0f3b1bd6f71d453921c373f283395927dd37cf88db78b40b4fa65b16bf4d1c",
+                         "desktop\\src\\oms\\src\\replay_match_plan.rs":  "a4ceeb29e85618d4ad338ac2e4528f536b1db9e299af134e066ab43d742d9b07",
+                         "desktop\\src\\risk-engine\\Cargo.toml":  "ed0991e81ceba631a2125558208fa5c988a150f4202db3d00a8984a87743d789",
+                         "desktop\\src\\risk-engine\\src\\lib.rs":  "da760fa455f778f6119087c8539110f26796ca725743bbbd3adaf7cc7250f47f",
+                         "desktop\\src\\simulator\\Cargo.toml":  "92999799faba8f4554fb2d88709898f7ff35ce544d86b0fbdd37dced51650512",
+                         "desktop\\src\\simulator\\src\\lib.rs":  "60c8abf77bcb8d51459abbf221120401e3a0f0e31aca40344e7fc13b15df1b90"
+                     }
+}

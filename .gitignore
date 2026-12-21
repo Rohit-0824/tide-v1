@@ -1,12 +1,41 @@
+# Tide V5 / V1 build & verification outputs
 /target/
+desktop/target/
+lab/target/
 /dist/
+.tmp/
+.serena/
+.agent-memory/*.jsonl
+desktop/verify/
+
+# Python caches & virtualenvs
+**/__pycache__/
+*.pyc
+.venv/
+
+# Local databases & runtime locks (never commit)
 *.sqlite
+*.sqlite3
 *.sqlite-shm
 *.sqlite-wal
+*.sqlite.ownership.lock
 *.db
 *.db-shm
 *.db-wal
+
+# Secrets, keys, credentials
 .env
 .env.*
 !.env.example
+*.pem
+*.key
+*.pfx
+*.p12
 
+# Ad-hoc local build/test logs & archives
+desktop/build_*.txt
+desktop/test_*.txt
+test_output.txt
+test_result.txt
+reference/ui-design/*.zip
+Tide.docx

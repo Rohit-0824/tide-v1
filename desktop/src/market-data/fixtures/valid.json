@@ -1,0 +1,1 @@
+{"Snapshot":{"stream_id":"s","instrument_id":"I","source_class":"Synthetic","sequence":1,"source_time_ms":1000,"bids":[{"price_paise":100,"qty_shares":1}],"asks":[{"price_paise":102,"qty_shares":1}],"last_trade":null}}

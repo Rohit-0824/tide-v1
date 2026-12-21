@@ -1,0 +1,50 @@
+cargo build --locked --offline -j 1 --bins
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.06s
+SIMULATION_ONLY policy=Paper tick_p=1
+1 WAIT_RISE
+2 WAIT_RISE
+3 BUY_INTENT cap_p=10001
+4 BUY qty=100 price_p=10000
+5 HOLD
+6 EXIT_INTENT Target
+7 SELL Target price_p=10038 gross_p=3800 fees_p=2720 net_p=1080
+8 WAIT_RISE
+9 WAIT_RISE
+10 BUY_INTENT cap_p=10001
+11 BUY qty=100 price_p=10000
+12 EXIT_INTENT Stop
+13 SELL Stop price_p=9991 gross_p=-900 fees_p=2713 net_p=-3613
+state=FLAT entries=2 closed_net_p=-2533 locked=false
+SIMULATION_ONLY policy=Certainty tick_p=1
+1 NO_CERTAINTY
+2 NO_CERTAINTY
+3 NO_CERTAINTY
+4 NO_CERTAINTY
+5 NO_CERTAINTY
+6 NO_CERTAINTY
+7 NO_CERTAINTY
+8 NO_CERTAINTY
+9 NO_CERTAINTY
+10 NO_CERTAINTY
+11 NO_CERTAINTY
+12 NO_CERTAINTY
+13 NO_CERTAINTY
+state=FLAT entries=0 closed_net_p=0 locked=false
+[
+  {
+    "Algorithm": "SHA256",
+    "Hash": "5E2F720159DC85B1690BF5416CACCB2A0178EC0EA57D98D98E1D3ADF9391A1BA",
+    "Path": "E:\\Tide-Workspace\\Tide\\lab\\target\\debug\\tide-lab.exe"
+  },
+  {
+    "Algorithm": "SHA256",
+    "Hash": "EDEE05044A3553F8374B5E1780994B254392A34594F9CD7FEE05BB253C59DDBF",
+    "Path": "E:\\Tide-Workspace\\Tide\\lab\\target\\debug\\agents.exe"
+  },
+  {
+    "Algorithm": "SHA256",
+    "Hash": "F482EC037A153569EFEFD1675CBD03E52A3C2E80A00FB545690405385B80EB07",
+    "Path": "E:\\Tide-Workspace\\Tide\\lab\\fixtures\\rounds.csv"
+  }
+]
+paper_exit=0 rerun_exit=0 certainty_exit=0 exact_trace=True repeat_equal=True abstains=True

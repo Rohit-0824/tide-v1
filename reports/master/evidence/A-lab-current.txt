@@ -1,0 +1,76 @@
+RAM_GiB=0.7227783203125 commit_GiB=1.79462432861328 C_GiB=7.49791717529297 E_GiB=2.13654708862305 active_compilers=0
+cargo test --locked --offline -j 1 -- --test-threads=1
+
+Algorithm Hash                                                             Path
+--------- ----                                                             ----
+SHA256    02ECFA8F825C1162B8B3F0FB85D5EE656572D33256EC2ABFD78B1AC69FC8EC72 E:\Tide-Workspace\Tide\lab\src\agents.rs
+SHA256    942FFF4545415E0BC7B671CDCE7CE2A6F8AC396766DD5C5D6E2507DE474E7262 E:\Tide-Workspace\Tide\lab\src\lib.rs
+SHA256    56074D8A81F8C6C7732836A17E40FEA89B28F7301B76A3249DB3C1862BBA5987 E:\Tide-Workspace\Tide\lab\src\main.rs
+SHA256    B0653462D631AE41682A4C7128F8526838D7F330198E4ABFC736FBB31315E2BA E:\Tide-Workspace\Tide\lab\src\agents\tests.…
+SHA256    E69BC0E010EBA357CBD4922F9D5616E1D8CB3FF11D669529E0EAF9A87F2CCCCB E:\Tide-Workspace\Tide\lab\src\bin\agents.rs
+SHA256    7FBBB37A64EDA1A0D5CE322AF0114270038B1C1CEA6A3213BCE5279915C7356C E:\Tide-Workspace\Tide\lab\tests\replay.rs
+SHA256    7D526D466841F323A3A040D299A0EA5F6D42E231FD0ACF02A63E7663E4D3C20B E:\Tide-Workspace\Tide\lab\fixtures\expected…
+SHA256    F482EC037A153569EFEFD1675CBD03E52A3C2E80A00FB545690405385B80EB07 E:\Tide-Workspace\Tide\lab\fixtures\rounds.c…
+
+
+
+Algorithm Hash                                                             Path
+--------- ----                                                             ----
+SHA256    4AD7EDBAF3AECEBD41EA1DA8BE0661945BAB7DDB3C65872A3CECC3DAB94EE76C E:\Tide-Workspace\Tide\lab\Cargo.toml
+SHA256    ADA778668E43F171A587408E10EC20E7F4918105734BF76E43F4123EE91B2012 E:\Tide-Workspace\Tide\lab\Cargo.lock
+
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.29s
+     Running unittests src\lib.rs (target\debug\build\tide-lab/74a0e94d1b0f119b\out\tide_lab-74a0e94d1b0f119b.exe)
+
+running 12 tests
+test agents::tests::adverse_price_move_outside_neighbourhood ... ok
+test agents::tests::distinct_depth_veto ... ok
+test agents::tests::momentum_veto_and_exact_boundary ... ok
+test agents::tests::no_lookahead ... ok
+test agents::tests::one_day_cannot_supply_all_votes ... ok
+test agents::tests::outside_session_is_invalid ... ok
+test agents::tests::replay_deterministic_stops_always_fire ... ok
+test agents::tests::sparse_history_abstains_and_no_fake_rate ... ok
+test agents::tests::tail_loss_overrides_high_scores ... ok
+test agents::tests::training_uses_closed_net_and_checks_prior_days ... ok
+test agents::tests::two_losses_disable_more_entries ... ok
+test agents::tests::unfinished_session_not_used ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src\bin\agents.rs (target\debug\build\tide-lab/20bdc0c4194fe075\out\agents-20bdc0c4194fe075.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\main.rs (target\debug\build\tide-lab/70745bfdeb1a5127\out\tide_lab-70745bfdeb1a5127.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\replay.rs (target\debug\build\tide-lab/c9d031df58b7b5d7\out\replay-c9d031df58b7b5d7.exe)
+
+running 10 tests
+test boundary ... ok
+test certainty ... ok
+test costs ... ok
+test gates ... ok
+test loss_and_shallow_exit ... ok
+test no_same_frame_fill ... ok
+test rejects ... ok
+test round_trips ... ok
+test stale_gap_and_duplicate ... ok
+test time_exit ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+   Doc-tests tide_lab
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+exit=0

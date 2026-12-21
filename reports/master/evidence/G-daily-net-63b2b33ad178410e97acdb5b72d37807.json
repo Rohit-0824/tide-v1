@@ -1,0 +1,19 @@
+{
+  "timestamp": "2026-12-20T20:32:07.8118205+05:30",
+  "unchanged": true,
+  "log": "reports/master/evidence/G-daily-net-63b2b33ad178410e97acdb5b72d37807.txt",
+  "command": "python -B -m unittest -v test_evaluate.TestPeriods.test_win_is_not_return test_evaluate.TestPeriods.test_zero_trades test_evaluate.TestPeriods.test_bootstrap_is_seeded_and_single_session_is_unqualified",
+  "scope": "pure Python, no agent executable",
+  "source_fingerprints": [
+    {
+      "path": "agents/evaluate.py",
+      "sha256": "4bf7a0d8101c3f6aa426897f6691eab7ac459cffd00feefc83f1b999b19e2cab"
+    },
+    {
+      "path": "agents/test_evaluate.py",
+      "sha256": "67a03f3935fd8e40d3e7450070c99782c3f0acbddee4ed1095fad0cdca37e477"
+    }
+  ],
+  "exit_code": 0,
+  "revision": "1c5c2087f387e4aeddfcc7c78eead83aef73f379"
+}

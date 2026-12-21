@@ -1,0 +1,47 @@
+﻿COMMAND: hft-app lib harness --test-threads=1
+ARTIFACT: E:\Tide-Workspace\Tide\desktop\target\debug\build\hft-app/0aa7e75c9f15896d\out\hft_app-0aa7e75c9f15896d.exe
+ARTIFACT_SHA256: 002dcf481cefd24eee9eb9db2d37050b5bc3aa61904f891e8b56e1e067cd6b40
+EXIT=0
+
+running 38 tests
+test auth::tests::enroll_login_revoke_expire_and_restart ... ok
+test auth::tests::persistent_lockout_and_untrusted_phc_bounds ... ok
+test authenticated_control::tests::actor_requires_owner_and_redacts_signed_out_emergency ... ok
+test tests::actor_handle_roundtrip_and_critical_event_delivery ... ok
+test tests::cancel_order_command_is_authoritative_and_releases_reservation ... ok
+test tests::cancel_order_command_partial_fill_preserves_fill ... ok
+test tests::cancel_order_command_rejects_terminal_order ... ok
+test tests::cancel_order_command_rejects_unknown_order ... ok
+test tests::demo_scenario_values_match_ledger_and_snapshot ... ok
+test tests::emergency_lock_immediate_preserves_positions_and_blocks_demo ... ok
+test tests::financial_history_bounded_and_risk_state_matches_config ... ok
+test tests::generated_sessions_in_checked_domain ... ok
+test tests::identity_open_valid_session_persists_and_reopens ... ok
+test tests::identity_rejects_derived_account_above_i64 ... ok
+test tests::identity_rejects_oms_clamp_collision_sessions ... ok
+test tests::identity_rejects_session_with_high_half ... ok
+test tests::identity_rejects_zero_session ... ok
+test tests::identity_valid_domain_derivation_unchanged ... ok
+test tests::market_batch_bounds_and_binding_conflict_rejected_before_apply ... ok
+test tests::money_formatting_canonical_and_unavailable ... ok
+test tests::offline_market_expiry_recovery_and_drawdown_survive_reopen ... ok
+test tests::offline_register_apply_deadline_and_generation_immutability ... ok
+test tests::open_seeds_no_demo_mark_and_unregistered_events_rejected ... ok
+test tests::pause_blocks_demo_and_tick_resume_allows_tick ... ok
+test tests::poll_snapshot_only_when_generation_changes_and_snapshots_are_immutable ... ok
+test tests::reduce_only_command_is_bounded_and_keeps_lock ... ok
+test tests::snapshot_equity_unknown_when_validated_mark_stale ... ok
+test tests::snapshot_fresh_service_all_required_fields_known ... ok
+test tests::snapshot_unknown_not_zero_when_recovery_blocked ... ok
+test tests::start_pause_resume_stop_lifecycle ... ok
+test tests::test_config_validation_fails_on_live_trading ... ok
+test tests::test_config_validation_fails_on_missing_file ... ok
+test tests::test_config_validation_passes ... ok
+test tests::test_emergency_lock_file_helpers ... ok
+test tests::test_invalid_transitions_rejected ... ok
+test tests::test_session_state_transitions_including_pause ... ok
+test tests::unlock_command_requires_authorization_and_clears_durably ... ok
+test tests::validate_configuration_current_and_proposed ... ok
+
+test result: ok. 38 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 29.86s
+

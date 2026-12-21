@@ -1,0 +1,8 @@
+test_win_is_not_return (test_evaluate.TestPeriods.test_win_is_not_return) ... ok
+test_zero_trades (test_evaluate.TestPeriods.test_zero_trades) ... ok
+test_bootstrap_is_seeded_and_single_session_is_unqualified (test_evaluate.TestPeriods.test_bootstrap_is_seeded_and_single_session_is_unqualified) ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.119s
+
+OK

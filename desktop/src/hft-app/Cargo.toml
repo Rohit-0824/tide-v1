@@ -1,0 +1,26 @@
+[package]
+name = "hft-app"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+core-types = { path = "../core-types" }
+risk-engine = { path = "../risk-engine" }
+oms = { path = "../oms" }
+market-data = { path = "../market-data" }
+event-journal = { path = "../event-journal" }
+simulator = { path = "../simulator" }
+session-lock = { path = "../session-lock" }
+clap = { version = "4.5", default-features = false, features = ["derive", "std", "help"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+argon2 = { version = "=0.5.3", features = ["std", "zeroize"] }
+
+rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled", "cache"] }
+subtle = "=2.6.1"
+zeroize = "=1.9.2"
+rpassword = "=7.5.4"
+sha2 = "=0.10.9"
+
+[dev-dependencies]

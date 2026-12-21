@@ -1,0 +1,8 @@
+{"case": "fast_fok", "requested": 100, "eligible": 100, "position": 100, "leaves": 0, "implied": 100, "oracle_eligible_cost_paise": 1000000, "reason": "CONTROL", "observed_pnl_allowed": false}
+{"case": "slow_fok", "requested": 100, "eligible": 0, "position": 0, "leaves": 100, "implied": 0, "oracle_eligible_cost_paise": 0, "reason": "CONTROL", "observed_pnl_allowed": false}
+{"case": "thin_fok", "requested": 100, "eligible": 0, "position": 0, "leaves": 100, "implied": 0, "oracle_eligible_cost_paise": 0, "reason": "CONTROL", "observed_pnl_allowed": false}
+{"case": "thin_gtc", "requested": 100, "eligible": 20, "position": 100, "leaves": 0, "implied": 100, "oracle_eligible_cost_paise": 200000, "reason": "EXCEEDS_ELIGIBLE_SIZE", "observed_pnl_allowed": false}
+{"case": "thin_ioc", "requested": 100, "eligible": 20, "position": 0, "leaves": 80, "implied": 20, "oracle_eligible_cost_paise": 200000, "reason": "POSITION_MISMATCH", "observed_pnl_allowed": false}
+{"case": "sweep_fok", "requested": 100, "eligible": 100, "position": 80, "leaves": 0, "implied": 100, "oracle_eligible_cost_paise": 1000080, "reason": "POSITION_MISMATCH", "observed_pnl_allowed": false}
+{"case": "queue_gtx", "requested": 3, "eligible": 2, "position": 0, "leaves": 1, "implied": 2, "oracle_eligible_cost_paise": 19998, "reason": "POSITION_MISMATCH", "observed_pnl_allowed": false}
+{"verified_observations": 7, "quarantined": ["thin_gtc", "thin_ioc", "sweep_fok", "queue_gtx"], "pnl_allowed": false}

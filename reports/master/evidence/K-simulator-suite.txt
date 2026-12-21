@@ -1,0 +1,17 @@
+﻿COMMAND: simulator harness --test-threads=1
+ARTIFACT: E:\Tide-Workspace\Tide\desktop\target\debug\build\simulator/e2785b99d546792f\out\simulator-e2785b99d546792f.exe
+ARTIFACT_SHA256: 7c5fcd5842a63cfacfb26e6b86a08b996e6d7de80055bf8ebc8520760aa60556
+EXIT=0
+
+running 8 tests
+test tests::cancel_ack_is_simulation_only ... ok
+test tests::clock_drives_timestamps ... ok
+test tests::fill_event_is_simulation_only ... ok
+test tests::identical_fixture_sequences_produce_identical_events ... ok
+test tests::no_fill_when_ratio_zero ... ok
+test tests::partial_fill_tracks_cumulative_qty ... ok
+test tests::rejection_event_is_simulation_only ... ok
+test tests::seeded_cumulative_fill_continues_after_recovery ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

@@ -1,0 +1,3863 @@
+#![forbid(unsafe_code)]
+
+//! Application Control Service and View Contract for Vajra Autonomous Trading (M04, W04).
+//!
+//! `ControlService` is the single authoritative owner of mutable financial
+//! state. It exclusively owns the `OrderManager` (which in turn owns the
+//! ledger, risk engine, event journal, and simulator) plus the application
+//! session state and the current mark set. GUI, CLI, and simulation workers
+//! never touch the OMS/ledger directly: every normal operation is a bounded
+//! [`ControlCommand`] handled by the service, and every change is published
+//! as an immutable, coherent [`AccountSnapshot`] plus bounded
+//! [`ControlEvent`]s. The optional actor wrapper ([`spawn_control_service`])
+//! runs the service on its own thread behind a bounded channel so a GUI can
+//! never mutate account state from a stale view.
+//!
+//! Money is checked integer paise internally (`core_types::Money`); display
+//! formatting goes through the canonical `to_inr_decimal_string()` path.
+//! Unknown values stay `None` (JSON `null`) and are rendered "Unavailable"
+//! by callers — never fabricated zero. Live trading is disabled
+//! (SIMULATION_ONLY); the service rejects any configuration enabling it.
+//!
+//! Market state (M05 W16): the service owns a bounded offline
+//! `market_data::Normalizer` in validated-metadata mode
+//! (`with_registry`, empty at open). No mark is seeded at open and no
+//! caller-supplied `MarkSnapshot` can enter valuation: marks exist only
+//! after explicit `RegisterMarketInstrument` + `ApplyMarketEvents`
+//! commands (or the explicit demo scenario, which applies its own
+//! labeled demo snapshot). Valuation uses the W14 checked path
+//! (`valued_financial_summary_with_normalizer`); stale, missing,
+//! duplicate, future, invalid, or overflowing marks leave aggregates
+//! `None` (unknown). Applying/registering market events never submits
+//! orders or moves cash/positions. After events are accepted by the
+//! normalizer and their bindings committed, the resulting validated
+//! marks are forwarded to OMS observation
+//! (`observe_normalized_market`): a complete valuation ratchets the MTM
+//! peak and, on drawdown breach, OMS durably persists peak+lock before
+//! canceling pending orders (positions preserved) and engaging the
+//! emergency lock; this service then mirrors the file lock. Unknown
+//! coverage never ratchets or trips. See `apply_market_events`.
+//! SQLite serializes durable emergency intent against order admission.
+//! The account owner reconciles cancellation and maintains the legacy mirror.
+
+pub mod auth;
+pub mod authenticated_control;
+
+use core_types::{Money, Price, Qty, Side};
+use market_data::{
+    compute_book_analytics, BookAnalytics as MarketBookAnalytics, BoundedPriceHistory,
+    BoundedUpdateRate, InstrumentId, InstrumentMetadata, InstrumentRegistry, MarkQuality, MarketDataConfig,
+    Normalizer, PriceLevelInput, RawDelta, RawInstrumentMetadata, RawSnapshot, RawTrade,
+    SourceClass, SourceEvent, StreamId, StreamStateView, HARD_MAX_MARK_AGE_MS,
+    MAX_INSTRUMENTS,
+};
+use oms::ledger::{
+    FinancialSummary, PositionValuation, PositionValuationState, ValuedFinancialSummary,
+};
+use oms::{ObservationOutcome, OrderManager, OrderState, Position as OmsPosition, UnlockAuthorization};
+pub use event_journal::{checked_u128_to_u64, OwnershipError, OwnershipGuard};
+use event_journal::reject_reparse_components;
+mod replay_control;
+pub use replay_control::{ReplayCommand, ReplayRegistration, ReplayView};
+pub use market_data::replay::{ReplaySpeed, ReplayState};
+use risk_engine::{MarketDataSnapshot, RiskConfig};
+use serde::{Deserialize, Serialize};
+use simulator::FillFixture;
+use std::collections::{HashMap, VecDeque};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU64;
+use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const DEFAULT_CONFIG_PATH: &str = "data/config.json";
+pub const DEFAULT_DATA_DIR: &str = "data";
+pub const DEMO_SYMBOL: &str = "RELIANCE";
+pub const SIM_START_NS: u64 = 1_000_000_000;
+pub const SNAPSHOT_SCHEMA_VERSION: &str = "1.0";
+pub const TRADING_CLASSIFICATION_SIMULATION_ONLY: &str = "SIMULATION_ONLY";
+
+/// Bounded retained activity events (oldest dropped first).
+pub const MAX_ACTIVITY_EVENTS: usize = 200;
+/// Bounded financial-history read.
+pub const MAX_HISTORY_ENTRIES: usize = 500;
+/// Bounded audit-event read.
+pub const MAX_AUDIT_EVENTS_PER_READ: usize = 200;
+/// Bounded actor command channel.
+pub const COMMAND_CHANNEL_CAPACITY: usize = 16;
+/// Bounded actor event channel.
+pub const EVENT_CHANNEL_CAPACITY: usize = 32;
+/// Upper bound on fixtures accepted in one tick command.
+pub const MAX_FIXTURES_PER_TICK: usize = 64;
+/// Upper bound on offline market events accepted in one apply command.
+pub const MAX_MARKET_EVENTS_PER_BATCH: usize = 64;
+/// Hard bound on explicit `(stream_id, instrument_id)` mark bindings:
+/// at most one stream per instrument, at most `MAX_INSTRUMENTS` total.
+pub const MAX_MARK_BINDINGS: usize = MAX_INSTRUMENTS;
+/// Stream id used only by the explicit demo scenario's labeled snapshot.
+/// Never bound implicitly at open.
+pub const DEMO_MARKET_STREAM_ID: &str = "hft-app-explicit-demo";
+/// Minimum recommended UI refresh interval. Critical safety events are
+/// published immediately and do not wait for this interval.
+pub const MIN_UI_REFRESH_INTERVAL_MS: u64 = 250;
+
+static SESSION_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+pub fn current_timestamp_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+pub fn current_timestamp_ns() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos() as u64
+}
+
+pub fn generate_session_id() -> u128 {
+    loop {
+        let now = current_timestamp_ms();
+        let pid = u64::from(std::process::id());
+        let counter = SESSION_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mixed = now ^ (pid << 21) ^ counter.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let candidate = oms::derive_account_id(mixed) & (i64::MAX as u64);
+        if candidate != 0 && derive_account_id_checked(u128::from(candidate)).is_ok() {
+            return u128::from(candidate);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionStatus {
+    Idle,
+    Starting,
+    Running,
+    Paused,
+    Stopping,
+    Faulted,
+    Recovering,
+}
+
+impl SessionStatus {
+    pub fn is_terminal(&self) -> bool {
+        matches!(self, SessionStatus::Idle)
+    }
+
+    pub fn is_active(&self) -> bool {
+        matches!(
+            self,
+            SessionStatus::Starting
+                | SessionStatus::Running
+                | SessionStatus::Paused
+                | SessionStatus::Stopping
+        )
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionState {
+    pub session_id: u128,
+    pub status: SessionStatus,
+    pub created_at_ms: u64,
+    pub started_at_ms: Option<u64>,
+    pub stopped_at_ms: Option<u64>,
+    pub fault_reason: Option<String>,
+    pub recovery_attempts: u32,
+}
+
+impl SessionState {
+    pub fn new(session_id: u128) -> Self {
+        Self {
+            session_id,
+            status: SessionStatus::Idle,
+            created_at_ms: current_timestamp_ms(),
+            started_at_ms: None,
+            stopped_at_ms: None,
+            fault_reason: None,
+            recovery_attempts: 0,
+        }
+    }
+
+    pub fn transition_to(
+        &mut self,
+        new_status: SessionStatus,
+        reason: Option<String>,
+    ) -> Result<(), String> {
+        let valid = match (self.status, new_status) {
+            (SessionStatus::Idle, SessionStatus::Starting) => true,
+            (SessionStatus::Starting, SessionStatus::Running) => true,
+            (SessionStatus::Running, SessionStatus::Paused) => true,
+            (SessionStatus::Paused, SessionStatus::Running) => true,
+            (SessionStatus::Running, SessionStatus::Stopping) => true,
+            (SessionStatus::Paused, SessionStatus::Stopping) => true,
+            (SessionStatus::Stopping, SessionStatus::Idle) => true,
+            (SessionStatus::Running, SessionStatus::Faulted) => true,
+            (SessionStatus::Paused, SessionStatus::Faulted) => true,
+            (SessionStatus::Faulted, SessionStatus::Recovering) => true,
+            (SessionStatus::Recovering, SessionStatus::Idle) => true,
+            (SessionStatus::Faulted, SessionStatus::Idle) => true,
+            (s, t) if s == t => true,
+            _ => false,
+        };
+
+        if !valid {
+            return Err(format!(
+                "Invalid transition: {:?} -> {:?}",
+                self.status, new_status
+            ));
+        }
+
+        self.status = new_status;
+        match new_status {
+            SessionStatus::Starting => self.started_at_ms = Some(current_timestamp_ms()),
+            SessionStatus::Running => {}
+            SessionStatus::Paused => {}
+            SessionStatus::Stopping => {}
+            SessionStatus::Idle => self.stopped_at_ms = Some(current_timestamp_ms()),
+            SessionStatus::Faulted => self.fault_reason = reason,
+            SessionStatus::Recovering => self.recovery_attempts += 1,
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppConfig {
+    pub risk: RiskConfig,
+    pub data_dir: String,
+    pub journal_path: String,
+    pub emergency_lock_path: String,
+    pub demo_capital: Money,
+    #[serde(default)]
+    pub paper_fee_policy: core_types::fees::FeePolicyVersion,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        let session_id = generate_session_id();
+        Self {
+            risk: RiskConfig {
+                max_capital: Money(10_000_000_00),
+                max_order_size: Money(1_000_000_00),
+                max_position_exposure: Money(5_000_000_00),
+                max_daily_loss: Money(500_000_00),
+                max_drawdown: Money(1_000_000_00),
+                max_mtm_drawdown: Money(2_000_000_00),
+                max_mark_age_ms: 10000,
+                stale_data_threshold_ms: 5000,
+                max_order_rate_per_sec: 10,
+                live_trading_enabled: false,
+                session_id,
+            },
+            data_dir: DEFAULT_DATA_DIR.to_string(),
+            journal_path: format!("{}/journal.jsonl", DEFAULT_DATA_DIR),
+            emergency_lock_path: format!("{}/emergency.lock", DEFAULT_DATA_DIR),
+            demo_capital: Money(10_000_000_00),
+            paper_fee_policy: core_types::fees::FeePolicyVersion::LegacyShare20V1,
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum AppError {
+    #[error(transparent)]
+    Auth(#[from] auth::AuthError),
+    #[error(transparent)]
+    Replay(#[from] market_data::replay::ReplayError),
+    #[error("config error: {0}")]
+    Config(String),
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("json error: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("risk engine error: {0}")]
+    RiskEngine(String),
+    #[error("oms error: {0}")]
+    Oms(#[from] oms::OmsError),
+    #[error("journal error: {0}")]
+    Journal(#[from] event_journal::JournalError),
+    #[error("market data error: {0}")]
+    MarketData(#[from] market_data::MarketDataError),
+    #[error("instrument metadata error: {0}")]
+    InstrumentMetadata(#[from] market_data::InstrumentError),
+    #[error("invalid state transition: {0}")]
+    InvalidTransition(String),
+    #[error("emergency lock engaged")]
+    EmergencyLock,
+    #[error("ownership error: {0}")]
+    Ownership(#[from] OwnershipError),
+    #[error("session not found: {0}")]
+    SessionNotFound(u128),
+    #[error("control service channel closed")]
+    ChannelClosed,
+    #[error("internal error: {0}")]
+    Internal(String),
+}
+
+impl From<String> for AppError {
+    fn from(s: String) -> Self {
+        AppError::Internal(s)
+    }
+}
+
+impl From<&str> for AppError {
+    fn from(s: &str) -> Self {
+        AppError::Internal(s.to_string())
+    }
+}
+
+fn transition_err(e: String) -> AppError {
+    AppError::InvalidTransition(e)
+}
+
+pub fn load_config(path: &Path) -> Result<AppConfig, AppError> {
+    if !path.exists() {
+        return Err(AppError::Config(format!(
+            "Config file not found: {}",
+            path.display()
+        )));
+    }
+    let content = fs::read_to_string(path)?;
+    let config: AppConfig = serde_json::from_str(&content)?;
+    validate_config(&config)?;
+    Ok(config)
+}
+
+/// Resolve the desktop's stored paths against the configuration directory.
+/// The caller selects this policy explicitly for an existing desktop account.
+pub fn resolve_desktop_data_paths(config: &mut AppConfig, path: &Path) -> Result<(), AppError> {
+    let absolute = std::path::absolute(path)?;
+    let base = absolute.parent().ok_or_else(|| {
+        AppError::Config("desktop config requires a parent directory".into())
+    })?;
+    let resolve = |value: &str| -> Result<String, AppError> {
+        let path = Path::new(value);
+        let resolved = if path.is_absolute() {
+            path.to_path_buf()
+        } else if path.has_root() || matches!(path.components().next(), Some(std::path::Component::Prefix(_))) {
+            return Err(AppError::Config("desktop data path must be absolute or relative to its configuration directory".into()));
+        } else {
+            base.join(path)
+        };
+        resolved.into_os_string().into_string().map_err(|_| {
+            AppError::Config("desktop data path cannot be represented as Unicode".into())
+        })
+    };
+    let data_dir = resolve(&config.data_dir)?;
+    let journal_path = resolve(&config.journal_path)?;
+    let emergency_lock_path = resolve(&config.emergency_lock_path)?;
+    config.data_dir = data_dir;
+    config.journal_path = journal_path;
+    config.emergency_lock_path = emergency_lock_path;
+    Ok(())
+}
+
+pub fn load_desktop_account_config(path: &Path) -> Result<AppConfig, AppError> {
+    let mut config = load_config(path)?;
+    resolve_desktop_data_paths(&mut config, path)?;
+    Ok(config)
+}
+
+pub fn validate_config_errors(config: &AppConfig) -> Vec<String> {
+    let mut errors = Vec::new();
+    if config.risk.max_capital.0 <= 0 {
+        errors.push("max_capital must be positive".to_string());
+    }
+    if config.risk.max_order_size.0 <= 0 {
+        errors.push("max_order_size must be positive".to_string());
+    }
+    if config.risk.max_position_exposure.0 <= 0 {
+        errors.push("max_position_exposure must be positive".to_string());
+    }
+    if config.risk.max_daily_loss.0 <= 0 {
+        errors.push("max_daily_loss must be positive".to_string());
+    }
+    if config.risk.max_drawdown.0 <= 0 {
+        errors.push("max_drawdown must be positive".to_string());
+    }
+    if config.risk.max_mtm_drawdown.0 <= 0 {
+        errors.push("max_mtm_drawdown must be positive".to_string());
+    }
+    if config.risk.max_mark_age_ms == 0 {
+        errors.push("max_mark_age_ms must be positive".to_string());
+    }
+    if config.risk.stale_data_threshold_ms == 0 {
+        errors.push("stale_data_threshold_ms must be positive".to_string());
+    }
+    if config.risk.max_order_rate_per_sec == 0 {
+        errors.push("max_order_rate_per_sec must be positive".to_string());
+    }
+    if config.risk.live_trading_enabled {
+        errors.push(
+            "live_trading_enabled must be false (live trading disabled by default)".to_string(),
+        );
+    }
+    match derive_account_id_checked(config.risk.session_id) {
+        Err(AppError::Config(reason)) => errors.push(reason),
+        Err(other) => errors.push(other.to_string()),
+        Ok(_) => {}
+    }
+    if config.demo_capital.0 <= 0 {
+        errors.push("demo_capital must be positive".to_string());
+    }
+    errors
+}
+
+pub fn validate_config(config: &AppConfig) -> Result<(), AppError> {
+    let errors = validate_config_errors(config);
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(AppError::Config(errors.join("; ")))
+    }
+}
+
+pub fn save_config(config: &AppConfig, path: &Path) -> Result<(), AppError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let content = serde_json::to_string_pretty(config)?;
+    fs::write(path, content)?;
+    Ok(())
+}
+
+pub fn check_emergency_lock(path: &Path) -> Result<bool, AppError> {
+    Ok(path.try_exists()?)
+}
+
+/// Commit emergency intent from any process without constructing a mutable OMS.
+pub fn request_emergency_stop(config: &AppConfig) -> Result<(), AppError> {
+    validate_config(config)?;
+    let db_path = Path::new(&config.journal_path).with_extension("sqlite");
+    event_journal::EventJournal::request_emergency_stop(&db_path)?;
+    Ok(())
+}
+
+pub fn engage_emergency_lock(path: &Path) -> Result<(), AppError> {
+    use std::io::Write;
+    reject_reparse_components(path)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    match fs::OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(mut file) => {
+            write!(file, "{}", current_timestamp_ms())?;
+            file.sync_all()?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
+}
+
+pub fn disengage_emergency_lock(path: &Path) -> Result<(), AppError> {
+    if path.exists() {
+        fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+const OMS_DERIVE_CLAMP_COLLISION_SESSIONS: [u64; 2] =
+    [6_359_183_157_047_340_434, 13_960_766_469_387_642_820];
+
+fn checked_identity_ids(session_id: u128) -> Result<(u64, u64), String> {
+    if session_id == 0 {
+        return Err("session_id must be non-zero".to_string());
+    }
+    let session64 = checked_u128_to_u64(session_id).map_err(|_| {
+        format!(
+            "session_id {} exceeds u64 stored identity domain (hi={} would be discarded by legacy truncation)",
+            session_id,
+            session_id >> 64
+        )
+    })?;
+    if session64 > i64::MAX as u64 {
+        return Err(format!(
+            "session_id {} exceeds i64 INTEGER storage domain",
+            session64
+        ));
+    }
+    if OMS_DERIVE_CLAMP_COLLISION_SESSIONS.contains(&session64) {
+        return Err(format!(
+            "session_id {} maps to the OMS derive clamp-collision account; choose a different session_id",
+            session64
+        ));
+    }
+    let account_id = oms::derive_account_id(session64);
+    if account_id > i64::MAX as u64 {
+        return Err(format!(
+            "session_id {} derives account_id {} exceeding i64 INTEGER storage domain; choose a different session_id",
+            session64, account_id
+        ));
+    }
+    Ok((session64, account_id))
+}
+
+pub fn derive_account_id_checked(session_id: u128) -> Result<u64, AppError> {
+    checked_identity_ids(session_id)
+        .map(|(_, account_id)| account_id)
+        .map_err(AppError::Config)
+}
+
+pub fn checked_storage_session_id(session_id: u128) -> Result<u64, AppError> {
+    checked_identity_ids(session_id)
+        .map(|(session64, _)| session64)
+        .map_err(AppError::Config)
+}
+
+/// Canonical INR display for an optional amount. `None` is "Unavailable",
+/// never a fabricated zero.
+pub fn format_money_option_inr(value: &Option<Money>) -> String {
+    match value {
+        Some(m) => m.to_inr_decimal_string(),
+        None => "Unavailable".to_string(),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DataFreshness {
+    Fresh,
+    Stale,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageHealth {
+    Healthy,
+    NoJournal,
+    Blocked,
+    Unknown,
+}
+
+impl StorageHealth {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            StorageHealth::Healthy => "healthy",
+            StorageHealth::NoJournal => "no_journal",
+            StorageHealth::Blocked => "blocked",
+            StorageHealth::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecoveryState {
+    Ready,
+    Blocked,
+}
+
+impl RecoveryState {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            RecoveryState::Ready => "ready",
+            RecoveryState::Blocked => "blocked",
+        }
+    }
+}
+
+/// Immutable, coherent point-in-time view of the account. All fields are
+/// captured under the service's single ownership lock-step: a snapshot can
+/// never mix values from two different ledger generations. `generation`
+/// increments on every mutation so consumers can poll cheaply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountSnapshot {
+    pub schema_version: String,
+    pub trading_classification: String,
+    pub account_id: u64,
+    pub session_id: u128,
+    pub session_state: SessionStatus,
+    pub generation: u64,
+    pub cash_balance: Option<Money>,
+    pub available_funds: Option<Money>,
+    pub reserved_funds: Option<Money>,
+    pub position_cost_basis: Option<Money>,
+    pub market_value: Option<Money>,
+    pub account_equity: Option<Money>,
+    pub realized_pnl: Option<Money>,
+    pub unrealized_pnl: Option<Money>,
+    pub net_pnl: Option<Money>,
+    pub fees: Option<Money>,
+    pub risk_status: String,
+    pub emergency_lock: bool,
+    pub storage_health: StorageHealth,
+    pub recovery_state: RecoveryState,
+    pub recovery_error: Option<String>,
+    pub last_update_ms: u64,
+    pub data_freshness: DataFreshness,
+    pub starting_capital: Option<Money>,
+    pub positions: Vec<OmsPosition>,
+}
+
+/// Immutable generation snapshot (M05 W16): an owned, coherent bundle of
+/// the account view, the W14 per-position valuation evidence, the
+/// explicit mark bindings, and the freshness deadline, all evaluated at
+/// `generated_at_ms` against one service state. Once returned it never
+/// changes; later market/account mutations only affect later snapshots.
+/// `freshness_deadline_ms` is the earliest `source_time + issuer
+/// max_mark_age` over bound marks (`None` when no bound mark exists):
+/// at or after that instant the valuation must be re-read — the same
+/// generation re-evaluated later yields stale/unknown, never renewed
+/// freshness. When flat, coverage is vacuously complete and the
+/// deadline is `None` if no instrument is bound. Serialize-only:
+/// `PositionValuation` has no `Deserialize` (W14), so this bundle is
+/// an output view, never an input.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GenerationSnapshot {
+    pub schema_version: String,
+    pub trading_classification: String,
+    pub generation: u64,
+    pub market_generation: u64,
+    pub generated_at_ms: u64,
+    pub freshness_deadline_ms: Option<u64>,
+    pub data_freshness: DataFreshness,
+    pub complete: bool,
+    pub mark_bindings: Vec<(String, String)>,
+    pub position_valuations: Vec<PositionValuation>,
+    pub book_analytics: Option<BookAnalyticsSnapshot>,
+    pub account: AccountSnapshot,
+}
+
+/// Backend-owned projection of one position's valuation evidence for
+/// presentation. Consumers outside this crate never need OMS types.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PositionValuationView {
+    pub instrument_id: String,
+    pub quantity: Qty,
+    pub cost_basis: Money,
+    /// `fresh`, `stale`, `future_source_time`, `missing`, `duplicate_marks`,
+    /// `invalid_mark` or `overflow`.
+    pub state: String,
+    pub market_value: Option<Money>,
+    pub unrealized_pnl: Option<Money>,
+    pub source_time_ms: Option<u64>,
+}
+
+impl GenerationSnapshot {
+    pub fn position_valuation_views(&self) -> Vec<PositionValuationView> {
+        self.position_valuations
+            .iter()
+            .map(|v| {
+                let (state, market_value, unrealized_pnl, source_time_ms) = match &v.state {
+                    PositionValuationState::Fresh {
+                        market_value,
+                        unrealized_pnl,
+                        source_time_ms,
+                        ..
+                    } => (
+                        "fresh",
+                        Some(*market_value),
+                        Some(*unrealized_pnl),
+                        Some(*source_time_ms),
+                    ),
+                    PositionValuationState::Stale { source_time_ms } => {
+                        ("stale", None, None, Some(*source_time_ms))
+                    }
+                    PositionValuationState::FutureSourceTime { source_time_ms } => {
+                        ("future_source_time", None, None, Some(*source_time_ms))
+                    }
+                    PositionValuationState::Missing => ("missing", None, None, None),
+                    PositionValuationState::DuplicateMarks => ("duplicate_marks", None, None, None),
+                    PositionValuationState::InvalidMark => ("invalid_mark", None, None, None),
+                    PositionValuationState::Overflow => ("overflow", None, None, None),
+                };
+                PositionValuationView {
+                    instrument_id: v.instrument_id.clone(),
+                    quantity: v.quantity,
+                    cost_basis: v.cost_basis,
+                    state: state.to_string(),
+                    market_value,
+                    unrealized_pnl,
+                    source_time_ms,
+                }
+            })
+            .collect()
+    }
+}
+
+/// Compact backend-owned book analytics snapshot (W11 DTO). Mirrors
+/// `market_data::BookAnalytics` without exposing the feed/book internals.
+/// All fields are optional/unknown; never fabricated zero.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BookAnalyticsSnapshot {
+    pub best_bid_paise: Option<i64>,
+    pub best_ask_paise: Option<i64>,
+    pub source_class: Option<SourceClass>,
+    pub sequence: Option<u64>,
+    pub spread_paise: Option<i64>,
+    pub mid_price_paise: Option<i64>,
+    pub spread_bps: Option<i64>,
+    pub bid_depth_qty: Option<i64>,
+    pub bid_depth_levels: usize,
+    pub ask_depth_qty: Option<i64>,
+    pub ask_depth_levels: usize,
+    pub imbalance_ratio_bps: Option<i64>,
+    pub volatility_rms_bps: Option<i64>,
+    pub update_rate: Option<u64>,
+}
+
+impl From<&MarketBookAnalytics> for BookAnalyticsSnapshot {
+    fn from(a: &MarketBookAnalytics) -> Self {
+        Self {
+            best_bid_paise: None,
+            best_ask_paise: None,
+            source_class: None,
+            sequence: None,
+            spread_paise: a.spread.map(|s| s.paise),
+            mid_price_paise: a.mid_price.map(|m| m.paise),
+            spread_bps: a.spread_bps.map(|b| b.bps),
+            bid_depth_qty: a.bid_depth.map(|d| d.total_qty),
+            bid_depth_levels: a.bid_depth.map(|d| d.levels_count).unwrap_or(0),
+            ask_depth_qty: a.ask_depth.map(|d| d.total_qty),
+            ask_depth_levels: a.ask_depth.map(|d| d.levels_count).unwrap_or(0),
+            imbalance_ratio_bps: a.imbalance.map(|i| i.ratio_bps),
+            volatility_rms_bps: a.volatility.map(|v| v.rms_return_bps),
+            update_rate: a.update_rate,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RiskStateView {
+    pub schema_version: String,
+    pub trading_classification: String,
+    pub account_id: u64,
+    pub session_id: u128,
+    pub emergency_lock: bool,
+    pub recovery_blocked: bool,
+    pub risk_status: String,
+    pub cash_balance: Option<Money>,
+    pub available_funds: Option<Money>,
+    pub reserved_funds: Option<Money>,
+    pub realized_pnl: Option<Money>,
+    pub daily_pnl: Option<Money>,
+    pub cumulative_fees: Option<Money>,
+    pub max_peak_equity: Option<Money>,
+    pub max_capital: Money,
+    pub max_order_size: Money,
+    pub max_position_exposure: Money,
+    pub max_daily_loss: Money,
+    pub max_drawdown: Money,
+    pub max_mtm_drawdown: Money,
+    pub max_mark_age_ms: u64,
+    pub stale_data_threshold_ms: u64,
+    pub max_order_rate_per_sec: u32,
+    pub live_trading_enabled: bool,
+    pub processed_decision_count: usize,
+    pub positions_count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FinancialHistoryEntry {
+    pub order_id: u64,
+    pub symbol: String,
+    pub side: String,
+    pub price: Price,
+    pub qty: Qty,
+    pub filled_qty: Qty,
+    pub state: String,
+    pub reserved_capital: Money,
+    pub created_at_ns: u64,
+    pub updated_at_ns: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FinancialHistory {
+    pub schema_version: String,
+    pub trading_classification: String,
+    pub account_id: u64,
+    pub session_id: u128,
+    pub generated_at_ms: u64,
+    pub total_order_count: usize,
+    pub entries: Vec<FinancialHistoryEntry>,
+    pub starting_capital: Option<Money>,
+    pub cash_balance: Option<Money>,
+    pub realized_pnl: Option<Money>,
+    pub cumulative_fees: Option<Money>,
+    pub positions: Vec<OmsPosition>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlEventKind {
+    ServiceOpened,
+    SimulationStarted,
+    SimulationPaused,
+    SimulationResumed,
+    SimulationStopped,
+    SimulationFaulted,
+    DemoStep,
+    SimulatorTick,
+    MarksUpdated,
+    EmergencyLockEngaged,
+    ReduceOnlyExitSubmitted,
+    EmergencyUnlocked,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ControlEvent {
+    pub sequence: u64,
+    pub timestamp_ms: u64,
+    pub kind: ControlEventKind,
+    pub title: String,
+    pub detail: Option<String>,
+    pub critical: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditEventView {
+    pub id: i64,
+    pub event_type: String,
+    pub payload: String,
+    pub classification: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivityAndAuditEvents {
+    pub activity: Vec<ControlEvent>,
+    pub audit_events: Vec<AuditEventView>,
+    pub dropped_event_count: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigurationValidationView {
+    pub schema_version: String,
+    pub trading_classification: String,
+    pub valid: bool,
+    pub errors: Vec<String>,
+    pub live_trading_enabled: bool,
+    pub session_id: u128,
+    pub bound_to_open_service: bool,
+}
+
+/// Plain view-model mirror of desktop-ui `AccountSummaryData` (same field
+/// names/types) so the future GUI wiring is a mechanical 1:1 mapping with
+/// no logic in between.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AccountSummaryViewData {
+    pub account_value: Option<Money>,
+    pub net_pnl: Option<Money>,
+    pub available_funds: Option<Money>,
+    pub cash_balance: Option<Money>,
+}
+
+impl From<&AccountSnapshot> for AccountSummaryViewData {
+    fn from(s: &AccountSnapshot) -> Self {
+        Self {
+            account_value: s.account_equity,
+            net_pnl: s.net_pnl,
+            available_funds: s.available_funds,
+            cash_balance: s.cash_balance,
+        }
+    }
+}
+
+/// Plain view-model mirror of desktop-ui `RiskSummaryData` fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RiskSummaryViewData {
+    pub status_label: String,
+    pub max_daily_loss: Option<Money>,
+    pub max_position_exposure: Option<Money>,
+    pub available_funds: Option<Money>,
+    pub emergency_locked: bool,
+}
+
+impl From<&RiskStateView> for RiskSummaryViewData {
+    fn from(r: &RiskStateView) -> Self {
+        Self {
+            status_label: r.risk_status.clone(),
+            max_daily_loss: Some(r.max_daily_loss),
+            max_position_exposure: Some(r.max_position_exposure),
+            available_funds: r.available_funds,
+            emergency_locked: r.emergency_lock,
+        }
+    }
+}
+
+/// Plain mirror of desktop-ui `ActivityItem` (kind mapping to the GUI's
+/// `StatusKind` is a mechanical match in W05 wiring).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivityViewItem {
+    pub timestamp_label: String,
+    pub title: String,
+    pub detail: Option<String>,
+    pub kind: ControlEventKind,
+    pub critical: bool,
+}
+
+pub fn activity_items_from_events(events: &[ControlEvent]) -> Vec<ActivityViewItem> {
+    events
+        .iter()
+        .map(|e| ActivityViewItem {
+            timestamp_label: e.timestamp_ms.to_string(),
+            title: e.title.clone(),
+            detail: e.detail.clone(),
+            kind: e.kind,
+            critical: e.critical,
+        })
+        .collect()
+}
+
+#[derive(Debug, Serialize)]
+pub struct DemoResult {
+    pub schema_version: &'static str,
+    pub classification: &'static str,
+    pub valid_order_id: Option<u64>,
+    pub valid_order_filled: bool,
+    pub invalid_order_rejected: bool,
+    pub starting_capital: Money,
+    pub final_cash_balance: Money,
+    pub realized_pnl: Money,
+    pub cumulative_fees: Money,
+    pub reserved_funds: Money,
+    pub available_funds: Money,
+    pub equity: Option<Money>,
+    pub unrealized_pnl: Option<Money>,
+    pub net_pnl: Option<Money>,
+    pub final_positions: Vec<OmsPosition>,
+    pub events: Vec<String>,
+}
+
+/// Result of the explicit offline feed demo. Contains the applied
+/// event count, the bound stream/instrument, and the computed book
+/// analytics from the normalizer state. All fields are optional/unknown;
+/// never fabricated zero.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfflineFeedDemoResult {
+    pub schema_version: &'static str,
+    pub classification: &'static str,
+    pub stream_id: String,
+    pub instrument_id: String,
+    pub applied_events: usize,
+    pub book_analytics: BookAnalyticsSnapshot,
+}
+
+#[derive(Debug, Clone)]
+pub struct EmergencyLockView {
+    pub canceled_order_ids: Vec<u64>,
+    pub unknown_order_ids: Vec<u64>,
+    pub emergency_locked: bool,
+    pub preserved_positions: Vec<OmsPosition>,
+    pub lock_path: String,
+    pub snapshot: AccountSnapshot,
+}
+
+/// Every normal UI/CLI/worker operation. Handled only by `ControlService`.
+#[derive(Debug, Clone)]
+pub enum ControlCommand {
+    ReadAccountSnapshot,
+    ReadCurrentSession,
+    StartSimulation,
+    PauseSimulation,
+    ResumeSimulation,
+    StopSimulation,
+    EngageEmergencyLock,
+    /// Cancel an active paper order through the OMS. Terminal or unknown
+    /// orders are rejected by the OMS; reservation release is OMS-owned.
+    CancelOrder {
+        order_id: u64,
+    },
+    /// Submit a controlled reduce-only exit (SELL bounded by confirmed
+    /// inventory). Permitted while the emergency latch is engaged.
+    SubmitReduceOnlyExit {
+        idempotency_key: String,
+        symbol: String,
+        price: Price,
+        qty: Qty,
+    },
+    /// Request an authorized emergency unlock (explicit local operator
+    /// boundary; the OMS re-validates reconciliation before clearing).
+    UnlockEmergency {
+        operator_authorized: bool,
+        reason: String,
+    },
+    ReadFinancialHistory {
+        limit: usize,
+    },
+    ReadRiskState,
+    ReadActivityAndAuditEvents {
+        limit: usize,
+    },
+    ValidateSimulationConfiguration {
+        proposed: Option<AppConfig>,
+    },
+    RunDemoScenario,
+    TickSimulation {
+        delta_ns: u64,
+        fixtures: Vec<FillFixture>,
+    },
+    /// Register validated offline instrument metadata (W04) with the
+    /// owned normalizer. Read-only w.r.t. OMS/ledger: no orders, no
+    /// positions, no risk-limit changes.
+    RegisterMarketInstrument {
+        metadata: RawInstrumentMetadata,
+    },
+    /// Apply a bounded batch of offline `SourceEvent`s (snapshot/delta/
+    /// trade) through the owned normalizer at the command `now_ms`.
+    /// Read-only w.r.t. OMS/ledger. Unregistered, stale, future,
+    /// crossed, or binding-conflicting events are rejected fail-closed.
+    ApplyMarketEvents {
+        events: Vec<SourceEvent>,
+    },
+    /// Read an immutable `GenerationSnapshot` at the command `now_ms`.
+    ReadGenerationSnapshot,
+    /// Run a bounded explicit offline feed demo: register an instrument,
+    /// apply a small deterministic sequence of snapshot/delta events via
+    /// the normalizer's public APIs, and return the resulting book
+    /// analytics populated from the normalizer state. No orders are
+    /// submitted; no OMS/ledger/risk state is mutated.
+    RunOfflineFeedDemo,
+    Replay(ReplayCommand),
+}
+
+#[derive(Debug)]
+pub enum ControlResponse {
+    Snapshot(AccountSnapshot),
+    Session(SessionState),
+    SimulationStarted {
+        session: SessionState,
+        snapshot: AccountSnapshot,
+    },
+    SimulationPaused {
+        session: SessionState,
+        snapshot: AccountSnapshot,
+    },
+    SimulationResumed {
+        session: SessionState,
+        snapshot: AccountSnapshot,
+    },
+    SimulationStopped {
+        session: SessionState,
+        snapshot: AccountSnapshot,
+    },
+    EmergencyLockEngaged(Box<EmergencyLockView>),
+    /// Signed-out emergency acknowledgement contains no financial information.
+    EmergencyAcknowledged { locked: bool },
+    ReduceOnlyExitSubmitted {
+        order_id: u64,
+        snapshot: AccountSnapshot,
+    },
+    OrderCanceled {
+        order_id: u64,
+        snapshot: AccountSnapshot,
+    },
+    EmergencyUnlocked {
+        snapshot: AccountSnapshot,
+    },
+    FinancialHistory(Box<FinancialHistory>),
+    RiskState(Box<RiskStateView>),
+    ActivityAndAudit(Box<ActivityAndAuditEvents>),
+    ConfigurationValidation(ConfigurationValidationView),
+    DemoScenario(Box<DemoResult>),
+    SimulatorTicked {
+        snapshot: AccountSnapshot,
+    },
+    MarketInstrumentRegistered {
+        snapshot: AccountSnapshot,
+    },
+    MarketEventsApplied {
+        applied: usize,
+        snapshot: AccountSnapshot,
+    },
+    GenerationSnapshot(Box<GenerationSnapshot>),
+    OfflineFeedDemo(Box<OfflineFeedDemoResult>),
+    Replay(Option<ReplayView>),
+}
+
+/// The authoritative owner of mutable financial state.
+pub struct ControlService {
+    config: AppConfig,
+    oms: OrderManager,
+    session: SessionState,
+    emergency_reconciled: bool,
+    /// Bounded offline market state (W11 normalizer, validated-metadata
+    /// mode). Empty/no marks at open; never seeded with a demo mark.
+    normalizer: Normalizer,
+    market_observations: HashMap<String, (BoundedPriceHistory, BoundedUpdateRate)>,
+    /// Exactly one `(stream_id, instrument_id)` per bound instrument.
+    mark_bindings: Vec<(String, String)>,
+    /// Bumps on every successful register/apply and on a batch failure
+    /// that applied a prefix or gap-invalidated a stream.
+    market_generation: u64,
+    activity: VecDeque<ControlEvent>,
+    event_sequence: u64,
+    generation: u64,
+    last_update_ms: u64,
+    demo_run_counter: u64,
+    dropped_event_count: u64,
+    event_sink: Option<SyncSender<ControlEvent>>,
+    replay: Option<replay_control::ActiveReplay>,
+    replay_run_id: u64,
+}
+
+impl ControlService {
+    pub fn open(config: AppConfig) -> Result<Self, AppError> {
+        validate_config(&config)?;
+        let session_id128 = config.risk.session_id;
+        let (session_id64, account_id) =
+            checked_identity_ids(session_id128).map_err(AppError::Config)?;
+
+        let data_path = Path::new(&config.data_dir);
+        reject_reparse_components(data_path)?;
+        fs::create_dir_all(data_path)?;
+
+        // The OMS journal acquires the writer lock before schema or account work.
+        let mut oms = OrderManager::open_blocked_on_error(
+            config.risk.clone(),
+            Some(PathBuf::from(&config.journal_path)),
+            session_id64,
+            account_id,
+            config.demo_capital,
+            SIM_START_NS,
+        )?;
+        oms.set_validated_fee_policy(config.paper_fee_policy);
+
+        // Validated-metadata mode from the start, with an empty registry:
+        // no instrument can yield a mark until explicitly registered.
+        // The issuer freshness bound can only narrow the risk config's
+        // bound, never exceed the 60 s hard maximum.
+        let issuer_max_mark_age_ms = config.risk.max_mark_age_ms.min(HARD_MAX_MARK_AGE_MS);
+        let normalizer = Normalizer::with_registry(
+            MarketDataConfig::new(issuer_max_mark_age_ms)?,
+            InstrumentRegistry::new(),
+        );
+
+        let mut svc = Self {
+            config,
+            oms,
+            session: SessionState::new(session_id128),
+            emergency_reconciled: false,
+            normalizer,
+            market_observations: HashMap::new(),
+            mark_bindings: Vec::new(),
+            market_generation: 0,
+            activity: VecDeque::new(),
+            event_sequence: 0,
+            generation: 0,
+            last_update_ms: current_timestamp_ms(),
+            demo_run_counter: 0,
+            dropped_event_count: 0,
+            event_sink: None,
+            replay: None,
+            replay_run_id: 0,
+        };
+
+        svc.reconcile_emergency(current_timestamp_ms())?;
+        svc.sync_session_gate();
+        Ok(svc)
+    }
+
+    pub fn config(&self) -> &AppConfig {
+        &self.config
+    }
+
+    pub fn account_id(&self) -> u64 {
+        self.oms.account_id()
+    }
+
+    pub fn session_state(&self) -> &SessionState {
+        &self.session
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn market_generation(&self) -> u64 {
+        self.market_generation
+    }
+
+    /// Explicit `(stream_id, instrument_id)` bindings, at most one stream
+    /// per instrument. Read-only clone.
+    pub fn mark_bindings(&self) -> Vec<(String, String)> {
+        self.mark_bindings.clone()
+    }
+
+    /// Single fresh quote for an instrument from the owned normalizer state
+    /// (exactly one stream binding required). `None` when unbound, duplicated,
+    /// stale, future or missing.
+    fn quote_for(&self, symbol: &str, now_ms: u64) -> Option<MarketDataSnapshot> {
+        let mut streams = self.mark_bindings.iter().filter(|(_, instrument)| instrument == symbol);
+        let (stream, _) = streams.next()?;
+        if streams.next().is_some() {
+            return None;
+        }
+        let mark = self.normalizer.usable_mark_at(stream, symbol, now_ms)?;
+        Some(MarketDataSnapshot {
+            instrument_id: symbol.to_string(),
+            bid: mark.bid()?,
+            ask: mark.ask()?,
+            timestamp_ms: mark.source_time_ms(),
+        })
+    }
+
+    /// Earliest freshness deadline over bound marks:
+    /// `source_time_ms + issuer max_mark_age_ms` (checked). `None` when
+    /// no bound mark is stored.
+    pub fn freshness_deadline_ms(&self) -> Option<u64> {
+        self.freshness_deadline_from(0)
+    }
+
+    fn freshness_deadline_from(&self, now_ms: u64) -> Option<u64> {
+        self.mark_bindings.iter().filter_map(|(stream, instrument)| {
+            let mark = self.normalizer.mark(stream, instrument)?;
+            mark.source_time_ms().checked_add(mark.max_mark_age_ms())
+        }).filter(|deadline| *deadline >= now_ms).min()
+    }
+
+    /// Read-only view of the owned OMS. Mutation requires `&mut` access
+    /// that only the service itself holds internally; external callers
+    /// must use commands.
+    pub fn order_manager(&self) -> &OrderManager {
+        &self.oms
+    }
+
+    fn emergency_locked(&self) -> bool {
+        self.oms.risk_engine().is_emergency_locked()
+            || self.oms.journal().map_or(false, |j| j.load_emergency_lock().unwrap_or(true))
+            || check_emergency_lock(Path::new(&self.config.emergency_lock_path)).unwrap_or(true)
+    }
+
+    fn reconcile_emergency(&mut self, now_ms: u64) -> Result<(), AppError> {
+        if !self.emergency_reconciled && !self.oms.is_recovery_blocked() && self.emergency_locked() {
+            self.engage_emergency_lock(now_ms)?;
+        }
+        Ok(())
+    }
+
+    fn push_activity(
+        &mut self,
+        kind: ControlEventKind,
+        title: String,
+        detail: Option<String>,
+        critical: bool,
+        now_ms: u64,
+    ) {
+        self.event_sequence += 1;
+        self.generation += 1;
+        self.last_update_ms = now_ms;
+        let event = ControlEvent {
+            sequence: self.event_sequence,
+            timestamp_ms: now_ms,
+            kind,
+            title,
+            detail,
+            critical,
+        };
+        if self.activity.len() >= MAX_ACTIVITY_EVENTS {
+            self.activity.pop_front();
+        }
+        self.activity.push_back(event.clone());
+        if let Some(tx) = &self.event_sink {
+            if tx.try_send(event).is_err() {
+                // Bounded channel: never block the authoritative owner.
+                // The event remains in the retained activity log and, for
+                // emergency actions, in the journal audit trail.
+                self.dropped_event_count += 1;
+            }
+        }
+    }
+
+    fn transition(&mut self, to: SessionStatus, reason: Option<String>) -> Result<(), AppError> {
+        self.session
+            .transition_to(to, reason)
+            .map_err(transition_err)?;
+        self.sync_session_gate();
+        Ok(())
+    }
+
+    /// Mirrors the authoritative offline application lifecycle into the OMS
+    /// session gate: risk-increasing admission is possible only while the
+    /// simulation session is genuinely Running. Provider-specific exchange
+    /// session verification remains a future market-session-service
+    /// integration; no user flag can override this mapping.
+    fn sync_session_gate(&mut self) {
+        let status = match self.session.status {
+            SessionStatus::Running => risk_engine::SessionStatus::Open,
+            _ => risk_engine::SessionStatus::Closed,
+        };
+        self.oms.set_session_status(status);
+    }
+
+    /// W14 validated valuation over the owned normalizer + explicit
+    /// bindings. `None` only when recovery is blocked; otherwise stale/
+    /// missing/duplicate/future/invalid/overflow coverage is expressed
+    /// inside `ValuedFinancialSummary` (aggregates `None`, never zero).
+    fn valued_summary(&self, now_ms: u64) -> Option<ValuedFinancialSummary> {
+        if self.oms.is_recovery_blocked() {
+            return None;
+        }
+        Some(self.oms.valued_financial_summary_with_normalizer(
+            &self.normalizer,
+            &self.mark_bindings,
+            now_ms,
+        ))
+    }
+
+    fn financial_summary(&self, now_ms: u64) -> Option<FinancialSummary> {
+        self.valued_summary(now_ms).map(|v| v.financial)
+    }
+
+    fn risk_status_string(
+        &self,
+        blocked: bool,
+        emergency: bool,
+        summary: &Option<FinancialSummary>,
+    ) -> String {
+        if blocked {
+            "recovery_blocked".to_string()
+        } else if emergency {
+            "emergency_locked".to_string()
+        } else if let Some(s) = summary {
+            if !s.positions.is_empty() && s.equity.is_none() {
+                "unknown_valuation".to_string()
+            } else {
+                "healthy".to_string()
+            }
+        } else {
+            "recovery_blocked".to_string()
+        }
+    }
+
+    fn data_freshness(
+        &self,
+        blocked: bool,
+        valued: &Option<ValuedFinancialSummary>,
+    ) -> DataFreshness {
+        if blocked {
+            return DataFreshness::Unknown;
+        }
+        let Some(v) = valued else {
+            return DataFreshness::Unknown;
+        };
+        if v.complete {
+            return DataFreshness::Fresh;
+        }
+        if v.position_valuations
+            .iter()
+            .any(|p| matches!(p.state, PositionValuationState::Stale { .. }))
+        {
+            DataFreshness::Stale
+        } else {
+            DataFreshness::Unknown
+        }
+    }
+
+    pub fn account_snapshot(&self, now_ms: u64) -> AccountSnapshot {
+        let blocked = self.oms.is_recovery_blocked();
+        let emergency = self.emergency_locked();
+        let valued = self.valued_summary(now_ms);
+        let summary = valued.as_ref().map(|v| v.financial.clone());
+
+        let positions: Vec<OmsPosition> = match &summary {
+            Some(s) => s
+                .positions
+                .iter()
+                .map(|p| OmsPosition {
+                    instrument_id: p.instrument_id.clone(),
+                    quantity: p.quantity,
+                    cost_basis: p.cost_basis,
+                    avg_price: p.avg_cost_price,
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+
+        let position_cost_basis: Option<Money> = summary.as_ref().and_then(|s| {
+            let total: i128 = s.positions.iter().map(|p| p.cost_basis.0 as i128).sum();
+            if total > i64::MAX as i128 || total < i64::MIN as i128 {
+                None
+            } else {
+                Some(Money(total as i64))
+            }
+        });
+
+        let flat = |f: fn(&FinancialSummary) -> Option<Money>| -> Option<Money> {
+            summary.as_ref().and_then(f)
+        };
+        let account_equity = flat(|s| s.equity);
+        let cash = flat(|s| Some(s.cash_balance));
+        let market_value = match (account_equity, cash) {
+            (Some(eq), Some(c)) => eq.checked_sub(c),
+            _ => None,
+        };
+
+        let storage_health = if blocked {
+            StorageHealth::Blocked
+        } else {
+            let sqlite = Path::new(&self.config.journal_path).with_extension("sqlite");
+            if sqlite.exists() || Path::new(&self.config.journal_path).exists() {
+                StorageHealth::Healthy
+            } else {
+                StorageHealth::NoJournal
+            }
+        };
+
+        AccountSnapshot {
+            schema_version: SNAPSHOT_SCHEMA_VERSION.to_string(),
+            trading_classification: TRADING_CLASSIFICATION_SIMULATION_ONLY.to_string(),
+            account_id: self.oms.account_id(),
+            session_id: self.config.risk.session_id,
+            session_state: self.session.status,
+            generation: self.generation,
+            cash_balance: cash,
+            available_funds: flat(|s| Some(s.available_funds)),
+            reserved_funds: flat(|s| Some(s.reserved_funds)),
+            position_cost_basis: if blocked { None } else { position_cost_basis },
+            market_value,
+            account_equity,
+            realized_pnl: flat(|s| Some(s.realized_pnl)),
+            unrealized_pnl: flat(|s| s.unrealized_pnl),
+            net_pnl: flat(|s| s.net_pnl),
+            fees: flat(|s| Some(s.cumulative_fees)),
+            risk_status: self.risk_status_string(blocked, emergency, &summary),
+            emergency_lock: emergency,
+            storage_health,
+            recovery_state: if blocked {
+                RecoveryState::Blocked
+            } else {
+                RecoveryState::Ready
+            },
+            recovery_error: if blocked {
+                self.oms.recovery_error().map(|s| s.to_string())
+            } else {
+                None
+            },
+            last_update_ms: self.last_update_ms,
+            data_freshness: self.data_freshness(blocked, &valued),
+            starting_capital: if blocked {
+                None
+            } else {
+                summary.as_ref().map(|s| s.starting_capital)
+            },
+            positions,
+        }
+    }
+
+    /// Immutable generation snapshot at `now_ms`: account view, W14
+    /// per-position valuations, bindings, and freshness deadline from
+    /// one coherent service state. The returned value is owned and
+    /// never mutated by later service changes.
+    pub fn generation_snapshot(&self, now_ms: u64) -> GenerationSnapshot {
+        let valued = self.valued_summary(now_ms);
+        let account = self.account_snapshot(now_ms);
+        let (complete, position_valuations) = match &valued {
+            Some(v) => (v.complete, v.position_valuations.clone()),
+            None => (false, Vec::new()),
+        };
+        // Populate book analytics from the first bound instrument's normalizer state
+        let book_analytics = self
+            .mark_bindings
+            .iter()
+            .find_map(|(stream_id, instrument_id)| {
+                self.book_analytics(stream_id, instrument_id, now_ms)
+            });
+        let data_freshness = if self.mark_bindings.is_empty() {
+            DataFreshness::Unknown
+        } else {
+            let mut status = DataFreshness::Fresh;
+            for (stream, instrument) in &self.mark_bindings {
+                match self.normalizer.mark(stream, instrument).map(|mark| mark.quality_at(now_ms)) {
+                    Some(MarkQuality::Fresh) => {}
+                    Some(MarkQuality::Stale) => { status = DataFreshness::Stale; break; }
+                    _ => status = DataFreshness::Unknown,
+                }
+            }
+            status
+        };
+        GenerationSnapshot {
+            schema_version: SNAPSHOT_SCHEMA_VERSION.to_string(),
+            trading_classification: TRADING_CLASSIFICATION_SIMULATION_ONLY.to_string(),
+            generation: self.generation,
+            market_generation: self.market_generation,
+            generated_at_ms: now_ms,
+            freshness_deadline_ms: self.freshness_deadline_from(now_ms),
+            data_freshness,
+            complete,
+            mark_bindings: self.mark_bindings.clone(),
+            position_valuations,
+            book_analytics,
+            account,
+        }
+    }
+
+    /// Cheap change poll for event-driven UIs: returns a fresh snapshot
+    /// when the service generation has advanced past `last_seen`, or
+    /// when `now_ms` has passed the freshness deadline (the returned
+    /// snapshot then shows stale/unknown valuation at `now_ms`).
+    pub fn poll_snapshot(&self, last_seen_generation: u64, now_ms: u64) -> Option<AccountSnapshot> {
+        let past_deadline = self
+            .freshness_deadline_ms()
+            .is_some_and(|deadline| now_ms > deadline);
+        if self.generation > last_seen_generation || past_deadline {
+            Some(self.account_snapshot(now_ms))
+        } else {
+            None
+        }
+    }
+
+    fn check_not_blocked(&self) -> Result<(), AppError> {
+        if self.oms.is_recovery_blocked() {
+            return Err(AppError::Oms(oms::OmsError::RecoveryBlocked(
+                self.oms
+                    .recovery_error()
+                    .unwrap_or("recovery failed")
+                    .to_string(),
+            )));
+        }
+        Ok(())
+    }
+
+    fn start_simulation(&mut self, now_ms: u64) -> Result<ControlResponse, AppError> {
+        if self.emergency_locked() {
+            return Err(AppError::EmergencyLock);
+        }
+        self.check_not_blocked()?;
+        self.transition(SessionStatus::Starting, None)?;
+        self.transition(SessionStatus::Running, None)?;
+        self.push_activity(
+            ControlEventKind::SimulationStarted,
+            "Simulation started".to_string(),
+            Some(format!("account_id={}", self.oms.account_id())),
+            false,
+            now_ms,
+        );
+        Ok(ControlResponse::SimulationStarted {
+            session: self.session.clone(),
+            snapshot: self.account_snapshot(now_ms),
+        })
+    }
+
+    fn pause_simulation(&mut self, now_ms: u64) -> Result<ControlResponse, AppError> {
+        self.transition(SessionStatus::Paused, None)?;
+        self.push_activity(
+            ControlEventKind::SimulationPaused,
+            "Simulation paused".to_string(),
+            None,
+            false,
+            now_ms,
+        );
+        Ok(ControlResponse::SimulationPaused {
+            session: self.session.clone(),
+            snapshot: self.account_snapshot(now_ms),
+        })
+    }
+
+    fn resume_simulation(&mut self, now_ms: u64) -> Result<ControlResponse, AppError> {
+        // Defense in depth: a latched emergency must never be reopened by a
+        // resume, even though tick/submit paths also check the latch.
+        if self.emergency_locked() {
+            return Err(AppError::EmergencyLock);
+        }
+        self.transition(SessionStatus::Running, None)?;
+        self.push_activity(
+            ControlEventKind::SimulationResumed,
+            "Simulation resumed".to_string(),
+            None,
+            false,
+            now_ms,
+        );
+        Ok(ControlResponse::SimulationResumed {
+            session: self.session.clone(),
+            snapshot: self.account_snapshot(now_ms),
+        })
+    }
+
+    fn stop_simulation(&mut self, now_ms: u64) -> Result<ControlResponse, AppError> {
+        match self.session.status {
+            SessionStatus::Idle => Ok(ControlResponse::SimulationStopped {
+                session: self.session.clone(),
+                snapshot: self.account_snapshot(now_ms),
+            }),
+            SessionStatus::Running | SessionStatus::Paused | SessionStatus::Faulted => {
+                if self.session.status == SessionStatus::Faulted {
+                    self.transition(SessionStatus::Idle, None)?;
+                } else {
+                    self.transition(SessionStatus::Stopping, None)?;
+                    self.transition(SessionStatus::Idle, None)?;
+                }
+                self.push_activity(
+                    ControlEventKind::SimulationStopped,
+                    "Simulation stopped".to_string(),
+                    None,
+                    false,
+                    now_ms,
+                );
+                Ok(ControlResponse::SimulationStopped {
+                    session: self.session.clone(),
+                    snapshot: self.account_snapshot(now_ms),
+                })
+            }
+            other => Err(AppError::InvalidTransition(format!(
+                "cannot stop simulation from {:?}",
+                other
+            ))),
+        }
+    }
+
+    fn engage_emergency_lock(&mut self, now_ms: u64) -> Result<ControlResponse, AppError> {
+        // OMS emergency stop is authoritative: cancels pending orders
+        // (positions preserved, INV-4), engages the risk-engine lock, and
+        // persists risk+audit state. The file lock mirrors it for other
+        // processes. Critical path publishes immediately.
+        let report = match self.oms.emergency_stop(current_timestamp_ns()) {
+            Ok(report) => report,
+            Err(error) => {
+                // The independent interlock remains available even when OMS
+                // recovery or cancellation cannot complete. Never claim that
+                // cancellation was confirmed after this fallback.
+                let durable = request_emergency_stop(&self.config);
+                let mirror = engage_emergency_lock(Path::new(&self.config.emergency_lock_path));
+                if let Err(latch_error) = durable.and(mirror) {
+                    return Err(AppError::Internal(format!(
+                        "emergency stop failed: {error}; fallback interlock failed: {latch_error}"
+                    )));
+                }
+                return Err(error.into());
+            }
+        };
+        engage_emergency_lock(Path::new(&self.config.emergency_lock_path))?;
+        self.emergency_reconciled = true;
+        self.push_activity(
+            ControlEventKind::EmergencyLockEngaged,
+            "Emergency lock engaged".to_string(),
+            Some(
+                "Pending simulated orders canceled; positions preserved; new orders blocked."
+                    .to_string(),
+            ),
+            true,
+            now_ms,
+        );
+        let snapshot = self.account_snapshot(now_ms);
+        Ok(ControlResponse::EmergencyLockEngaged(Box::new(
+            EmergencyLockView {
+                canceled_order_ids: report.canceled_order_ids,
+                unknown_order_ids: report.unknown_order_ids,
+                emergency_locked: report.emergency_locked,
+                preserved_positions: report.preserved_positions,
+                lock_path: self.config.emergency_lock_path.clone(),
+                snapshot,
+            },
+        )))
+    }
+
+    /// Authoritative cancellation: the OMS validates the order identity and
+    /// state, performs the cancellation, releases the remaining reservation
+    /// durably, and only then is success reported. Failures propagate
+    /// unchanged; the reservation is never released on a failed cancel.
+    fn cancel_order(&mut self, order_id: u64, now_ms: u64) -> Result<ControlResponse, AppError> {
+        self.check_not_blocked()?;
+        self.oms
+            .cancel_order(order_id, now_ms.saturating_mul(1_000_000))?;
+        Ok(ControlResponse::OrderCanceled {
+            order_id,
+            snapshot: self.account_snapshot(now_ms),
+        })
+    }
+
+    /// Submit a bounded reduce-only exit through the OMS. Allowed while the
+    /// emergency latch is engaged (risk-reducing only); inventory, rate and
+    /// market-mark guards still apply. Ordinary strategy orders stay blocked.
+    fn submit_reduce_only_exit(
+        &mut self,
+        idempotency_key: String,
+        symbol: String,
+        price: Price,
+        qty: Qty,
+        now_ms: u64,
+    ) -> Result<ControlResponse, AppError> {
+        self.check_not_blocked()?;
+        let quote = self.quote_for(&symbol, now_ms);
+        let order_id = self.oms.submit_reduce_only_exit(
+            &idempotency_key,
+            symbol,
+            price,
+            qty,
+            quote.as_ref(),
+            now_ms.saturating_mul(1_000_000),
+            now_ms,
+        )?;
+        self.push_activity(
+            ControlEventKind::ReduceOnlyExitSubmitted,
+            "Reduce-only exit submitted".to_string(),
+            Some(format!("order={} key={}", order_id, idempotency_key)),
+            true,
+            now_ms,
+        );
+        Ok(ControlResponse::ReduceOnlyExitSubmitted {
+            order_id,
+            snapshot: self.account_snapshot(now_ms),
+        })
+    }
+
+    /// Authorized emergency unlock: the durable OMS/journal latch is cleared
+    /// first (with audit), then the file mirror. Any failure leaves the
+    /// restrictions in place. Unlock never resumes strategies or submits orders.
+    fn unlock_emergency(
+        &mut self,
+        operator_authorized: bool,
+        reason: String,
+        now_ms: u64,
+        still_authorized: &dyn Fn() -> bool,
+    ) -> Result<ControlResponse, AppError> {
+        self.check_not_blocked()?;
+        let auth = UnlockAuthorization {
+            operator_authorized,
+            // The OMS re-validates the actual financial state before clearing.
+            financial_state_reconciled: true,
+        };
+        self.oms.unlock_emergency_if(&auth, &reason, still_authorized)?;
+        self.emergency_reconciled = false;
+        if let Err(error) = disengage_emergency_lock(Path::new(&self.config.emergency_lock_path)) {
+            // The mirror remains a stop signal. Restore the OMS latch so an
+            // incomplete unlock also remains locked across restart.
+            self.oms.engage_emergency_lock()?;
+            return Err(error);
+        }
+        if !still_authorized() {
+            // Authorization may be revoked during the commit or mirror removal.
+            // Restore the durable latch before any subsequent entry admission.
+            let mirror = engage_emergency_lock(Path::new(&self.config.emergency_lock_path));
+            let durable = self.oms.engage_emergency_lock();
+            durable?;
+            mirror?;
+            return Err(auth::AuthError::Failed.into());
+        }
+        self.push_activity(
+            ControlEventKind::EmergencyUnlocked,
+            "Emergency lock released".to_string(),
+            Some(reason),
+            true,
+            now_ms,
+        );
+        Ok(ControlResponse::EmergencyUnlocked {
+            snapshot: self.account_snapshot(now_ms),
+        })
+    }
+
+    /// Explicitly register validated offline instrument metadata.
+    /// Read-only w.r.t. OMS/ledger/risk limits.
+    fn register_market_instrument(
+        &mut self,
+        raw: RawInstrumentMetadata,
+        now_ms: u64,
+    ) -> Result<ControlResponse, AppError> {
+        let metadata = InstrumentMetadata::new(raw)?;
+        let instrument_id = metadata.instrument_id().to_string();
+        self.normalizer.register_instrument(metadata)?;
+        self.market_generation += 1;
+        self.push_activity(
+            ControlEventKind::MarksUpdated,
+            "Market instrument registered".to_string(),
+            Some(format!("instrument={}", instrument_id)),
+            false,
+            now_ms,
+        );
+        Ok(ControlResponse::MarketInstrumentRegistered {
+            snapshot: self.account_snapshot(now_ms),
+        })
+    }
+
+    /// Commit bindings for an applied event prefix (exactly one stream
+    /// per instrument; conflict was pre-scanned before any application).
+    fn commit_bindings_for(&mut self, events: &[SourceEvent]) {
+        for event in events {
+            let binding = (
+                event.stream_id().to_string(),
+                event.instrument_id().to_string(),
+            );
+            if !self.mark_bindings.contains(&binding)
+                && !self
+                    .mark_bindings
+                    .iter()
+                    .any(|(_, instrument)| instrument == &binding.1)
+            {
+                self.mark_bindings.push(binding);
+            }
+        }
+    }
+
+    /// Forward accepted, authorized, validated marks to OMS observation.
+    ///
+    /// Authorization here means: the events were accepted by the owned
+    /// normalizer, their one-stream-per-instrument bindings are
+    /// committed, the service is not recovery-blocked, and no emergency
+    /// lock is already engaged (otherwise observation is skipped; the
+    /// marks remain in the normalizer for valuation display). The valued
+    /// summary is recomputed over all bindings at `now_ms` and handed to
+    /// `oms.observe_validated_marks`, which no-ops on `Unknown` coverage
+    /// and, on a complete MTM/cost breach, durably persists peak+lock
+    /// before canceling pending orders (persist failure propagates and
+    /// blocks; nothing is canceled). On breach this service additionally
+    /// engages the file-lock mirror (W06 two-phase pattern) and publishes
+    /// a critical activity event.
+    fn observe_validated_marks_after_apply(&mut self, now_ms: u64) -> Result<(), AppError> {
+        if self.oms.is_recovery_blocked()
+            || self.emergency_locked()
+            || self.oms.risk_engine().is_emergency_locked()
+        {
+            return Ok(());
+        }
+        let outcome = self.oms.observe_normalized_market(
+            &self.normalizer,
+            &self.mark_bindings,
+            now_ms,
+        )?;
+        if matches!(
+            outcome,
+            ObservationOutcome::Complete {
+                breached: true,
+                ..
+            }
+        ) {
+            engage_emergency_lock(Path::new(&self.config.emergency_lock_path))?;
+            self.emergency_reconciled = true;
+            self.push_activity(
+                ControlEventKind::EmergencyLockEngaged,
+                "Emergency lock engaged".to_string(),
+                Some(
+                    "Validated drawdown breach; OMS persisted peak+lock and canceled pending orders, positions preserved; new orders blocked."
+                        .to_string(),
+                ),
+                true,
+                now_ms,
+            );
+        }
+        Ok(())
+    }
+
+    /// Apply a bounded batch of offline events through the owned
+    /// normalizer at `now_ms`. This never submits orders or moves
+    /// cash/positions. Batch binding conflicts and bound violations are
+    /// rejected before any application; a mid-batch normalizer rejection
+    /// stops the batch, commits bindings only for the applied prefix,
+    /// bumps the market generation if state may have changed (prefix
+    /// applied or a sequence gap invalidated a stream), and returns the
+    /// error. Remaining events in the batch are not applied.
+    /// Observe after each accepted update so a later event in the same
+    /// batch cannot hide a peak or drawdown. Persistence errors stop the batch.
+    fn apply_market_events(
+        &mut self,
+        events: Vec<SourceEvent>,
+        now_ms: u64,
+    ) -> Result<ControlResponse, AppError> {
+        if events.is_empty() {
+            return Err(AppError::Config(
+                "market event batch must not be empty".to_string(),
+            ));
+        }
+        if events.len() > MAX_MARKET_EVENTS_PER_BATCH {
+            return Err(AppError::Config(format!(
+                "market event batch {} exceeds bound {}",
+                events.len(),
+                MAX_MARKET_EVENTS_PER_BATCH
+            )));
+        }
+        // Pre-scan: at most one stream per instrument across existing
+        // bindings and this batch; total bindings bounded.
+        let mut planned: Vec<(String, String)> = self.mark_bindings.clone();
+        for event in &events {
+            let stream_id = event.stream_id().to_string();
+            let instrument_id = event.instrument_id().to_string();
+            if let Some((bound_stream, _)) = planned
+                .iter()
+                .find(|(_, instrument)| instrument == &instrument_id)
+            {
+                if bound_stream != &stream_id {
+                    return Err(AppError::Config(format!(
+                        "instrument {} already bound to stream {}; refusing second stream {}",
+                        instrument_id, bound_stream, stream_id
+                    )));
+                }
+            } else {
+                if planned.len() >= MAX_MARK_BINDINGS {
+                    return Err(AppError::Config(format!(
+                        "mark binding bound {} exceeded",
+                        MAX_MARK_BINDINGS
+                    )));
+                }
+                planned.push((stream_id, instrument_id));
+            }
+        }
+        let total = events.len();
+        let mut applied = 0;
+        for event in events {
+            match self.normalizer.normalize(event.clone(), now_ms) {
+                Ok(_) => {
+                    self.commit_bindings_for(std::slice::from_ref(&event));
+                    self.record_market_observation(&event);
+                    if applied == 0 {
+                        self.market_generation += 1;
+                    }
+                    applied += 1;
+                    self.observe_validated_marks_after_apply(now_ms)?;
+                }
+                Err(err) => {
+                    let gap_invalidated =
+                        matches!(err, market_data::MarketDataError::SequenceGap { .. });
+                    if gap_invalidated {
+                        self.market_observations.remove(event.instrument_id().as_str());
+                    }
+                    if applied == 0 && gap_invalidated {
+                        self.market_generation += 1;
+                    }
+                    if applied != 0 || gap_invalidated {
+                        self.push_activity(
+                            ControlEventKind::MarksUpdated,
+                            "Market events partially applied".to_string(),
+                            Some(format!("applied={applied}/{total} error={err}")),
+                            false,
+                            now_ms,
+                        );
+                    }
+                    return Err(AppError::MarketData(err));
+                }
+            }
+        }
+        self.push_activity(
+            ControlEventKind::MarksUpdated,
+            "Market events applied".to_string(),
+            Some(format!("applied={applied}")),
+            false,
+            now_ms,
+        );
+        Ok(ControlResponse::MarketEventsApplied {
+            applied,
+            snapshot: self.account_snapshot(now_ms),
+        })
+    }
+
+    /// Explicit-demo-only market snapshot: registers `DEMO_SYMBOL`
+    /// (Synthetic, tick 1 paise, lot 1) if absent and applies a labeled
+    /// two-sided demo snapshot on `DEMO_MARKET_STREAM_ID` at
+    /// `now_ms`, so the demo scenario's valuation flows through the
+    /// same W14 checked path as offline observations. Never called at
+    /// open or from any non-demo path. The midpoint equals the demo fill price.
+    fn apply_explicit_demo_market_snapshot(&mut self, now_ms: u64) -> Result<(), AppError> {
+        if let Some((stream_id, _)) = self
+            .mark_bindings
+            .iter()
+            .find(|(_, instrument)| instrument == DEMO_SYMBOL)
+        {
+            if stream_id != DEMO_MARKET_STREAM_ID {
+                return Err(AppError::Internal(format!(
+                    "demo symbol already bound to stream {}; explicit demo snapshot refused",
+                    stream_id
+                )));
+            }
+        }
+        let instrument_id = InstrumentId::new(DEMO_SYMBOL)?;
+        if self
+            .normalizer
+            .instrument_registry()
+            .get(&instrument_id)
+            .is_none()
+        {
+            let metadata = InstrumentMetadata::new(RawInstrumentMetadata {
+                instrument_id: instrument_id.clone(),
+                source_class: SourceClass::Synthetic,
+                tick_size_paise: 1,
+                lot_size_shares: 1,
+                lower_circuit_paise: None,
+                upper_circuit_paise: None,
+                valid_from_ms: 0,
+                valid_until_ms: None,
+            })?;
+            self.normalizer.register_instrument(metadata)?;
+        }
+        let event = SourceEvent::Snapshot(RawSnapshot {
+            stream_id: StreamId::new(DEMO_MARKET_STREAM_ID)?,
+            instrument_id,
+            source_class: SourceClass::Synthetic,
+            sequence: None,
+            source_time_ms: now_ms,
+            bids: vec![PriceLevelInput {
+                price_paise: 2499_99,
+                qty_shares: 100,
+            }],
+            asks: vec![PriceLevelInput {
+                price_paise: 2500_01,
+                qty_shares: 100,
+            }],
+            last_trade: None,
+        });
+        self.apply_market_events(vec![event], now_ms)?;
+        Ok(())
+    }
+
+    fn run_demo_scenario(
+        &mut self,
+        now_ms: u64,
+        still_authorized: &dyn Fn() -> bool,
+    ) -> Result<ControlResponse, AppError> {
+        match self.session.status {
+            SessionStatus::Running => {}
+            SessionStatus::Paused => {
+                return Err(AppError::InvalidTransition(
+                    "simulation paused; resume before running scenario".to_string(),
+                ))
+            }
+            other => {
+                return Err(AppError::InvalidTransition(format!(
+                    "start simulation before running scenario (state: {:?})",
+                    other
+                )))
+            }
+        }
+        if self.emergency_locked() {
+            return Err(AppError::EmergencyLock);
+        }
+        self.check_not_blocked()?;
+
+        self.demo_run_counter += 1;
+        let run = self.demo_run_counter;
+        let account_id = self.oms.account_id();
+        let mut step_events: Vec<String> = Vec::new();
+
+        let result = (|| -> Result<DemoResult, AppError> {
+            let mut results = DemoResult {
+                schema_version: SNAPSHOT_SCHEMA_VERSION,
+                classification: TRADING_CLASSIFICATION_SIMULATION_ONLY,
+                valid_order_id: None,
+                valid_order_filled: false,
+                invalid_order_rejected: false,
+                starting_capital: self.config.demo_capital,
+                final_cash_balance: Money::ZERO,
+                realized_pnl: Money::ZERO,
+                cumulative_fees: Money::ZERO,
+                reserved_funds: Money::ZERO,
+                available_funds: Money::ZERO,
+                equity: None,
+                unrealized_pnl: None,
+                net_pnl: None,
+                final_positions: Vec::new(),
+                events: Vec::new(),
+            };
+            step_events.push("Demo scenario started".to_string());
+
+            self.apply_explicit_demo_market_snapshot(now_ms)?;
+            if !still_authorized() {
+                return Err(auth::AuthError::Failed.into());
+            }
+            let valid_key = format!("control-demo-valid-{}-{}", account_id, run);
+            let valid_order_id = self.oms.submit_order_validated(
+                &valid_key,
+                DEMO_SYMBOL.to_string(),
+                Side::Buy,
+                Price(2500_00),
+                Qty(100),
+                self.oms.simulator_clock(),
+                &self.normalizer,
+                &self.mark_bindings,
+                now_ms,
+            )?;
+            results.valid_order_id = Some(valid_order_id);
+            step_events.push(format!(
+                "Submitted valid order {} (idempotency key: {})",
+                valid_order_id, valid_key
+            ));
+
+            let fixture = FillFixture {
+                order_id: valid_order_id,
+                symbol: DEMO_SYMBOL.to_string(),
+                side: Side::Buy,
+                price: Price(2500_00),
+                qty: Qty(100),
+                fill_ratio: 1.0,
+                should_fill: true,
+                should_reject: false,
+            };
+            if !still_authorized() {
+                return Err(auth::AuthError::Failed.into());
+            }
+            self.oms.tick_simulator(100_000_000, &[fixture])?;
+            step_events.push("Simulator tick processed fill fixture".to_string());
+
+            let order = self
+                .oms
+                .get_order(valid_order_id)
+                .ok_or_else(|| AppError::Internal("valid order missing after fill".to_string()))?
+                .clone();
+            results.valid_order_filled = order.state == OrderState::Filled;
+            step_events.push(format!(
+                "Valid order {} filled: {}",
+                valid_order_id, results.valid_order_filled
+            ));
+
+            let invalid_key = format!("control-demo-invalid-{}-{}", account_id, run);
+            if !still_authorized() {
+                return Err(auth::AuthError::Failed.into());
+            }
+            let invalid_result = self.oms.submit_order_validated(
+                &invalid_key,
+                DEMO_SYMBOL.to_string(),
+                Side::Buy,
+                Price(2500_00),
+                Qty(10000),
+                self.oms.simulator_clock(),
+                &self.normalizer,
+                &self.mark_bindings,
+                now_ms,
+            );
+            results.invalid_order_rejected = invalid_result.is_err();
+            step_events.push(format!(
+                "Invalid order rejected: {}",
+                results.invalid_order_rejected
+            ));
+
+            self.observe_validated_marks_after_apply(now_ms)?;
+            let summary = self
+                .financial_summary(now_ms)
+                .ok_or_else(|| AppError::Internal("demo valuation unavailable".to_string()))?;
+            results.starting_capital = summary.starting_capital;
+            results.final_cash_balance = summary.cash_balance;
+            results.realized_pnl = summary.realized_pnl;
+            results.cumulative_fees = summary.cumulative_fees;
+            results.reserved_funds = summary.reserved_funds;
+            results.available_funds = summary.available_funds;
+            results.equity = summary.equity;
+            results.unrealized_pnl = summary.unrealized_pnl;
+            results.net_pnl = summary.net_pnl;
+            results.final_positions = summary
+                .positions
+                .iter()
+                .map(|p| OmsPosition {
+                    instrument_id: p.instrument_id.clone(),
+                    quantity: p.quantity,
+                    cost_basis: p.cost_basis,
+                    avg_price: p.avg_cost_price,
+                })
+                .collect();
+            step_events.push("Demo scenario completed".to_string());
+            results.events = step_events.clone();
+            Ok(results)
+        })();
+
+        match result {
+            Ok(r) => {
+                self.push_activity(
+                    ControlEventKind::DemoStep,
+                    "Simulation scenario completed".to_string(),
+                    Some(format!("valid_filled={}", r.valid_order_filled)),
+                    false,
+                    now_ms,
+                );
+                Ok(ControlResponse::DemoScenario(Box::new(r)))
+            }
+            Err(AppError::Auth(error)) => Err(error.into()),
+            Err(e) => {
+                let reason = e.to_string();
+                let _ = self
+                    .session
+                    .transition_to(SessionStatus::Faulted, Some(reason.clone()));
+                self.sync_session_gate();
+                self.push_activity(
+                    ControlEventKind::SimulationFaulted,
+                    "Simulation faulted".to_string(),
+                    Some(reason),
+                    true,
+                    now_ms,
+                );
+                Err(e)
+            }
+        }
+    }
+
+    /// Runs a bounded explicit offline feed demo: registers an instrument,
+    /// applies a small deterministic sequence of snapshot/delta events via
+    /// the regular market-event path, including protective risk observation.
+    fn run_offline_feed_demo(&mut self, now_ms: u64) -> Result<ControlResponse, AppError> {
+        if self.emergency_locked() {
+            return Err(AppError::EmergencyLock);
+        }
+        self.check_not_blocked()?;
+
+        // Demo instrument and stream identifiers
+        const DEMO_INSTRUMENT: &str = "TCS";
+        const DEMO_STREAM: &str = "offline-feed-demo";
+
+        // Register instrument metadata (Synthetic, tick 1 paise, lot 1)
+        let instrument_id = InstrumentId::new(DEMO_INSTRUMENT)?;
+        if self
+            .normalizer
+            .instrument_registry()
+            .get(&instrument_id)
+            .is_none()
+        {
+            let metadata = InstrumentMetadata::new(RawInstrumentMetadata {
+                instrument_id: instrument_id.clone(),
+                source_class: SourceClass::Synthetic,
+                tick_size_paise: 1,
+                lot_size_shares: 1,
+                lower_circuit_paise: None,
+                upper_circuit_paise: None,
+                valid_from_ms: 0,
+                valid_until_ms: None,
+            })?;
+            self.normalizer.register_instrument(metadata)?;
+        }
+
+        // Build a bounded deterministic event sequence using the fixture as base
+        // Event 1: Initial snapshot (from valid.json fixture structure)
+        let mut events: Vec<SourceEvent> = Vec::new();
+        let base_time = now_ms;
+        events.push(SourceEvent::Snapshot(RawSnapshot {
+            stream_id: StreamId::new(DEMO_STREAM)?,
+            instrument_id: instrument_id.clone(),
+            source_class: SourceClass::Synthetic,
+            sequence: Some(1),
+            source_time_ms: base_time,
+            bids: vec![PriceLevelInput {
+                price_paise: 2500_00,
+                qty_shares: 100,
+            }],
+            asks: vec![PriceLevelInput {
+                price_paise: 2500_05,
+                qty_shares: 80,
+            }],
+            last_trade: None,
+        }));
+
+        // Event 2: Delta - improve bid
+        events.push(SourceEvent::Delta(RawDelta {
+            stream_id: StreamId::new(DEMO_STREAM)?,
+            instrument_id: instrument_id.clone(),
+            source_class: SourceClass::Synthetic,
+            sequence: Some(2),
+            source_time_ms: base_time,
+            bids: vec![PriceLevelInput {
+                price_paise: 2500_01,
+                qty_shares: 150,
+            }],
+            asks: vec![],
+        }));
+
+        // Event 3: Delta - improve ask
+        events.push(SourceEvent::Delta(RawDelta {
+            stream_id: StreamId::new(DEMO_STREAM)?,
+            instrument_id: instrument_id.clone(),
+            source_class: SourceClass::Synthetic,
+            sequence: Some(3),
+            source_time_ms: base_time,
+            bids: vec![],
+            asks: vec![PriceLevelInput {
+                price_paise: 2500_04,
+                qty_shares: 120,
+            }],
+        }));
+
+        // Event 4: Trade
+        events.push(SourceEvent::Trade(RawTrade {
+            stream_id: StreamId::new(DEMO_STREAM)?,
+            instrument_id: instrument_id.clone(),
+            source_class: SourceClass::Synthetic,
+            sequence: Some(4),
+            source_time_ms: base_time,
+            price_paise: 2500_02,
+            qty_shares: 50,
+        }));
+
+        let applied = events.len();
+        let mut next_sequence = match self.normalizer.stream_state(DEMO_STREAM, DEMO_INSTRUMENT) {
+            StreamStateView::ActiveSequenced { expected_next_seq } => expected_next_seq,
+            _ => 1,
+        };
+        for event in &mut events {
+            match event {
+                SourceEvent::Snapshot(snapshot) => snapshot.sequence = Some(next_sequence),
+                SourceEvent::Delta(delta) => delta.sequence = Some(next_sequence),
+                SourceEvent::Trade(trade) => trade.sequence = Some(next_sequence),
+            }
+            next_sequence = next_sequence.checked_add(1)
+                .ok_or_else(|| AppError::Internal("offline feed sequence exhausted".into()))?;
+        }
+        self.apply_market_events(events, now_ms)?;
+        let book_analytics = self.book_analytics(DEMO_STREAM, DEMO_INSTRUMENT, now_ms)
+            .unwrap_or_default();
+
+        self.push_activity(
+            ControlEventKind::MarksUpdated,
+            "Offline feed demo completed".to_string(),
+            Some(format!(
+                "instrument={} stream={} applied={}",
+                DEMO_INSTRUMENT, DEMO_STREAM, applied
+            )),
+            false,
+            now_ms,
+        );
+
+        Ok(ControlResponse::OfflineFeedDemo(Box::new(
+            OfflineFeedDemoResult {
+                schema_version: SNAPSHOT_SCHEMA_VERSION,
+                classification: TRADING_CLASSIFICATION_SIMULATION_ONLY,
+                stream_id: DEMO_STREAM.to_string(),
+                instrument_id: DEMO_INSTRUMENT.to_string(),
+                applied_events: applied,
+                book_analytics,
+            },
+        )))
+    }
+
+    fn record_market_observation(&mut self, event: &SourceEvent) {
+        let instrument = event.instrument_id().as_str();
+        let stream = event.stream_id().as_str();
+        let (history, update_rate) = self.market_observations.entry(instrument.to_owned())
+            .or_insert_with(|| (BoundedPriceHistory::new(), BoundedUpdateRate::new(1000)));
+        let now = event.source_time_ms();
+        let _ = update_rate.record(now);
+        if let Some(price) = self.normalizer.book(stream, instrument).and_then(|book| book.mid_price()) {
+            let _ = history.push(price, now);
+        }
+    }
+
+    fn book_analytics(
+        &self,
+        stream_id: &str,
+        instrument_id: &str,
+        now_ms: u64,
+    ) -> Option<BookAnalyticsSnapshot> {
+        let mark = self.normalizer.usable_mark_at(stream_id, instrument_id, now_ms)?;
+        let book = self.normalizer.book(stream_id, instrument_id)?;
+        let (history, update_rate) = self.market_observations.get(instrument_id)?;
+        let analytics = compute_book_analytics(book, history, update_rate);
+        Some(BookAnalyticsSnapshot {
+            best_bid_paise: mark.bid().map(|price| price.0),
+            best_ask_paise: mark.ask().map(|price| price.0),
+            source_class: Some(mark.source_class()),
+            sequence: mark.sequence(),
+            ..BookAnalyticsSnapshot::from(&analytics)
+        })
+    }
+
+    fn financial_history(&self, limit: usize, now_ms: u64) -> FinancialHistory {
+        let bounded = limit.clamp(1, MAX_HISTORY_ENTRIES);
+        let blocked = self.oms.is_recovery_blocked();
+        let (total, recent) = if blocked {
+            (0, Vec::new())
+        } else {
+            (self.oms.order_count(), self.oms.recent_orders(bounded))
+        };
+        let retained: Vec<FinancialHistoryEntry> = recent
+            .into_iter()
+            .map(|o| FinancialHistoryEntry {
+                order_id: o.order_id,
+                symbol: o.symbol.clone(),
+                side: format!("{:?}", o.side),
+                price: o.price,
+                qty: o.qty,
+                filled_qty: o.filled_qty,
+                state: o.state.as_str().to_string(),
+                reserved_capital: o.reserved_capital,
+                created_at_ns: o.created_at_ns,
+                updated_at_ns: o.updated_at_ns,
+            })
+            .collect();
+
+        let (starting, cash, realized, fees, positions) = if blocked {
+            (None, None, None, None, Vec::new())
+        } else {
+            let ledger = self.oms.ledger();
+            (
+                Some(ledger.starting_capital),
+                Some(ledger.cash_balance),
+                Some(ledger.realized_pnl),
+                Some(ledger.cumulative_fees),
+                self.oms.positions(),
+            )
+        };
+
+        FinancialHistory {
+            schema_version: SNAPSHOT_SCHEMA_VERSION.to_string(),
+            trading_classification: TRADING_CLASSIFICATION_SIMULATION_ONLY.to_string(),
+            account_id: self.oms.account_id(),
+            session_id: self.config.risk.session_id,
+            generated_at_ms: now_ms,
+            total_order_count: total,
+            entries: retained,
+            starting_capital: starting,
+            cash_balance: cash,
+            realized_pnl: realized,
+            cumulative_fees: fees,
+            positions,
+        }
+    }
+
+    fn risk_state_view(&self, now_ms: u64) -> RiskStateView {
+        let blocked = self.oms.is_recovery_blocked();
+        let emergency = self.emergency_locked();
+        let summary = self.financial_summary(now_ms);
+        let state = self.oms.risk_engine().get_session_state();
+        let known = |v: Money| -> Option<Money> {
+            if blocked {
+                None
+            } else {
+                Some(v)
+            }
+        };
+        RiskStateView {
+            schema_version: SNAPSHOT_SCHEMA_VERSION.to_string(),
+            trading_classification: TRADING_CLASSIFICATION_SIMULATION_ONLY.to_string(),
+            account_id: self.oms.account_id(),
+            session_id: self.config.risk.session_id,
+            emergency_lock: emergency,
+            recovery_blocked: blocked,
+            risk_status: self.risk_status_string(blocked, emergency, &summary),
+            cash_balance: known(state.cash_balance),
+            available_funds: if blocked {
+                None
+            } else {
+                state.available_funds()
+            },
+            reserved_funds: known(state.reserved_capital),
+            realized_pnl: known(state.realized_pnl),
+            daily_pnl: known(state.daily_pnl),
+            cumulative_fees: known(state.cumulative_fees),
+            max_peak_equity: known(state.max_peak_equity),
+            max_capital: self.config.risk.max_capital,
+            max_order_size: self.config.risk.max_order_size,
+            max_position_exposure: self.config.risk.max_position_exposure,
+            max_daily_loss: self.config.risk.max_daily_loss,
+            max_drawdown: self.config.risk.max_drawdown,
+            max_mtm_drawdown: self.config.risk.max_mtm_drawdown,
+            max_mark_age_ms: self.config.risk.max_mark_age_ms,
+            stale_data_threshold_ms: self.config.risk.stale_data_threshold_ms,
+            max_order_rate_per_sec: self.config.risk.max_order_rate_per_sec,
+            live_trading_enabled: self.config.risk.live_trading_enabled,
+            processed_decision_count: state.processed_idempotency_keys.len(),
+            positions_count: state.positions.len(),
+        }
+    }
+
+    fn validate_configuration(&self, proposed: &Option<AppConfig>) -> ConfigurationValidationView {
+        let mut errors = Vec::new();
+        let mut bound = true;
+        match proposed {
+            Some(p) => {
+                errors.extend(validate_config_errors(p));
+                if p.journal_path != self.config.journal_path
+                    || p.demo_capital != self.config.demo_capital
+                    || p.risk.session_id != self.config.risk.session_id
+                {
+                    bound = false;
+                    errors.push(
+                        "proposed configuration is not bound to the open control service account; open a new service for an isolated simulation"
+                            .to_string(),
+                    );
+                }
+                ConfigurationValidationView {
+                    schema_version: SNAPSHOT_SCHEMA_VERSION.to_string(),
+                    trading_classification: TRADING_CLASSIFICATION_SIMULATION_ONLY.to_string(),
+                    valid: errors.is_empty(),
+                    errors,
+                    live_trading_enabled: p.risk.live_trading_enabled,
+                    session_id: p.risk.session_id,
+                    bound_to_open_service: bound,
+                }
+            }
+            None => {
+                errors.extend(validate_config_errors(&self.config));
+                ConfigurationValidationView {
+                    schema_version: SNAPSHOT_SCHEMA_VERSION.to_string(),
+                    trading_classification: TRADING_CLASSIFICATION_SIMULATION_ONLY.to_string(),
+                    valid: errors.is_empty(),
+                    errors,
+                    live_trading_enabled: self.config.risk.live_trading_enabled,
+                    session_id: self.config.risk.session_id,
+                    bound_to_open_service: true,
+                }
+            }
+        }
+    }
+
+    pub fn handle_command(
+        &mut self,
+        command: ControlCommand,
+        now_ms: u64,
+    ) -> Result<ControlResponse, AppError> {
+        self.handle_command_if(command, now_ms, &|| true)
+    }
+
+    fn handle_command_if(
+        &mut self,
+        command: ControlCommand,
+        now_ms: u64,
+        still_authorized: &dyn Fn() -> bool,
+    ) -> Result<ControlResponse, AppError> {
+        if !matches!(&command, ControlCommand::EngageEmergencyLock) {
+            self.reconcile_emergency(now_ms)?;
+            if !still_authorized() {
+                return Err(auth::AuthError::Failed.into());
+            }
+        }
+        if self.replay.is_some() && matches!(
+            &command,
+            ControlCommand::StartSimulation
+                | ControlCommand::ResumeSimulation
+                | ControlCommand::SubmitReduceOnlyExit { .. }
+                | ControlCommand::RunDemoScenario
+                | ControlCommand::RunOfflineFeedDemo
+                | ControlCommand::TickSimulation { .. }
+                | ControlCommand::RegisterMarketInstrument { .. }
+                | ControlCommand::ApplyMarketEvents { .. }
+        ) {
+            return Err(AppError::InvalidTransition(
+                "this replay is data-only; close it before using other paper or market inputs".into(),
+            ));
+        }
+        let market_now_ms = self.replay_market_time().unwrap_or(now_ms);
+        match command {
+            ControlCommand::ReadAccountSnapshot => {
+                Ok(ControlResponse::Snapshot(self.account_snapshot(market_now_ms)))
+            }
+            ControlCommand::ReadCurrentSession => {
+                Ok(ControlResponse::Session(self.session.clone()))
+            }
+            ControlCommand::StartSimulation => self.start_simulation(now_ms),
+            ControlCommand::PauseSimulation => self.pause_simulation(now_ms),
+            ControlCommand::ResumeSimulation => self.resume_simulation(now_ms),
+            ControlCommand::StopSimulation => self.stop_simulation(now_ms),
+            ControlCommand::EngageEmergencyLock => self.engage_emergency_lock(now_ms),
+            ControlCommand::CancelOrder { order_id } => self.cancel_order(order_id, now_ms),
+            ControlCommand::SubmitReduceOnlyExit { idempotency_key, symbol, price, qty } => {
+                self.submit_reduce_only_exit(idempotency_key, symbol, price, qty, now_ms)
+            }
+            ControlCommand::UnlockEmergency { operator_authorized, reason } => {
+                self.unlock_emergency(operator_authorized, reason, now_ms, still_authorized)
+            }
+            ControlCommand::ReadFinancialHistory { limit } => Ok(
+                ControlResponse::FinancialHistory(Box::new(self.financial_history(limit, now_ms))),
+            ),
+            ControlCommand::ReadRiskState => Ok(ControlResponse::RiskState(Box::new(
+                self.risk_state_view(market_now_ms),
+            ))),
+            ControlCommand::ReadActivityAndAuditEvents { limit } => {
+                let bounded = limit.clamp(1, MAX_AUDIT_EVENTS_PER_READ);
+                let activity: Vec<ControlEvent> = self
+                    .activity
+                    .iter()
+                    .rev()
+                    .take(bounded)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect();
+                let audit_events: Vec<AuditEventView> = self
+                    .oms
+                    .audit_events(bounded)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|a| AuditEventView {
+                        id: a.id,
+                        event_type: a.event_type,
+                        payload: a.payload,
+                        classification: a.classification,
+                    })
+                    .collect();
+                Ok(ControlResponse::ActivityAndAudit(Box::new(
+                    ActivityAndAuditEvents {
+                        activity,
+                        audit_events,
+                        dropped_event_count: self.dropped_event_count,
+                    },
+                )))
+            }
+            ControlCommand::ValidateSimulationConfiguration { proposed } => Ok(
+                ControlResponse::ConfigurationValidation(self.validate_configuration(&proposed)),
+            ),
+            ControlCommand::RunDemoScenario => self.run_demo_scenario(now_ms, still_authorized),
+            ControlCommand::TickSimulation { delta_ns, fixtures } => {
+                if self.session.status == SessionStatus::Paused {
+                    return Err(AppError::InvalidTransition(
+                        "simulation paused; resume before ticking".to_string(),
+                    ));
+                }
+                if self.session.status != SessionStatus::Running {
+                    return Err(AppError::InvalidTransition(format!(
+                        "tick requires a running simulation (state: {:?})",
+                        self.session.status
+                    )));
+                }
+                if fixtures.len() > MAX_FIXTURES_PER_TICK {
+                    return Err(AppError::Config(format!(
+                        "tick fixture batch {} exceeds bound {}",
+                        fixtures.len(),
+                        MAX_FIXTURES_PER_TICK
+                    )));
+                }
+                if self.emergency_locked() {
+                    return Err(AppError::EmergencyLock);
+                }
+                self.oms.tick_simulator(delta_ns, &fixtures)?;
+                self.push_activity(
+                    ControlEventKind::SimulatorTick,
+                    "Simulator tick processed".to_string(),
+                    Some(format!("fixtures={}", fixtures.len())),
+                    false,
+                    now_ms,
+                );
+                Ok(ControlResponse::SimulatorTicked {
+                    snapshot: self.account_snapshot(now_ms),
+                })
+            }
+            ControlCommand::RegisterMarketInstrument { metadata } => {
+                self.register_market_instrument(metadata, now_ms)
+            }
+            ControlCommand::ApplyMarketEvents { events } => {
+                self.apply_market_events(events, now_ms)
+            }
+            ControlCommand::ReadGenerationSnapshot => Ok(ControlResponse::GenerationSnapshot(
+                Box::new(self.generation_snapshot(market_now_ms)),
+            )),
+            ControlCommand::RunOfflineFeedDemo => self.run_offline_feed_demo(now_ms),
+            ControlCommand::Replay(command) => self.handle_replay(command, still_authorized),
+        }
+    }
+
+    pub fn handle_command_now(
+        &mut self,
+        command: ControlCommand,
+    ) -> Result<ControlResponse, AppError> {
+        self.handle_command(command, current_timestamp_ms())
+    }
+}
+
+enum ActorMessage {
+    Command {
+        command: ControlCommand,
+        reply: SyncSender<Result<ControlResponse, AppError>>,
+    },
+    Shutdown,
+}
+
+/// Handle to the actor thread that solely owns a `ControlService`.
+/// `call` is bounded: it fails with `ChannelClosed` once the service
+/// thread has exited instead of blocking forever.
+pub struct ControlServiceHandle {
+    tx: SyncSender<ActorMessage>,
+}
+
+impl ControlServiceHandle {
+    pub fn call(&self, command: ControlCommand) -> Result<ControlResponse, AppError> {
+        let (reply_tx, reply_rx) = sync_channel(1);
+        self.tx
+            .send(ActorMessage::Command {
+                command,
+                reply: reply_tx,
+            })
+            .map_err(|_| AppError::ChannelClosed)?;
+        reply_rx.recv().map_err(|_| AppError::ChannelClosed)?
+    }
+
+    pub fn shutdown(&self) {
+        let _ = self.tx.send(ActorMessage::Shutdown);
+    }
+}
+
+pub type SpawnedControlService = (
+    ControlServiceHandle,
+    Receiver<ControlEvent>,
+    std::thread::JoinHandle<Result<(), AppError>>,
+);
+
+/// Spawn the control service on its own thread behind bounded channels.
+/// Returns the command handle, the event receiver (critical safety
+/// events arrive here immediately), and the thread join handle.
+pub fn spawn_control_service(config: AppConfig) -> Result<SpawnedControlService, AppError> {
+    validate_config(&config)?;
+    let (cmd_tx, cmd_rx) = sync_channel::<ActorMessage>(COMMAND_CHANNEL_CAPACITY);
+    let (event_tx, event_rx) = sync_channel::<ControlEvent>(EVENT_CHANNEL_CAPACITY);
+    let join = std::thread::spawn(move || {
+        let mut svc = ControlService::open(config)?;
+        svc.event_sink = Some(event_tx);
+        svc.push_activity(
+            ControlEventKind::ServiceOpened,
+            "Control service ready".to_string(),
+            None,
+            false,
+            current_timestamp_ms(),
+        );
+        loop {
+            match cmd_rx.recv_timeout(std::time::Duration::from_millis(MIN_UI_REFRESH_INTERVAL_MS)) {
+                Ok(ActorMessage::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,
+                Ok(ActorMessage::Command { command, reply }) => {
+                    let res = svc.handle_command(command, current_timestamp_ms());
+                    let _ = reply.send(res);
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    // On failure leave reconciliation pending. Commands surface the
+                    // same error, and the journal interlock still gates admission.
+                    let _ = svc.reconcile_emergency(current_timestamp_ms());
+                }
+            }
+        }
+        Ok(())
+    });
+    Ok((ControlServiceHandle { tx: cmd_tx }, event_rx, join))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn test_dir(tag: &str) -> PathBuf {
+        let mut base = std::env::temp_dir();
+        let unique = format!(
+            "hft-app-control-{}-{}-{:?}",
+            tag,
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        base.push(unique);
+        fs::create_dir_all(&base).unwrap();
+        base
+    }
+
+    fn test_config(dir: &Path) -> AppConfig {
+        let mut config = AppConfig::default();
+        config.data_dir = dir.to_string_lossy().to_string();
+        config.journal_path = format!("{}/journal.jsonl", dir.display());
+        config.emergency_lock_path = format!("{}/emergency.lock", dir.display());
+        config
+    }
+
+    fn offline_metadata(instrument: &str) -> RawInstrumentMetadata {
+        RawInstrumentMetadata {
+            instrument_id: InstrumentId::new(instrument).unwrap(),
+            source_class: SourceClass::Synthetic,
+            tick_size_paise: 1,
+            lot_size_shares: 1,
+            lower_circuit_paise: None,
+            upper_circuit_paise: None,
+            valid_from_ms: 0,
+            valid_until_ms: None,
+        }
+    }
+
+    fn offline_snapshot(
+        stream_id: &str,
+        instrument: &str,
+        source_time_ms: u64,
+        bid_paise: i64,
+    ) -> SourceEvent {
+        SourceEvent::Snapshot(RawSnapshot {
+            stream_id: StreamId::new(stream_id).unwrap(),
+            instrument_id: InstrumentId::new(instrument).unwrap(),
+            source_class: SourceClass::Synthetic,
+            sequence: None,
+            source_time_ms,
+            bids: vec![PriceLevelInput {
+                price_paise: bid_paise,
+                qty_shares: 100,
+            }],
+            asks: Vec::new(),
+            last_trade: None,
+        })
+    }
+
+    #[test]
+    fn test_config_validation_passes() {
+        let dir = test_dir("cfg-ok");
+        let config = test_config(&dir);
+        let path = dir.join("config.json");
+        save_config(&config, &path).unwrap();
+        assert!(load_config(&path).is_ok());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn desktop_account_config_resolves_all_paths_from_the_config_directory() {
+        let dir = test_dir("cfg-desktop-relative");
+        let path = dir.join("tide-desktop.json");
+        let config = AppConfig::default();
+        save_config(&config, &path).unwrap();
+        let legacy = load_config(&path).unwrap();
+        assert_eq!(legacy.journal_path, config.journal_path);
+        let desktop = load_desktop_account_config(&path).unwrap();
+        assert_eq!(Path::new(&desktop.data_dir), dir.join(&config.data_dir));
+        assert_eq!(Path::new(&desktop.journal_path), dir.join(&config.journal_path));
+        assert_eq!(Path::new(&desktop.emergency_lock_path), dir.join(&config.emergency_lock_path));
+        assert!(!desktop.risk.live_trading_enabled);
+        assert!(!Path::new(&desktop.journal_path).exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_config_validation_fails_on_live_trading() {
+        let dir = test_dir("cfg-live");
+        let mut config = test_config(&dir);
+        config.risk.live_trading_enabled = true;
+        let path = dir.join("config.json");
+        save_config(&config, &path).unwrap();
+        assert!(load_config(&path).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_config_validation_fails_on_missing_file() {
+        assert!(load_config(Path::new("nonexistent_config.json")).is_err());
+    }
+
+    #[test]
+    fn identity_valid_domain_derivation_unchanged() {
+        assert_eq!(derive_account_id_checked(1).unwrap(), 7179163421162001120);
+        assert_eq!(derive_account_id_checked(2).unwrap(), 4646201506935093709);
+        assert_eq!(derive_account_id_checked(777).unwrap(), 1094414126516838363);
+        assert_eq!(derive_account_id_checked(5).unwrap(), 7700560105411520951);
+        assert_eq!(checked_storage_session_id(1).unwrap(), 1);
+    }
+
+    #[test]
+    fn identity_rejects_zero_session() {
+        assert!(derive_account_id_checked(0).is_err());
+        let dir = test_dir("id-zero");
+        let mut config = test_config(&dir);
+        config.risk.session_id = 0;
+        let errors = validate_config_errors(&config);
+        assert!(errors.iter().any(|e| e.contains("must be non-zero")));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn identity_rejects_session_with_high_half() {
+        let colliding = 29847458893032750096u128;
+        let err = derive_account_id_checked(colliding).unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("exceeds u64 stored identity domain"));
+        let dir = test_dir("id-hi");
+        let mut config = test_config(&dir);
+        config.risk.session_id = (1u128 << 64) | 5;
+        assert!(ControlService::open(config).is_err());
+        assert!(!dir.join("journal.sqlite").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn identity_rejects_derived_account_above_i64() {
+        let err = derive_account_id_checked(42).unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("derives account_id 14216130040228855828"));
+        let dir = test_dir("id-topbit");
+        let mut config = test_config(&dir);
+        config.risk.session_id = 42;
+        assert!(ControlService::open(config).is_err());
+        assert!(!dir.join("journal.sqlite").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn identity_rejects_oms_clamp_collision_sessions() {
+        assert!(derive_account_id_checked(6359183157047340434).is_err());
+        assert!(derive_account_id_checked(13960766469387642820).is_err());
+        assert_eq!(
+            derive_account_id_checked(6359183157047340435).unwrap(),
+            4680480529341648234
+        );
+    }
+
+    #[test]
+    fn identity_open_valid_session_persists_and_reopens() {
+        let dir = test_dir("id-valid-open");
+        let mut config = test_config(&dir);
+        config.risk.session_id = 1;
+        let svc = ControlService::open(config.clone()).unwrap();
+        let snap = svc.account_snapshot(current_timestamp_ms());
+        assert_eq!(snap.account_id, 7179163421162001120);
+        assert_eq!(snap.session_id, 1);
+        drop(svc);
+        let svc = ControlService::open(config.clone()).unwrap();
+        assert_eq!(svc.account_id(), 7179163421162001120);
+        drop(svc);
+        let mut aliased = config;
+        aliased.risk.session_id = 1 | (1u128 << 64);
+        assert!(ControlService::open(aliased).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn generated_sessions_in_checked_domain() {
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..256 {
+            let session_id = generate_session_id();
+            assert_eq!(session_id >> 64, 0);
+            assert!(derive_account_id_checked(session_id).is_ok());
+            assert!(checked_storage_session_id(session_id).unwrap() <= i64::MAX as u64);
+            assert!(seen.insert(session_id));
+        }
+    }
+
+    #[test]
+    fn test_session_state_transitions_including_pause() {
+        let mut state = SessionState::new(1);
+        state.transition_to(SessionStatus::Starting, None).unwrap();
+        state.transition_to(SessionStatus::Running, None).unwrap();
+        state.transition_to(SessionStatus::Paused, None).unwrap();
+        assert_eq!(state.status, SessionStatus::Paused);
+        state.transition_to(SessionStatus::Running, None).unwrap();
+        state.transition_to(SessionStatus::Stopping, None).unwrap();
+        state.transition_to(SessionStatus::Idle, None).unwrap();
+        state.transition_to(SessionStatus::Starting, None).unwrap();
+        state.transition_to(SessionStatus::Running, None).unwrap();
+        state
+            .transition_to(SessionStatus::Faulted, Some("risk breach".to_string()))
+            .unwrap();
+        assert_eq!(state.fault_reason, Some("risk breach".to_string()));
+        state
+            .transition_to(SessionStatus::Recovering, None)
+            .unwrap();
+        state.transition_to(SessionStatus::Idle, None).unwrap();
+    }
+
+    #[test]
+    fn test_invalid_transitions_rejected() {
+        let mut state = SessionState::new(1);
+        assert!(state.transition_to(SessionStatus::Running, None).is_err());
+        assert!(state.transition_to(SessionStatus::Faulted, None).is_err());
+        assert!(state.transition_to(SessionStatus::Paused, None).is_err());
+    }
+
+    #[test]
+    fn test_emergency_lock_file_helpers() {
+        let dir = test_dir("lock");
+        let lock_path = dir.join("emergency.lock");
+        assert!(!check_emergency_lock(&lock_path).unwrap());
+        engage_emergency_lock(&lock_path).unwrap();
+        assert!(check_emergency_lock(&lock_path).unwrap());
+        disengage_emergency_lock(&lock_path).unwrap();
+        assert!(!check_emergency_lock(&lock_path).unwrap());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn snapshot_fresh_service_all_required_fields_known() {
+        let dir = test_dir("snap-fresh");
+        let config = test_config(&dir);
+        let now = current_timestamp_ms();
+        let svc = ControlService::open(config.clone()).unwrap();
+        let snap = svc.account_snapshot(now);
+        assert_eq!(snap.schema_version, "1.0");
+        assert_eq!(snap.trading_classification, "SIMULATION_ONLY");
+        assert_eq!(
+            snap.account_id,
+            derive_account_id_checked(config.risk.session_id).unwrap()
+        );
+        assert_eq!(snap.session_id, config.risk.session_id);
+        assert_eq!(snap.session_state, SessionStatus::Idle);
+        assert_eq!(snap.cash_balance, Some(config.demo_capital));
+        assert_eq!(snap.available_funds, Some(config.demo_capital));
+        assert_eq!(snap.reserved_funds, Some(Money::ZERO));
+        assert_eq!(snap.position_cost_basis, Some(Money::ZERO));
+        assert_eq!(snap.market_value, Some(Money::ZERO));
+        assert_eq!(snap.account_equity, Some(config.demo_capital));
+        assert_eq!(snap.realized_pnl, Some(Money::ZERO));
+        assert_eq!(snap.unrealized_pnl, Some(Money::ZERO));
+        assert_eq!(snap.net_pnl, Some(Money::ZERO));
+        assert_eq!(snap.fees, Some(Money::ZERO));
+        assert_eq!(snap.risk_status, "healthy");
+        assert!(!snap.emergency_lock);
+        assert_eq!(snap.storage_health, StorageHealth::Healthy);
+        assert_eq!(snap.recovery_state, RecoveryState::Ready);
+        assert!(snap.last_update_ms > 0);
+        assert_eq!(snap.data_freshness, DataFreshness::Fresh);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn snapshot_unknown_not_zero_when_recovery_blocked() {
+        let dir = test_dir("snap-blocked");
+        let config = test_config(&dir);
+        let now = current_timestamp_ms();
+        let _svc1 = ControlService::open(config.clone()).unwrap();
+        drop(_svc1);
+        // Same journal, different starting capital: OMS blocks recovery.
+        let mut mismatched = config.clone();
+        mismatched.demo_capital = Money(config.demo_capital.0 / 2);
+        let svc = ControlService::open(mismatched).unwrap();
+        assert!(svc.order_manager().is_recovery_blocked());
+        let snap = svc.account_snapshot(now);
+        assert_eq!(snap.recovery_state, RecoveryState::Blocked);
+        assert!(snap.recovery_error.is_some());
+        assert_eq!(snap.cash_balance, None);
+        assert_eq!(snap.available_funds, None);
+        assert_eq!(snap.account_equity, None);
+        assert_eq!(snap.net_pnl, None);
+        assert_eq!(snap.fees, None);
+        assert_eq!(snap.data_freshness, DataFreshness::Unknown);
+        assert_eq!(snap.risk_status, "recovery_blocked");
+        assert_eq!(snap.storage_health, StorageHealth::Blocked);
+        assert_eq!(format_money_option_inr(&snap.account_equity), "Unavailable");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn start_pause_resume_stop_lifecycle() {
+        let dir = test_dir("lifecycle");
+        let now = current_timestamp_ms();
+        let mut svc = ControlService::open(test_config(&dir)).unwrap();
+
+        // Pause from Idle is an invalid transition.
+        assert!(svc
+            .handle_command(ControlCommand::PauseSimulation, now)
+            .is_err());
+
+        match svc
+            .handle_command(ControlCommand::StartSimulation, now)
+            .unwrap()
+        {
+            ControlResponse::SimulationStarted { session, .. } => {
+                assert_eq!(session.status, SessionStatus::Running);
+            }
+            other => panic!(
+                "expected SimulationStarted, got {:?}",
+                std::mem::discriminant(&other)
+            ),
+        }
+        // Double start is rejected, not a second owner.
+        assert!(svc
+            .handle_command(ControlCommand::StartSimulation, now)
+            .is_err());
+
+        match svc
+            .handle_command(ControlCommand::PauseSimulation, now)
+            .unwrap()
+        {
+            ControlResponse::SimulationPaused { session, .. } => {
+                assert_eq!(session.status, SessionStatus::Paused);
+            }
+            _ => panic!("expected SimulationPaused"),
+        }
+        match svc
+            .handle_command(ControlCommand::ResumeSimulation, now)
+            .unwrap()
+        {
+            ControlResponse::SimulationResumed { session, .. } => {
+                assert_eq!(session.status, SessionStatus::Running);
+            }
+            _ => panic!("expected SimulationResumed"),
+        }
+        match svc
+            .handle_command(ControlCommand::StopSimulation, now)
+            .unwrap()
+        {
+            ControlResponse::SimulationStopped { session, .. } => {
+                assert_eq!(session.status, SessionStatus::Idle);
+            }
+            _ => panic!("expected SimulationStopped"),
+        }
+        // Stop from Idle is an idempotent no-op.
+        assert!(svc
+            .handle_command(ControlCommand::StopSimulation, now)
+            .is_ok());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pause_blocks_demo_and_tick_resume_allows_tick() {
+        let dir = test_dir("pause-blocks");
+        let now = current_timestamp_ms();
+        let mut svc = ControlService::open(test_config(&dir)).unwrap();
+        svc.handle_command(ControlCommand::StartSimulation, now)
+            .unwrap();
+        svc.handle_command(ControlCommand::PauseSimulation, now)
+            .unwrap();
+        assert!(svc
+            .handle_command(ControlCommand::RunDemoScenario, now)
+            .is_err());
+        assert!(matches!(
+            svc.handle_command(
+                ControlCommand::TickSimulation {
+                    delta_ns: 1_000_000,
+                    fixtures: vec![]
+                },
+                now
+            ),
+            Err(AppError::InvalidTransition(_))
+        ));
+        svc.handle_command(ControlCommand::ResumeSimulation, now)
+            .unwrap();
+        assert!(svc
+            .handle_command(
+                ControlCommand::TickSimulation {
+                    delta_ns: 1_000_000,
+                    fixtures: vec![]
+                },
+                now
+            )
+            .is_ok());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn demo_scenario_values_match_ledger_and_snapshot() {
+        let dir = test_dir("demo");
+        let config = test_config(&dir);
+        let mut svc = ControlService::open(config.clone()).unwrap();
+        let now = current_timestamp_ms();
+        svc.handle_command(ControlCommand::StartSimulation, now)
+            .unwrap();
+        let result = match svc
+            .handle_command(ControlCommand::RunDemoScenario, now)
+            .unwrap()
+        {
+            ControlResponse::DemoScenario(r) => r,
+            _ => panic!("expected DemoScenario"),
+        };
+        let expected_cash = config.demo_capital.0 - (2500_00 * 100 + 20 * 100);
+        assert!(result.valid_order_id.is_some());
+        assert!(result.valid_order_filled);
+        assert!(result.invalid_order_rejected);
+        assert_eq!(result.final_cash_balance.0, expected_cash);
+        assert_eq!(result.cumulative_fees.0, 2_000);
+        assert_eq!(result.realized_pnl.0, 0);
+        assert_eq!(result.final_positions.len(), 1);
+        assert_eq!(
+            result.final_positions[0].cost_basis.0,
+            2500_00 * 100 + 2_000
+        );
+        assert_eq!(result.equity, Some(Money(expected_cash + 2500_00 * 100)));
+        assert_eq!(result.unrealized_pnl, Some(Money(-2_000)));
+        assert_eq!(result.net_pnl, Some(Money(-2_000)));
+
+        let snap = svc.account_snapshot(now);
+        assert_eq!(snap.session_state, SessionStatus::Running);
+        assert_eq!(snap.cash_balance, Some(Money(expected_cash)));
+        assert_eq!(snap.position_cost_basis, Some(Money(2500_00 * 100 + 2_000)));
+        assert_eq!(snap.market_value, Some(Money(2500_00 * 100)));
+        assert_eq!(snap.fees, Some(Money(2_000)));
+        assert_eq!(snap.data_freshness, DataFreshness::Fresh);
+        assert_eq!(snap.positions.len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn snapshot_equity_unknown_when_validated_mark_stale() {
+        let dir = test_dir("snap-stale");
+        let now = current_timestamp_ms();
+        let mut svc = ControlService::open(test_config(&dir)).unwrap();
+        svc.handle_command(ControlCommand::StartSimulation, now)
+            .unwrap();
+        svc.handle_command(ControlCommand::RunDemoScenario, now)
+            .unwrap();
+
+        // Past the issuer deadline (source + min(risk max, 60s)):
+        // valuation unknown, never zero, freshness Stale.
+        let far_future = now + 10_000_000;
+        let stale = svc.account_snapshot(far_future);
+        assert_eq!(stale.account_equity, None);
+        assert_eq!(stale.unrealized_pnl, None);
+        assert_eq!(stale.net_pnl, None);
+        assert_eq!(stale.market_value, None);
+        assert_eq!(stale.data_freshness, DataFreshness::Stale);
+        assert_eq!(stale.risk_status, "unknown_valuation");
+        assert!(stale.cash_balance.is_some());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_seeds_no_demo_mark_and_unregistered_events_rejected() {
+        let dir = test_dir("no-seed");
+        let base = 5_000_000u64;
+        let mut svc = ControlService::open(test_config(&dir)).unwrap();
+        let gs = svc.generation_snapshot(base);
+        assert!(gs.mark_bindings.is_empty());
+        assert_eq!(gs.freshness_deadline_ms, None);
+        assert_eq!(gs.market_generation, 0);
+        assert!(gs.complete);
+        assert_eq!(gs.account.account_equity, Some(svc.config().demo_capital));
+
+        let rejected = svc.handle_command(
+            ControlCommand::ApplyMarketEvents {
+                events: vec![offline_snapshot("offline-1", "TCS", base, 3000_00)],
+            },
+            base,
+        );
+        assert!(matches!(
+            rejected,
+            Err(AppError::MarketData(
+                market_data::MarketDataError::UnregisteredInstrument { .. }
+            ))
+        ));
+        assert_eq!(svc.market_generation(), 0);
+        assert!(svc.mark_bindings().is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn offline_register_apply_deadline_and_generation_immutability() {
+        let dir = test_dir("offline-apply");
+        let base = 6_000_000u64;
+        let mut svc = ControlService::open(test_config(&dir)).unwrap();
+        svc.handle_command(
+            ControlCommand::RegisterMarketInstrument {
+                metadata: offline_metadata("TCS"),
+            },
+            base,
+        )
+        .unwrap();
+        match svc
+            .handle_command(
+                ControlCommand::ApplyMarketEvents {
+                    events: vec![offline_snapshot("offline-1", "TCS", base, 3000_00)],
+                },
+                base,
+            )
+            .unwrap()
+        {
+            ControlResponse::MarketEventsApplied { applied, .. } => assert_eq!(applied, 1),
+            _ => panic!("expected MarketEventsApplied"),
+        }
+        // Issuer bound is min(risk max_mark_age_ms=10_000, 60_000).
+        let gs1 = svc.generation_snapshot(base + 1_000);
+        assert_eq!(gs1.freshness_deadline_ms, Some(base + 10_000));
+        assert_eq!(
+            gs1.mark_bindings,
+            vec![("offline-1".to_string(), "TCS".to_string())]
+        );
+        assert!(gs1.complete);
+
+        // Later mutation does not mutate the earlier owned snapshot.
+        svc.handle_command(
+            ControlCommand::ApplyMarketEvents {
+                events: vec![offline_snapshot("offline-1", "TCS", base + 2_000, 3100_00)],
+            },
+            base + 2_000,
+        )
+        .unwrap();
+        let gs2 = svc.generation_snapshot(base + 2_000);
+        assert!(gs2.market_generation > gs1.market_generation);
+        assert_eq!(gs2.freshness_deadline_ms, Some(base + 12_000));
+        assert_eq!(gs1.freshness_deadline_ms, Some(base + 10_000));
+        assert_eq!(gs1.generated_at_ms, base + 1_000);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn market_batch_bounds_and_binding_conflict_rejected_before_apply() {
+        let dir = test_dir("batch-bounds");
+        let base = 7_000_000u64;
+        let mut svc = ControlService::open(test_config(&dir)).unwrap();
+        svc.handle_command(
+            ControlCommand::RegisterMarketInstrument {
+                metadata: offline_metadata("TCS"),
+            },
+            base,
+        )
+        .unwrap();
+        let gen_before = svc.market_generation();
+
+        let oversized: Vec<SourceEvent> = (0..=MAX_MARKET_EVENTS_PER_BATCH)
+            .map(|_| offline_snapshot("offline-1", "TCS", base, 3000_00))
+            .collect();
+        assert!(matches!(
+            svc.handle_command(
+                ControlCommand::ApplyMarketEvents { events: oversized },
+                base
+            ),
+            Err(AppError::Config(_))
+        ));
+
+        let conflicting = vec![
+            offline_snapshot("stream-a", "TCS", base, 3000_00),
+            offline_snapshot("stream-b", "TCS", base, 3000_00),
+        ];
+        assert!(matches!(
+            svc.handle_command(
+                ControlCommand::ApplyMarketEvents {
+                    events: conflicting
+                },
+                base
+            ),
+            Err(AppError::Config(_))
+        ));
+        assert_eq!(svc.market_generation(), gen_before);
+        assert!(svc.mark_bindings().is_empty());
+        assert_eq!(svc.freshness_deadline_ms(), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn emergency_lock_immediate_preserves_positions_and_blocks_demo() {
+        let dir = test_dir("emergency");
+        let config = test_config(&dir);
+        let now = current_timestamp_ms();
+        let mut svc = ControlService::open(config.clone()).unwrap();
+        svc.handle_command(ControlCommand::StartSimulation, now)
+            .unwrap();
+        svc.handle_command(ControlCommand::RunDemoScenario, now)
+            .unwrap();
+        let gen_before = svc.generation();
+
+        let view = match svc
+            .handle_command(ControlCommand::EngageEmergencyLock, now)
+            .unwrap()
+        {
+            ControlResponse::EmergencyLockEngaged(v) => v,
+            _ => panic!("expected EmergencyLockEngaged"),
+        };
+        assert!(view.emergency_locked);
+        assert_eq!(view.preserved_positions.len(), 1);
+        assert!(view.snapshot.emergency_lock);
+        assert_eq!(view.snapshot.risk_status, "emergency_locked");
+        assert!(view.snapshot.generation > gen_before);
+        assert!(check_emergency_lock(Path::new(&config.emergency_lock_path)).unwrap());
+
+        // Retained activity carries the critical event immediately.
+        let act = match svc
+            .handle_command(
+                ControlCommand::ReadActivityAndAuditEvents { limit: 50 },
+                now,
+            )
+            .unwrap()
+        {
+            ControlResponse::ActivityAndAudit(a) => a,
+            _ => panic!("expected ActivityAndAudit"),
+        };
+        assert!(act
+            .activity
+            .iter()
+            .any(|e| e.kind == ControlEventKind::EmergencyLockEngaged && e.critical));
+        assert!(act
+            .audit_events
+            .iter()
+            .any(|a| a.event_type == "emergency_stop"));
+
+        // New scenario work is blocked while locked.
+        assert!(matches!(
+            svc.handle_command(ControlCommand::RunDemoScenario, now),
+            Err(AppError::EmergencyLock)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn offline_market_expiry_recovery_and_drawdown_survive_reopen() {
+        let dir = test_dir("validated-breach");
+        let mut config = test_config(&dir);
+        config.risk.max_mtm_drawdown = Money(1_000_000);
+        let now = current_timestamp_ms();
+        let mut svc = ControlService::open(config.clone()).unwrap();
+        svc.handle_command(ControlCommand::StartSimulation, now)
+            .unwrap();
+        svc.handle_command(ControlCommand::RunDemoScenario, now)
+            .unwrap();
+        assert!(!svc.emergency_locked());
+
+        let ControlResponse::OfflineFeedDemo(offline) = svc
+            .handle_command(ControlCommand::RunOfflineFeedDemo, now).unwrap() else {
+                panic!("expected normalized offline demo");
+            };
+        assert_eq!(offline.applied_events, 4);
+        assert_eq!(offline.book_analytics.best_bid_paise, Some(2500_01));
+        assert_eq!(offline.book_analytics.best_ask_paise, Some(2500_04));
+        assert_eq!(offline.book_analytics.spread_paise, Some(3));
+
+        let recovered_at = now + config.risk.max_mark_age_ms + 1;
+        let stale = svc.generation_snapshot(recovered_at);
+        assert_eq!(stale.account.account_equity, None);
+        assert_eq!(stale.data_freshness, DataFreshness::Stale);
+        assert!(stale.book_analytics.is_none());
+        svc.handle_command(
+            ControlCommand::ApplyMarketEvents {
+                events: vec![offline_snapshot(DEMO_MARKET_STREAM_ID, DEMO_SYMBOL, recovered_at, 2500_00)],
+            },
+            recovered_at,
+        ).unwrap();
+        assert!(svc.account_snapshot(recovered_at).account_equity.is_some());
+
+        // The demo scenario bound RELIANCE to the explicit demo stream
+        // and holds 100 shares marked at 2500_00. A fresh accepted
+        // snapshot at 100_00 drops MTM equity by 24_002_000 paise
+        // (incl. demo fees). A subsequent recovery in the batch cannot
+        // erase the breach or clear the lock.
+        let applied_at = recovered_at + 1_000;
+        match svc
+            .handle_command(
+                ControlCommand::ApplyMarketEvents {
+                    events: vec![
+                        offline_snapshot(DEMO_MARKET_STREAM_ID, DEMO_SYMBOL, applied_at, 100_00),
+                        offline_snapshot(DEMO_MARKET_STREAM_ID, DEMO_SYMBOL, applied_at, 2500_00),
+                    ],
+                },
+                applied_at,
+            )
+            .unwrap()
+        {
+            ControlResponse::MarketEventsApplied { applied, snapshot } => {
+                assert_eq!(applied, 2);
+                assert!(snapshot.emergency_lock);
+                assert_eq!(snapshot.risk_status, "emergency_locked");
+                assert_eq!(snapshot.positions.len(), 1);
+                assert_eq!(snapshot.positions[0].quantity, Qty(100));
+            }
+            _ => panic!("expected MarketEventsApplied"),
+        }
+        assert!(svc.emergency_locked());
+        assert!(check_emergency_lock(Path::new(&config.emergency_lock_path)).unwrap());
+        assert!(matches!(
+            svc.handle_command(ControlCommand::RunDemoScenario, applied_at),
+            Err(AppError::EmergencyLock)
+        ));
+        let terminal = svc.account_snapshot(applied_at);
+        svc.handle_command(ControlCommand::StopSimulation, applied_at).unwrap();
+        drop(svc);
+        let reopened = ControlService::open(config).unwrap();
+        let snapshot = reopened.account_snapshot(applied_at);
+        assert!(snapshot.emergency_lock);
+        assert_eq!(snapshot.cash_balance, terminal.cash_balance);
+        assert_eq!(snapshot.positions, terminal.positions);
+        assert_eq!(snapshot.account_equity, None);
+        drop(reopened);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validate_configuration_current_and_proposed() {
+        let dir = test_dir("validate");
+        let config = test_config(&dir);
+        let now = current_timestamp_ms();
+        let mut svc = ControlService::open(config.clone()).unwrap();
+        let gen_before = svc.generation();
+
+        match svc
+            .handle_command(
+                ControlCommand::ValidateSimulationConfiguration { proposed: None },
+                now,
+            )
+            .unwrap()
+        {
+            ControlResponse::ConfigurationValidation(v) => {
+                assert!(v.valid, "errors: {:?}", v.errors);
+                assert!(!v.live_trading_enabled);
+            }
+            _ => panic!("expected ConfigurationValidation"),
+        }
+
+        let mut bad = config.clone();
+        bad.risk.live_trading_enabled = true;
+        match svc
+            .handle_command(
+                ControlCommand::ValidateSimulationConfiguration {
+                    proposed: Some(bad),
+                },
+                now,
+            )
+            .unwrap()
+        {
+            ControlResponse::ConfigurationValidation(v) => {
+                assert!(!v.valid);
+                assert!(v.errors.iter().any(|e| e.contains("live_trading_enabled")));
+            }
+            _ => panic!("expected ConfigurationValidation"),
+        }
+
+        // Validation is read-only: no generation advance.
+        assert_eq!(svc.generation(), gen_before);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn financial_history_bounded_and_risk_state_matches_config() {
+        let dir = test_dir("history-risk");
+        let config = test_config(&dir);
+        let now = current_timestamp_ms();
+        let mut svc = ControlService::open(config.clone()).unwrap();
+        svc.handle_command(ControlCommand::StartSimulation, now)
+            .unwrap();
+        svc.handle_command(ControlCommand::RunDemoScenario, now)
+            .unwrap();
+
+        let hist = match svc
+            .handle_command(ControlCommand::ReadFinancialHistory { limit: 1 }, now)
+            .unwrap()
+        {
+            ControlResponse::FinancialHistory(h) => h,
+            _ => panic!("expected FinancialHistory"),
+        };
+        assert_eq!(hist.total_order_count, 2);
+        assert_eq!(hist.entries.len(), 1);
+        assert_eq!(hist.entries[0].state, "Rejected");
+        assert_eq!(
+            hist.cash_balance,
+            Some(Money(config.demo_capital.0 - 25_002_000))
+        );
+
+        let risk = match svc
+            .handle_command(ControlCommand::ReadRiskState, now)
+            .unwrap()
+        {
+            ControlResponse::RiskState(r) => r,
+            _ => panic!("expected RiskState"),
+        };
+        assert_eq!(risk.max_daily_loss, config.risk.max_daily_loss);
+        assert_eq!(
+            risk.max_position_exposure,
+            config.risk.max_position_exposure
+        );
+        assert!(!risk.live_trading_enabled);
+        assert!(!risk.emergency_lock);
+        assert_eq!(
+            risk.available_funds,
+            Some(Money(config.demo_capital.0 - 25_002_000))
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn poll_snapshot_only_when_generation_changes_and_snapshots_are_immutable() {
+        let dir = test_dir("poll");
+        let now = current_timestamp_ms();
+        let mut svc = ControlService::open(test_config(&dir)).unwrap();
+        svc.handle_command(ControlCommand::StartSimulation, now)
+            .unwrap();
+        let snap1 = svc.account_snapshot(now);
+        assert!(svc.poll_snapshot(snap1.generation, now).is_none());
+
+        svc.handle_command(ControlCommand::PauseSimulation, now)
+            .unwrap();
+        let snap2 = svc
+            .poll_snapshot(snap1.generation, now)
+            .expect("generation advanced");
+        assert_eq!(snap2.session_state, SessionStatus::Paused);
+        // Earlier snapshot object is unchanged (immutable/coherent clone).
+        assert_eq!(snap1.session_state, SessionStatus::Running);
+        assert!(snap2.generation > snap1.generation);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn actor_handle_roundtrip_and_critical_event_delivery() {
+        let dir = test_dir("actor");
+        let config = test_config(&dir);
+        let (handle, event_rx, join) = spawn_control_service(config).unwrap();
+
+        match handle.call(ControlCommand::ReadAccountSnapshot).unwrap() {
+            ControlResponse::Snapshot(s) => {
+                assert_eq!(s.trading_classification, "SIMULATION_ONLY");
+                assert!(s.cash_balance.is_some());
+            }
+            _ => panic!("expected Snapshot"),
+        }
+        match handle.call(ControlCommand::EngageEmergencyLock).unwrap() {
+            ControlResponse::EmergencyLockEngaged(v) => {
+                assert!(v.emergency_locked);
+                assert!(v.snapshot.emergency_lock);
+            }
+            _ => panic!("expected EmergencyLockEngaged"),
+        }
+        let mut saw_critical = false;
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            match event_rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(ev) => {
+                    if ev.kind == ControlEventKind::EmergencyLockEngaged && ev.critical {
+                        saw_critical = true;
+                        break;
+                    }
+                }
+                Err(_) => continue,
+            }
+        }
+        assert!(
+            saw_critical,
+            "critical emergency event not delivered on event channel"
+        );
+        handle.shutdown();
+        assert!(join.join().unwrap().is_ok());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn money_formatting_canonical_and_unavailable() {
+        assert_eq!(
+            format_money_option_inr(&Some(Money(12_50_000_00))),
+            "1250000.00"
+        );
+        assert_eq!(format_money_option_inr(&None), "Unavailable");
+        assert_eq!(format_money_option_inr(&Some(Money(-5))), "-0.05");
+    }
+
+    // M04.2: reduce-only command surface is bounded and keeps the latch.
+    #[test]
+    fn reduce_only_command_is_bounded_and_keeps_lock() {
+        let dir = test_dir("ro-cmd");
+        let mut svc = ControlService::open(test_config(&dir)).unwrap();
+        let now = current_timestamp_ms();
+        svc.handle_command(ControlCommand::StartSimulation, now).unwrap();
+        svc.handle_command(ControlCommand::RunDemoScenario, now).unwrap();
+        svc.handle_command(ControlCommand::EngageEmergencyLock, now).unwrap();
+        let ControlResponse::ReduceOnlyExitSubmitted { order_id, snapshot } = svc
+            .handle_command(
+                ControlCommand::SubmitReduceOnlyExit {
+                    idempotency_key: "ro-cmd-1".into(),
+                    symbol: DEMO_SYMBOL.into(),
+                    price: Price(2500_00),
+                    qty: Qty(40),
+                },
+                now,
+            )
+            .unwrap()
+        else {
+            panic!("expected ReduceOnlyExitSubmitted");
+        };
+        assert!(order_id > 0);
+        assert!(snapshot.emergency_lock);
+        // 60 shares remain sellable after the 40-share exit reservation.
+        assert_eq!(svc.order_manager().sellable_quantity(DEMO_SYMBOL), Qty(60));
+        assert!(svc
+            .handle_command(
+                ControlCommand::SubmitReduceOnlyExit {
+                    idempotency_key: "ro-cmd-2".into(),
+                    symbol: DEMO_SYMBOL.into(),
+                    price: Price(2500_00),
+                    qty: Qty(61),
+                },
+                now,
+            )
+            .is_err());
+        // Unknown inventory is rejected.
+        assert!(svc
+            .handle_command(
+                ControlCommand::SubmitReduceOnlyExit {
+                    idempotency_key: "ro-cmd-3".into(),
+                    symbol: "TCS".into(),
+                    price: Price(2500_00),
+                    qty: Qty(1),
+                },
+                now,
+            )
+            .is_err());
+        assert!(svc.emergency_locked());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // M04.2: authorized unlock clears durably; unauthorized does not.
+    #[test]
+    fn unlock_command_requires_authorization_and_clears_durably() {
+        let dir = test_dir("unlock-cmd");
+        let config = test_config(&dir);
+        let mut svc = ControlService::open(config.clone()).unwrap();
+        let now = current_timestamp_ms();
+        svc.handle_command(ControlCommand::StartSimulation, now).unwrap();
+        svc.handle_command(ControlCommand::EngageEmergencyLock, now).unwrap();
+        assert!(svc
+            .handle_command(
+                ControlCommand::UnlockEmergency {
+                    operator_authorized: false,
+                    reason: "no auth".into(),
+                },
+                now,
+            )
+            .is_err());
+        assert!(svc.account_snapshot(now).emergency_lock);
+        let ControlResponse::EmergencyUnlocked { snapshot } = svc
+            .handle_command(
+                ControlCommand::UnlockEmergency {
+                    operator_authorized: true,
+                    reason: "operator reconciled".into(),
+                },
+                now,
+            )
+            .unwrap()
+        else {
+            panic!("expected EmergencyUnlocked");
+        };
+        assert!(!snapshot.emergency_lock);
+        assert!(!check_emergency_lock(Path::new(&config.emergency_lock_path)).unwrap());
+        drop(svc);
+        // Restart does not resurrect the cleared latch.
+        let reopened = ControlService::open(config.clone()).unwrap();
+        assert!(!reopened.account_snapshot(now).emergency_lock);
+        drop(reopened);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn failed_emergency_mirror_removal_restores_durable_latch() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = test_dir("unlock-mirror-busy");
+        let config = test_config(&dir);
+        let mut svc = ControlService::open(config.clone()).unwrap();
+        let now = current_timestamp_ms();
+        svc.handle_command(ControlCommand::EngageEmergencyLock, now).unwrap();
+        let mirror = fs::OpenOptions::new().read(true).share_mode(0)
+            .open(&config.emergency_lock_path).unwrap();
+        assert!(svc.handle_command(ControlCommand::UnlockEmergency {
+            operator_authorized: true,
+            reason: "fixture review complete".into(),
+        }, now).is_err());
+        assert!(svc.oms.risk_engine().is_emergency_locked());
+        assert!(svc.oms.journal().unwrap().load_emergency_lock().unwrap());
+        assert!(!svc.emergency_reconciled);
+        drop(mirror);
+        drop(svc);
+        let reopened = ControlService::open(config).unwrap();
+        assert!(reopened.emergency_locked());
+        drop(reopened);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn revoked_epoch_after_unlock_commit_restores_durable_latch() {
+        let dir = test_dir("unlock-revoked-after-commit");
+        let config = test_config(&dir);
+        let mut svc = ControlService::open(config.clone()).unwrap();
+        let now = current_timestamp_ms();
+        svc.handle_command(ControlCommand::EngageEmergencyLock, now).unwrap();
+        let checks = std::cell::Cell::new(0);
+        let result = svc.unlock_emergency(true, "fixture review complete".into(), now, &|| {
+            checks.set(checks.get() + 1);
+            checks.get() == 1
+        });
+        assert!(matches!(result, Err(AppError::Auth(auth::AuthError::Failed))));
+        assert!(svc.emergency_locked());
+        assert!(svc.oms.journal().unwrap().load_emergency_lock().unwrap());
+        assert!(check_emergency_lock(Path::new(&config.emergency_lock_path)).unwrap());
+        drop(svc);
+        let reopened = ControlService::open(config).unwrap();
+        assert!(reopened.emergency_locked());
+        drop(reopened);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // M05.1: cancellation is routed through the OMS and releases the
+    // remaining reservation durably; repeat cancellation is terminal.
+    #[test]
+    fn cancel_order_command_is_authoritative_and_releases_reservation() {
+        let dir = test_dir("cancel-cmd");
+        let mut svc = ControlService::open(test_config(&dir)).unwrap();
+        let now = current_timestamp_ms();
+        svc.handle_command(ControlCommand::StartSimulation, now).unwrap();
+        // The demo establishes a validated mark binding for DEMO_SYMBOL.
+        svc.handle_command(ControlCommand::RunDemoScenario, now).unwrap();
+        let order_id = svc
+            .oms
+            .submit_order_validated(
+                "cancel-active-1",
+                DEMO_SYMBOL.to_string(),
+                Side::Buy,
+                Price(2500_00),
+                Qty(10),
+                svc.oms.simulator_clock(),
+                &svc.normalizer,
+                &svc.mark_bindings,
+                now,
+            )
+            .unwrap();
+        let reserved_before = svc.account_snapshot(now).reserved_funds.unwrap();
+        let ControlResponse::OrderCanceled { order_id: canceled, snapshot } = svc
+            .handle_command(ControlCommand::CancelOrder { order_id }, now)
+            .unwrap()
+        else {
+            panic!("expected OrderCanceled");
+        };
+        assert_eq!(canceled, order_id);
+        assert!(snapshot.reserved_funds.unwrap() < reserved_before);
+        let entry = svc
+            .financial_history(50, now)
+            .entries
+            .into_iter()
+            .find(|e| e.order_id == order_id)
+            .unwrap();
+        assert_eq!(entry.state, "Canceled");
+        assert_eq!(entry.reserved_capital, Money::ZERO);
+        // Repeat cancellation is rejected as terminal, never reported as success.
+        assert!(matches!(
+            svc.handle_command(ControlCommand::CancelOrder { order_id }, now),
+            Err(AppError::Oms(oms::OmsError::TerminalOrder(id))) if id == order_id
+        ));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // M05.1: unknown identities are rejected by the OMS, not the UI.
+    #[test]
+    fn cancel_order_command_rejects_unknown_order() {
+        let dir = test_dir("cancel-unknown");
+        let mut svc = ControlService::open(test_config(&dir)).unwrap();
+        let now = current_timestamp_ms();
+        assert!(matches!(
+            svc.handle_command(ControlCommand::CancelOrder { order_id: 999_999 }, now),
+            Err(AppError::Oms(oms::OmsError::OrderNotFound(999_999)))
+        ));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // M05.1: a filled order is terminal and cannot be canceled.
+    #[test]
+    fn cancel_order_command_rejects_terminal_order() {
+        let dir = test_dir("cancel-terminal");
+        let mut svc = ControlService::open(test_config(&dir)).unwrap();
+        let now = current_timestamp_ms();
+        svc.handle_command(ControlCommand::StartSimulation, now).unwrap();
+        let ControlResponse::DemoScenario(demo) =
+            svc.handle_command(ControlCommand::RunDemoScenario, now).unwrap()
+        else {
+            panic!("expected DemoScenario");
+        };
+        let filled = demo.valid_order_id.expect("demo valid order");
+        assert!(matches!(
+            svc.handle_command(ControlCommand::CancelOrder { order_id: filled }, now),
+            Err(AppError::Oms(oms::OmsError::TerminalOrder(id))) if id == filled
+        ));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // M05.1: cancelling a partially filled order preserves the fill and
+    // releases only the remainder.
+    #[test]
+    fn cancel_order_command_partial_fill_preserves_fill() {
+        let dir = test_dir("cancel-partial");
+        let mut svc = ControlService::open(test_config(&dir)).unwrap();
+        let now = current_timestamp_ms();
+        svc.handle_command(ControlCommand::StartSimulation, now).unwrap();
+        svc.handle_command(ControlCommand::RunDemoScenario, now).unwrap();
+        let order_id = svc
+            .oms
+            .submit_order_validated(
+                "cancel-partial-1",
+                DEMO_SYMBOL.to_string(),
+                Side::Buy,
+                Price(2500_00),
+                Qty(10),
+                svc.oms.simulator_clock(),
+                &svc.normalizer,
+                &svc.mark_bindings,
+                now,
+            )
+            .unwrap();
+        let fixture = FillFixture {
+            order_id,
+            symbol: DEMO_SYMBOL.to_string(),
+            side: Side::Buy,
+            price: Price(2500_00),
+            qty: Qty(10),
+            fill_ratio: 0.5,
+            should_fill: true,
+            should_reject: false,
+        };
+        svc.oms.tick_simulator(100_000_000, &[fixture]).unwrap();
+        let partial = svc.oms.get_order(order_id).unwrap().clone();
+        assert_eq!(partial.state, OrderState::PartiallyFilled);
+        assert_eq!(partial.filled_qty, Qty(5));
+        svc.handle_command(ControlCommand::CancelOrder { order_id }, now)
+            .unwrap();
+        let after = svc.oms.get_order(order_id).unwrap();
+        assert_eq!(after.state, OrderState::Canceled);
+        assert_eq!(after.filled_qty, Qty(5), "confirmed fill is preserved");
+        assert_eq!(after.reserved_capital, Money::ZERO, "remainder released");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

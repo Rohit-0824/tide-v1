@@ -1,0 +1,1501 @@
+#![forbid(unsafe_code)]
+
+use crate::components::{
+    account_summary, activity_feed, empty_state, financial_value, risk_summary, status_indicator,
+    AccountSummaryData, ActivityItem, RiskSummaryData, StatusKind,
+};
+use crate::evaluation::{
+    DatasetChoice, EvaluationRequest, EvaluationResult, EvaluationStatus, LabPolicyChoice,
+};
+use crate::format::{format_money_inr, format_pnl_inr, format_price_inr, format_qty};
+use crate::theme::DesignTokens;
+use core_types::{Money, Price};
+use eframe::egui::{self, RichText};
+use hft_app::{
+    AccountSnapshot, BookAnalyticsSnapshot, DataFreshness, FinancialHistory,
+    FinancialHistoryEntry, GenerationSnapshot, OfflineFeedDemoResult, RiskStateView,
+};
+
+/// Render Home. Returns `true` only when the user clicked the enabled
+/// offline-feed-demo button. The button is disabled while a demo request
+/// is pending or an emergency lock is engaged (the backend also rejects
+/// the demo under emergency lock). Never submits from the refresh loop.
+pub fn render_home(
+    ui: &mut egui::Ui,
+    tokens: &DesignTokens,
+    snap: &AccountSnapshot,
+    risk: Option<&RiskStateView>,
+    market: Option<&GenerationSnapshot>,
+    demo: Option<&OfflineFeedDemoResult>,
+    demo_pending: bool,
+    activity: &[ActivityItem],
+) -> bool {
+    ui.heading(RichText::new("Trading Desk").color(tokens.on_surface));
+    ui.add_space(8.0);
+    let mut acc = AccountSummaryData::default();
+    acc.account_value = snap.account_equity;
+    acc.available_funds = snap.available_funds;
+    acc.cash_balance = snap.cash_balance;
+    acc.net_pnl = snap.net_pnl;
+    let risk_status_label = risk
+        .map(|r| r.risk_status.clone())
+        .unwrap_or_else(|| snap.risk_status.clone());
+    let risk_data = RiskSummaryData {
+        // Only a healthy, unlocked account gets the OK indicator; any
+        // blocked/unknown status is shown as an error, never green.
+        status: if snap.emergency_lock || risk_status_label != "healthy" {
+            StatusKind::Error
+        } else {
+            StatusKind::Ok
+        },
+        status_label: risk_status_label,
+        max_daily_loss: risk.map(|r| r.max_daily_loss),
+        max_position_exposure: risk.map(|r| r.max_position_exposure),
+        available_funds: risk.and_then(|r| r.available_funds).or(snap.available_funds),
+    };
+    // Approved design contract: stack panels below 790 px, otherwise use two
+    // equal columns so neither summary can be squeezed to zero width.
+    if ui.available_width() < 790.0 {
+        account_summary(ui, tokens, &acc);
+        ui.add_space(8.0);
+        risk_summary(ui, tokens, &risk_data);
+    } else {
+        ui.columns(2, |cols| {
+            account_summary(&mut cols[0], tokens, &acc);
+            risk_summary(&mut cols[1], tokens, &risk_data);
+        });
+    }
+    financial_value(ui, tokens, "Reserved funds", snap.reserved_funds);
+    ui.add_space(8.0);
+    status_indicator(ui, tokens, StatusKind::Info, &format!("Session: {:?}", snap.session_state));
+    status_indicator(ui, tokens, StatusKind::Info, &format!("Storage: {:?}", snap.storage_health));
+    ui.add_space(8.0);
+    render_market_visual(ui, tokens, market);
+    render_market_status(ui, tokens, market);
+    ui.add_space(8.0);
+    render_offline_feed_demo(ui, tokens, demo);
+    let demo_disabled = demo_pending || snap.emergency_lock;
+    let clicked = ui
+        .add_enabled(!demo_disabled, egui::Button::new("Run offline feed demo"))
+        .clicked();
+    if snap.emergency_lock {
+        ui.label(
+            RichText::new("Offline feed demo: Unavailable while emergency lock is engaged")
+                .color(tokens.on_surface_variant),
+        );
+    } else if demo_pending {
+        ui.label(
+            RichText::new("Offline feed demo: running...")
+                .color(tokens.on_surface_variant),
+        );
+    }
+    ui.add_space(8.0);
+    activity_feed(ui, tokens, activity);
+    clicked && !demo_disabled
+}
+
+/// Actual market status as provided by the control service's immutable
+/// generation snapshot (W16). Every value is rendered verbatim from
+/// the bundle; nothing is computed, extrapolated, or inferred here.
+/// `None` (no bundle loaded) and incomplete coverage are shown as
+/// unavailable/unknown, never as zero or as fresh.
+pub fn render_market_status(ui: &mut egui::Ui, tokens: &DesignTokens, market: Option<&GenerationSnapshot>) {
+    ui.label(RichText::new("Market data (offline snapshot evidence)").color(tokens.on_surface));
+    match market {
+        None => {
+            ui.label(
+                RichText::new("Market status: Unavailable (no generation snapshot loaded)")
+                    .color(tokens.on_surface_variant),
+            );
+        }
+        Some(bundle) => {
+            ui.label(RichText::new(format!("Classification: {}", bundle.trading_classification)).color(tokens.on_surface));
+            ui.label(RichText::new(format!("Data freshness: {:?}", bundle.data_freshness)).color(tokens.on_surface));
+            ui.label(RichText::new(format!("Valuation coverage complete: {}", bundle.complete)).color(tokens.on_surface));
+            ui.label(
+                RichText::new(format!(
+                    "Generation: {} (market generation: {}, generated at service ms: {})",
+                    bundle.generation, bundle.market_generation, bundle.generated_at_ms
+                ))
+                .color(tokens.on_surface),
+            );
+            match bundle.freshness_deadline_ms {
+                Some(deadline_ms) => {
+                    ui.label(RichText::new(format!("Freshness deadline (service ms): {}", deadline_ms)).color(tokens.on_surface));
+                }
+                None => {
+                    ui.label(RichText::new("Freshness deadline: not provided (no bound mark)").color(tokens.on_surface_variant));
+                }
+            }
+            ui.label(RichText::new(format!("Bound market streams: {}", bundle.mark_bindings.len())).color(tokens.on_surface));
+            for (stream_id, instrument_id) in &bundle.mark_bindings {
+                let demo_note = if stream_id.as_str() == hft_app::DEMO_MARKET_STREAM_ID {
+                    " [explicit demo stream]"
+                } else {
+                    ""
+                };
+                ui.label(RichText::new(format!("{} -> {}{}", stream_id, instrument_id, demo_note)).color(tokens.on_surface_variant));
+            }
+            if bundle.position_valuations.is_empty() {
+                ui.label(RichText::new("Position valuations: none provided").color(tokens.on_surface_variant));
+            } else {
+                for valuation in &bundle.position_valuations {
+                    ui.label(
+                        RichText::new(format!(
+                            "{} qty={} cost_basis={} state={:?}",
+                            valuation.instrument_id,
+                            valuation.quantity.0,
+                            format_money_inr(valuation.cost_basis),
+                            valuation.state
+                        ))
+                        .color(tokens.on_surface),
+                    );
+                }
+            }
+            match &bundle.book_analytics {
+                Some(analytics) => {
+                    ui.label(
+                        RichText::new("Book analytics (from generation snapshot):")
+                            .color(tokens.on_surface),
+                    );
+                    render_book_analytics(ui, tokens, analytics);
+                }
+                None => {
+                    ui.label(
+                        RichText::new("Book analytics (order book, spread, depth, volatility): Unavailable - no book analytics in this snapshot; no values are inferred.")
+                            .color(tokens.on_surface_variant),
+                    );
+                }
+            }
+            ui.label(
+                RichText::new("Live feed: Unavailable - no live feed is attached in this session.")
+                    .color(tokens.on_surface_variant),
+            );
+        }
+    }
+}
+
+/// Bounded visual summary of the current market snapshot. It draws only
+/// values the backend provided: no candles, price path or best bid/ask are
+/// invented when the contract does not carry them.
+pub fn render_market_visual(
+    ui: &mut egui::Ui,
+    tokens: &DesignTokens,
+    market: Option<&GenerationSnapshot>,
+) {
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new("Market view (bounded)")
+            .strong()
+            .color(tokens.on_surface),
+    );
+    let Some(m) = market else {
+        ui.label(
+            RichText::new("Unavailable - no market snapshot is loaded.")
+                .color(tokens.on_surface_variant),
+        );
+        return;
+    };
+    let Some(a) = m.book_analytics.as_ref() else {
+        ui.label(
+            RichText::new("Unavailable - this snapshot carries no order-book analytics.")
+                .color(tokens.on_surface_variant),
+        );
+        ui.label(
+            RichText::new("Candlestick chart: Unavailable - no OHLC history contract.")
+                .color(tokens.on_surface_variant),
+        );
+        return;
+    };
+    match (a.best_bid_paise, a.best_ask_paise) {
+        (Some(bid), Some(ask)) => {
+            ui.label(format!(
+                "Best bid: {}   Best ask: {}",
+                format_price_inr(Price(bid)),
+                format_price_inr(Price(ask))
+            ));
+        }
+        _ => {
+            ui.label(
+                RichText::new("Best bid / ask: Unavailable (not provided by the snapshot).")
+                    .color(tokens.on_surface_variant),
+            );
+        }
+    }
+    match a.mid_price_paise {
+        Some(mid) => ui.label(format!("Mid price: {}", format_price_inr(Price(mid)))),
+        None => ui.label("Mid price: Unavailable"),
+    };
+    match a.spread_paise {
+        Some(spread) => ui.label(format!("Spread: {}", format_price_inr(Price(spread)))),
+        None => ui.label("Spread: Unavailable"),
+    };
+    match (a.bid_depth_qty, a.ask_depth_qty) {
+        (Some(bid), Some(ask)) => {
+            let span = bid.max(ask).max(1) as f32;
+            ui.add(
+                egui::ProgressBar::new(bid.max(0) as f32 / span)
+                    .text(format!(
+                        "Bid depth: {bid} shares / {} levels",
+                        a.bid_depth_levels
+                    ))
+                    .fill(tokens.success),
+            );
+            ui.add(
+                egui::ProgressBar::new(ask.max(0) as f32 / span)
+                    .text(format!(
+                        "Ask depth: {ask} shares / {} levels",
+                        a.ask_depth_levels
+                    ))
+                    .fill(tokens.error),
+            );
+        }
+        (bid, ask) => {
+            // An unavailable quantity is never drawn as a zero-length bar.
+            match bid {
+                Some(q) => {
+                    ui.label(format!("Bid depth: {q} shares / {} levels", a.bid_depth_levels));
+                }
+                None => {
+                    ui.label("Bid depth: Unavailable");
+                }
+            }
+            match ask {
+                Some(q) => {
+                    ui.label(format!("Ask depth: {q} shares / {} levels", a.ask_depth_levels));
+                }
+                None => {
+                    ui.label("Ask depth: Unavailable");
+                }
+            }
+        }
+    }
+    ui.label(
+        RichText::new(format!(
+            "Source: {}   Freshness: {:?}   Update rate: {}",
+            a.source_class
+                .map(|s| format!("{s:?}"))
+                .unwrap_or_else(|| "Unavailable".to_string()),
+            m.data_freshness,
+            a.update_rate
+                .map(|r| r.to_string())
+                .unwrap_or_else(|| "Unavailable".to_string())
+        ))
+        .color(tokens.on_surface_variant),
+    );
+    if !m.mark_bindings.is_empty() {
+        ui.label(
+            RichText::new(format!(
+                "Bound instruments: {}",
+                m.mark_bindings
+                    .iter()
+                    .map(|(_, instrument)| instrument.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))
+            .color(tokens.on_surface_variant),
+        );
+    }
+    ui.label(
+        RichText::new(
+            "Candlestick chart: Unavailable - no OHLC history contract; no candles are fabricated.",
+        )
+        .color(tokens.on_surface_variant),
+    );
+}
+
+/// Render backend-provided book analytics verbatim. Every `Option` field
+/// is shown as its provided value or "Unavailable"; nothing is computed
+/// or derived here, and no bid/ask price is reconstructed from
+/// spread/mid. `BookAnalyticsSnapshot` carries no best-bid/best-ask price
+/// and no per-level prices, so those stay explicitly unavailable.
+pub fn render_book_analytics(
+    ui: &mut egui::Ui,
+    tokens: &DesignTokens,
+    a: &BookAnalyticsSnapshot,
+) {
+    fn opt_price(ui: &mut egui::Ui, tokens: &DesignTokens, label: &str, v: Option<i64>) {
+        match v {
+            Some(v) => ui.label(
+                RichText::new(format!(
+                    "{}: {} paise ({})",
+                    label,
+                    v,
+                    format_price_inr(Price(v))
+                ))
+                .color(tokens.on_surface),
+            ),
+            None => ui.label(
+                RichText::new(format!("{}: Unavailable", label))
+                    .color(tokens.on_surface_variant),
+            ),
+        };
+    }
+    fn opt_bps(ui: &mut egui::Ui, tokens: &DesignTokens, label: &str, v: Option<i64>) {
+        match v {
+            Some(v) => ui.label(
+                RichText::new(format!("{}: {} bps", label, v)).color(tokens.on_surface),
+            ),
+            None => ui.label(
+                RichText::new(format!("{}: Unavailable", label))
+                    .color(tokens.on_surface_variant),
+            ),
+        };
+    }
+    if let Some(source) = a.source_class {
+        ui.label(RichText::new(format!("Source: {source:?}")).color(tokens.on_surface));
+    }
+    if let Some(sequence) = a.sequence {
+        ui.label(RichText::new(format!("Sequence: {sequence}")).color(tokens.on_surface));
+    }
+    opt_price(ui, tokens, "Best bid price", a.best_bid_paise);
+    opt_price(ui, tokens, "Best ask price", a.best_ask_paise);
+    opt_price(ui, tokens, "Mid price", a.mid_price_paise);
+    opt_price(ui, tokens, "Spread", a.spread_paise);
+    opt_bps(ui, tokens, "Spread (bps)", a.spread_bps);
+    match a.bid_depth_qty {
+        Some(qty) => ui.label(
+            RichText::new(format!(
+                "Bid depth: {} shares across {} level(s)",
+                qty, a.bid_depth_levels
+            ))
+            .color(tokens.on_surface),
+        ),
+        None => ui.label(
+            RichText::new("Bid depth: Unavailable").color(tokens.on_surface_variant),
+        ),
+    };
+    match a.ask_depth_qty {
+        Some(qty) => ui.label(
+            RichText::new(format!(
+                "Ask depth: {} shares across {} level(s)",
+                qty, a.ask_depth_levels
+            ))
+            .color(tokens.on_surface),
+        ),
+        None => ui.label(
+            RichText::new("Ask depth: Unavailable").color(tokens.on_surface_variant),
+        ),
+    };
+    opt_bps(ui, tokens, "Imbalance ratio", a.imbalance_ratio_bps);
+    opt_bps(ui, tokens, "Volatility (RMS return)", a.volatility_rms_bps);
+    match a.update_rate {
+        Some(v) => ui.label(
+            RichText::new(format!(
+                "Update rate (average events per window): {}",
+                v
+            ))
+            .color(tokens.on_surface),
+        ),
+        None => ui.label(
+            RichText::new("Update rate (average events per window): Unavailable")
+                .color(tokens.on_surface_variant),
+        ),
+    };
+}
+
+/// Render the explicit offline feed demo result, verbatim from
+/// `OfflineFeedDemoResult`. Absence is stated, never fabricated.
+pub fn render_offline_feed_demo(
+    ui: &mut egui::Ui,
+    tokens: &DesignTokens,
+    demo: Option<&OfflineFeedDemoResult>,
+) {
+    ui.label(
+        RichText::new("Offline feed demo (bounded, simulation only)")
+            .color(tokens.on_surface),
+    );
+    match demo {
+        None => {
+            ui.label(RichText::new("Offline feed demo: not run yet").color(tokens.on_surface_variant));
+        }
+        Some(r) => {
+            ui.label(
+                RichText::new(format!("Classification: {}", r.classification))
+                    .color(tokens.on_surface),
+            );
+            ui.label(
+                RichText::new(format!("Schema: {}", r.schema_version))
+                    .color(tokens.on_surface),
+            );
+            ui.label(
+                RichText::new(format!("Stream: {}", r.stream_id)).color(tokens.on_surface),
+            );
+            ui.label(
+                RichText::new(format!("Instrument: {}", r.instrument_id))
+                    .color(tokens.on_surface),
+            );
+            ui.label(
+                RichText::new(format!("Applied events: {}", r.applied_events))
+                    .color(tokens.on_surface),
+            );
+            ui.label(
+                RichText::new("Book analytics (offline feed demo):")
+                    .color(tokens.on_surface),
+            );
+            render_book_analytics(ui, tokens, &r.book_analytics);
+        }
+    };
+}
+
+pub fn render_returns(
+    ui: &mut egui::Ui,
+    tokens: &DesignTokens,
+    snapshot: &AccountSnapshot,
+    history: Option<&FinancialHistory>,
+) {
+    ui.heading(RichText::new("Reports").color(tokens.on_surface));
+    ui.add_space(8.0);
+    for (label, amount) in [
+        ("Cash balance", snapshot.cash_balance),
+        ("Reserved funds", snapshot.reserved_funds),
+        ("Available funds", snapshot.available_funds),
+        ("Realized P&L", snapshot.realized_pnl),
+        ("Unrealized P&L", snapshot.unrealized_pnl),
+        ("Net P&L", snapshot.net_pnl),
+        ("Fees", snapshot.fees),
+    ] {
+        let value = amount.map(format_money_inr).unwrap_or_else(|| "Unavailable".to_string());
+        ui.label(RichText::new(format!("{label}: {value}")).color(tokens.on_surface));
+    }
+    let Some(hist) = history else {
+        ui.label("Loading financial history…");
+        return;
+    };
+    if hist.entries.is_empty() {
+        empty_state(ui, tokens, "No history yet", "Run a simulation to populate ledger entries.");
+        return;
+    }
+    ui.label(RichText::new(format!("Total orders: {}", hist.total_order_count)).color(tokens.on_surface));
+    ui.add_space(8.0);
+    for e in &hist.entries {
+        ui.label(RichText::new(format!("{} {} {} qty={} filled={} state={}", e.order_id, e.symbol, e.side, e.qty.0, e.filled_qty.0, e.state)).color(tokens.on_surface));
+    }
+    if !hist.positions.is_empty() {
+        ui.add_space(8.0);
+        ui.label(RichText::new("Positions").strong().color(tokens.on_surface));
+        for p in &hist.positions {
+            ui.label(
+                RichText::new(format!(
+                    "{} qty={} avg={} cost={}",
+                    p.instrument_id,
+                    format_qty(p.quantity),
+                    format_price_inr(p.avg_price),
+                    format_money_inr(p.cost_basis)
+                ))
+                .color(tokens.on_surface),
+            );
+        }
+    }
+}
+
+/// Filter over authoritative order states. `Unknown` is deliberately its own
+/// bucket: an unresolved order is never presented as active or completed.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum OrderFilter {
+    All,
+    Active,
+    Completed,
+    Canceled,
+    Rejected,
+    Unresolved,
+}
+
+impl OrderFilter {
+    pub const ALL: [OrderFilter; 6] = [
+        OrderFilter::All,
+        OrderFilter::Active,
+        OrderFilter::Completed,
+        OrderFilter::Canceled,
+        OrderFilter::Rejected,
+        OrderFilter::Unresolved,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            OrderFilter::All => "All",
+            OrderFilter::Active => "Active",
+            OrderFilter::Completed => "Completed",
+            OrderFilter::Canceled => "Canceled",
+            OrderFilter::Rejected => "Rejected",
+            OrderFilter::Unresolved => "Unresolved",
+        }
+    }
+
+    fn matches(self, state: &str) -> bool {
+        match self {
+            OrderFilter::All => true,
+            OrderFilter::Active => matches!(state, "Accepted" | "PartiallyFilled"),
+            OrderFilter::Completed => state == "Filled",
+            OrderFilter::Canceled => matches!(state, "Canceled" | "Expired"),
+            OrderFilter::Rejected => state == "Rejected",
+            OrderFilter::Unresolved => state == "Unknown",
+        }
+    }
+}
+
+fn order_state_colour(state: &str, tokens: &DesignTokens) -> eframe::egui::Color32 {
+    match state {
+        "Filled" => tokens.success,
+        "Rejected" | "Unknown" => tokens.error,
+        "Canceled" | "Expired" => tokens.on_surface_variant,
+        _ => tokens.warning,
+    }
+}
+
+fn remaining_qty(entry: &FinancialHistoryEntry) -> Option<i64> {
+    entry.qty.0.checked_sub(entry.filled_qty.0)
+}
+
+/// Dedicated Orders screen. Returns a cancellation request only when the user
+/// clicked Cancel for an active order; the caller routes it through the
+/// authoritative ControlService. Every value comes from `FinancialHistory`.
+#[allow(clippy::too_many_arguments)]
+pub fn render_orders(
+    ui: &mut egui::Ui,
+    tokens: &DesignTokens,
+    history: Option<&FinancialHistory>,
+    snapshot: &AccountSnapshot,
+    market: Option<&GenerationSnapshot>,
+    filter: &mut OrderFilter,
+    selected: &mut Option<u64>,
+    cancel_pending: bool,
+    last_result: Option<&str>,
+) -> Option<u64> {
+    ui.heading(RichText::new("Orders").color(tokens.on_surface));
+    ui.add_space(8.0);
+    match snapshot.data_freshness {
+        DataFreshness::Fresh => {}
+        DataFreshness::Stale => {
+            ui.label(
+                RichText::new("[!] Snapshot is stale: order status and prices may have changed.")
+                    .color(tokens.warning),
+            );
+        }
+        DataFreshness::Unknown => {
+            ui.label(
+                RichText::new("[?] Data freshness unknown: values may be out of date.")
+                    .color(tokens.on_surface_variant),
+            );
+        }
+    }
+    let Some(hist) = history else {
+        empty_state(
+            ui,
+            tokens,
+            "Loading orders",
+            "Reading the authoritative order history from the control service.",
+        );
+        return None;
+    };
+    ui.horizontal_wrapped(|ui| {
+        for f in OrderFilter::ALL {
+            if ui.selectable_label(*filter == f, f.label()).clicked() {
+                *filter = f;
+            }
+        }
+    });
+    ui.add_space(4.0);
+    let entries: Vec<&FinancialHistoryEntry> = hist
+        .entries
+        .iter()
+        .filter(|e| filter.matches(&e.state))
+        .collect();
+    if entries.is_empty() {
+        empty_state(
+            ui,
+            tokens,
+            "No orders in this filter",
+            "Orders created by the backend appear here; the UI never fabricates them.",
+        );
+    } else {
+        // Horizontal containment: the table stays reachable instead of
+        // being clipped at narrow widths.
+        egui::ScrollArea::horizontal().show(ui, |ui| {
+            egui::Grid::new("orders_table")
+                .striped(true)
+                .num_columns(8)
+                .show(ui, |ui| {
+                    for h in [
+                        "ID",
+                        "Instrument",
+                        "Side",
+                        "Qty",
+                        "Filled",
+                        "Remaining",
+                        "Price",
+                        "Status",
+                    ] {
+                        ui.label(RichText::new(h).strong().color(tokens.on_surface));
+                    }
+                    ui.end_row();
+                    for e in &entries {
+                        if ui
+                            .selectable_label(
+                                *selected == Some(e.order_id),
+                                e.order_id.to_string(),
+                            )
+                            .clicked()
+                        {
+                            *selected = Some(e.order_id);
+                        }
+                        ui.label(e.symbol.as_str());
+                        ui.label(e.side.as_str());
+                        ui.label(e.qty.0.to_string());
+                        ui.label(e.filled_qty.0.to_string());
+                        match remaining_qty(e) {
+                            Some(r) => ui.label(r.to_string()),
+                            None => ui.label("Unavailable"),
+                        };
+                        ui.label(format_price_inr(e.price));
+                        ui.label(
+                            RichText::new(e.state.as_str())
+                                .color(order_state_colour(&e.state, tokens)),
+                        );
+                        ui.end_row();
+                    }
+                });
+        });
+    }
+
+    let mut cancel_request = None;
+    if let Some(id) = *selected {
+        if let Some(e) = hist.entries.iter().find(|e| e.order_id == id) {
+            ui.add_space(8.0);
+            ui.heading(RichText::new(format!("Order {}", e.order_id)).color(tokens.on_surface));
+            for (label, value) in [
+                ("Instrument", e.symbol.clone()),
+                ("Side", e.side.clone()),
+                ("Price", format_price_inr(e.price)),
+                ("Quantity", format_qty(e.qty)),
+                ("Filled", format_qty(e.filled_qty)),
+                (
+                    "Remaining",
+                    remaining_qty(e)
+                        .map(|r| r.to_string())
+                        .unwrap_or_else(|| "Unavailable".to_string()),
+                ),
+                ("Reserved capital", format_money_inr(e.reserved_capital)),
+                ("Status", e.state.clone()),
+                ("Created (ns)", e.created_at_ns.to_string()),
+                ("Updated (ns)", e.updated_at_ns.to_string()),
+            ] {
+                ui.label(
+                    RichText::new(format!("{label}: {value}")).color(tokens.on_surface),
+                );
+            }
+            if e.state == "Unknown" {
+                ui.label(
+                    RichText::new(
+                        "[?] Unresolved order: reconciliation is required. Cancellation is unavailable until the backend resolves it.",
+                    )
+                    .color(tokens.error),
+                );
+            }
+            let active = matches!(e.state.as_str(), "Accepted" | "PartiallyFilled");
+            let button = ui.add_enabled(
+                active && !cancel_pending,
+                egui::Button::new("Cancel order"),
+            );
+            if button.clicked() {
+                cancel_request = Some(e.order_id);
+            }
+            if cancel_pending {
+                ui.label(
+                    RichText::new(
+                        "Cancellation request pending authoritative confirmation...",
+                    )
+                    .color(tokens.on_surface_variant),
+                );
+            }
+        }
+    }
+    if let Some(message) = last_result {
+        ui.add_space(4.0);
+        ui.label(RichText::new(message).color(tokens.on_surface));
+    }
+    render_positions(ui, tokens, hist, market);
+    cancel_request
+}
+
+/// Position presentation. Only backend-provided fields are shown; absent
+/// fields stay explicitly unavailable instead of being invented.
+pub fn render_positions(
+    ui: &mut egui::Ui,
+    tokens: &DesignTokens,
+    hist: &FinancialHistory,
+    market: Option<&GenerationSnapshot>,
+) {
+    ui.add_space(12.0);
+    ui.heading(RichText::new("Positions").color(tokens.on_surface));
+    if hist.positions.is_empty() {
+        empty_state(
+            ui,
+            tokens,
+            "No open positions",
+            "A position appears only after an authoritative fill.",
+        );
+        return;
+    }
+    let valuations = market
+        .map(|m| m.position_valuation_views())
+        .unwrap_or_default();
+    egui::ScrollArea::horizontal().show(ui, |ui| {
+        egui::Grid::new("positions_table")
+            .striped(true)
+            .num_columns(9)
+            .show(ui, |ui| {
+                for h in [
+                    "Instrument",
+                    "Qty",
+                    "Available",
+                    "Cost basis",
+                    "Avg price",
+                    "Valuation",
+                    "Unrealized",
+                    "Mark state",
+                    "Mark time (ms)",
+                ] {
+                    ui.label(RichText::new(h).strong().color(tokens.on_surface));
+                }
+                ui.end_row();
+                for p in &hist.positions {
+                    ui.label(p.instrument_id.as_str());
+                    ui.label(format_qty(p.quantity));
+                    // The backend provides no reserved/available split.
+                    ui.label("Unavailable");
+                    ui.label(format_money_inr(p.cost_basis));
+                    ui.label(format_price_inr(p.avg_price));
+                    match valuations.iter().find(|v| v.instrument_id == p.instrument_id) {
+                        Some(v) => {
+                            match v.market_value {
+                                Some(m) => ui.label(format_money_inr(m)),
+                                None => ui.label("Unavailable"),
+                            };
+                            match v.unrealized_pnl {
+                                Some(pnl) => ui.label(format_pnl_inr(pnl)),
+                                None => ui.label("Unavailable"),
+                            };
+                            ui.label(v.state.as_str());
+                            match v.source_time_ms {
+                                Some(t) => ui.label(t.to_string()),
+                                None => ui.label("Unavailable"),
+                            };
+                        }
+                        None => {
+                            for _ in 0..4 {
+                                ui.label("Unavailable");
+                            }
+                        }
+                    };
+                    ui.end_row();
+                }
+            });
+    });
+    ui.label(
+        RichText::new(
+            "Available/reserved quantity and per-position realized P&L are not provided by the backend; account-level values appear on Returns.",
+        )
+        .color(tokens.on_surface_variant),
+    );
+}
+
+#[derive(Clone, Debug)]
+pub struct StrategyForm {
+    pub policy: LabPolicyChoice,
+    pub tick_text: String,
+    pub dataset_bundled: bool,
+    pub dataset_path: String,
+}
+
+impl Default for StrategyForm {
+    fn default() -> Self {
+        Self {
+            policy: LabPolicyChoice::Paper,
+            tick_text: "1".to_string(),
+            dataset_bundled: true,
+            dataset_path: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum StrategyAction {
+    Run(EvaluationRequest),
+    Cancel,
+}
+
+fn render_evaluation_result(
+    ui: &mut egui::Ui,
+    tokens: &DesignTokens,
+    r: &EvaluationResult,
+) {
+    ui.add_space(8.0);
+    ui.label(RichText::new("Authoritative result").strong().color(tokens.on_surface));
+    ui.label(format!("Policy: {}   Tick: {} paise", r.policy_label, r.tick_paise));
+    ui.label(format!("Dataset: {} ({} rows)", r.dataset_label, r.dataset_rows));
+    ui.label(RichText::new(format!("Dataset SHA-256: {}", r.dataset_fingerprint_sha256)).monospace());
+    ui.label(format!("Engine: {}", r.engine_version));
+    ui.label(format!("Final state: {}   Locked: {}", r.final_state, r.locked));
+    financial_value(ui, tokens, "Closed net P&L", Some(Money(r.closed_net_paise)));
+    ui.label(format!(
+        "Entries: {}   Buy fills: {}   Sell fills: {}",
+        r.entries, r.buy_fills, r.sell_fills
+    ));
+    ui.label(format!(
+        "Exits - target: {}  stop: {}  time: {}  loss: {}",
+        r.exit_target, r.exit_stop, r.exit_time, r.exit_loss
+    ));
+    ui.label(format!("Evaluation duration: {} ms", r.elapsed.as_millis()));
+    ui.label(
+        RichText::new("Unavailable metrics: drawdown, win rate and gross fee breakdown are not produced by this lab contract.")
+            .color(tokens.on_surface_variant),
+    );
+    ui.label(
+        RichText::new("Synthetic/fixture research result. It does not predict future profit.")
+            .color(tokens.warning),
+    );
+}
+
+/// Functional Strategy workspace: selects an existing lab strategy, validates
+/// parameters, runs the evaluation off the UI thread and shows only results the
+/// lab actually produced. It never touches the trading account or OMS.
+pub fn render_strategy(
+    ui: &mut egui::Ui,
+    tokens: &DesignTokens,
+    form: &mut StrategyForm,
+    status: &EvaluationStatus,
+    history: &[EvaluationResult],
+) -> Option<StrategyAction> {
+    ui.heading(RichText::new("Strategy").color(tokens.on_surface));
+    ui.add_space(8.0);
+    ui.label(
+        RichText::new(
+            "Offline research evaluation using the existing tide-lab oracle. It cannot place orders or change your trading account.",
+        )
+        .color(tokens.on_surface_variant),
+    );
+    ui.add_space(8.0);
+    ui.label(RichText::new("Strategy").strong().color(tokens.on_surface));
+    ui.label("tide-lab baseline (three-bid rule) - supported");
+    ui.label(
+        RichText::new(
+            "Momentum, depth and cost agents are documented in the lab but have no desktop adapter in this build: Unavailable.",
+        )
+        .color(tokens.on_surface_variant),
+    );
+    ui.add_space(8.0);
+    ui.label(RichText::new("Parameters").strong().color(tokens.on_surface));
+    ui.horizontal(|ui| {
+        ui.label("Policy:");
+        for policy in LabPolicyChoice::ALL {
+            ui.selectable_value(&mut form.policy, policy, policy.label());
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Tick size (paise):");
+        ui.text_edit_singleline(&mut form.tick_text);
+    });
+    let tick = form
+        .tick_text
+        .trim()
+        .parse::<i64>()
+        .ok()
+        .filter(|t| (1..=10_000).contains(t));
+    if tick.is_none() {
+        ui.label(
+            RichText::new("Invalid: tick must be a whole number from 1 to 10000 paise.")
+                .color(tokens.error),
+        );
+    }
+    ui.add_space(8.0);
+    ui.label(RichText::new("Dataset").strong().color(tokens.on_surface));
+    ui.radio_value(&mut form.dataset_bundled, true, "Bundled lab fixture (rounds.csv)");
+    ui.radio_value(&mut form.dataset_bundled, false, "CSV file");
+    if !form.dataset_bundled {
+        ui.text_edit_singleline(&mut form.dataset_path);
+        if form.dataset_path.trim().is_empty() {
+            ui.label(
+                RichText::new("Invalid: enter a CSV path using the lab header.")
+                    .color(tokens.error),
+            );
+        }
+    }
+    let dataset_ok = form.dataset_bundled || !form.dataset_path.trim().is_empty();
+    let running = matches!(status, EvaluationStatus::Running);
+    ui.add_space(8.0);
+    let mut action = None;
+    ui.horizontal(|ui| {
+        let can_run = tick.is_some() && dataset_ok && !running;
+        if ui
+            .add_enabled(can_run, egui::Button::new("Run evaluation"))
+            .clicked()
+        {
+            action = Some(StrategyAction::Run(EvaluationRequest {
+                policy: form.policy,
+                tick_paise: tick.unwrap_or(0),
+                dataset: if form.dataset_bundled {
+                    DatasetChoice::Bundled
+                } else {
+                    DatasetChoice::File(form.dataset_path.trim().to_string())
+                },
+            }));
+        }
+        if ui
+            .add_enabled(running, egui::Button::new("Cancel"))
+            .clicked()
+        {
+            action = Some(StrategyAction::Cancel);
+        }
+    });
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Status:").strong().color(tokens.on_surface));
+        ui.label(status.label());
+    });
+    match status {
+        EvaluationStatus::Idle => {
+            ui.label(
+                RichText::new("Ready. Nothing runs until you press Run evaluation.")
+                    .color(tokens.on_surface_variant),
+            );
+        }
+        EvaluationStatus::Running => {
+            ui.label("Evaluation running on a worker thread; the window stays responsive.");
+            ui.spinner();
+        }
+        EvaluationStatus::Failed(error) => {
+            ui.label(RichText::new(error).color(tokens.error));
+        }
+        EvaluationStatus::Cancelled => {
+            ui.label(
+                RichText::new("Cancelled; no result was produced.").color(tokens.warning),
+            );
+        }
+        EvaluationStatus::Completed(result) => render_evaluation_result(ui, tokens, result),
+    }
+    if !history.is_empty() {
+        ui.add_space(8.0);
+        ui.label(RichText::new("Previous results (this session)").strong().color(tokens.on_surface));
+        for r in history.iter().rev().take(3) {
+            ui.label(format!(
+                "{} | {} | tick {} | rows {} | net {} paise | {}",
+                r.dataset_label,
+                r.policy_label,
+                r.tick_paise,
+                r.dataset_rows,
+                r.closed_net_paise,
+                r.final_state
+            ))
+            .on_hover_text(format!("SHA-256 {}", r.dataset_fingerprint_sha256));
+        }
+    }
+    action
+}
+
+pub fn render_safety(ui: &mut egui::Ui, tokens: &DesignTokens, risk: &RiskStateView) {
+    ui.heading(RichText::new("Risk Controls").color(tokens.on_surface));
+    ui.add_space(8.0);
+    ui.label(RichText::new(format!("Emergency lock: {}", risk.emergency_lock)).color(tokens.on_surface));
+    ui.label(RichText::new(format!("Recovery blocked: {}", risk.recovery_blocked)).color(tokens.on_surface));
+    ui.label(RichText::new(format!("Risk status: {}", risk.risk_status)).color(tokens.on_surface));
+    ui.label(
+        RichText::new(format!("Live trading enabled: {} (must be false)", risk.live_trading_enabled))
+            .color(tokens.on_surface),
+    );
+    ui.add_space(8.0);
+    financial_value(ui, tokens, "Cash balance", risk.cash_balance);
+    financial_value(ui, tokens, "Available funds", risk.available_funds);
+    financial_value(ui, tokens, "Reserved funds", risk.reserved_funds);
+    ui.add_space(8.0);
+    financial_value(ui, tokens, "Maximum capital", Some(risk.max_capital));
+    financial_value(ui, tokens, "Maximum daily loss", Some(risk.max_daily_loss));
+    financial_value(ui, tokens, "Maximum position exposure", Some(risk.max_position_exposure));
+    financial_value(ui, tokens, "Maximum order size", Some(risk.max_order_size));
+    ui.add_space(8.0);
+    ui.label(RichText::new(format!("Open positions: {}", risk.positions_count)).color(tokens.on_surface));
+    if risk.emergency_lock {
+        ui.label(RichText::new("Admission blocked: emergency latch is engaged.").color(tokens.error));
+    }
+    if risk.recovery_blocked {
+        ui.label(RichText::new("Admission blocked: recovery requires reconciliation.").color(tokens.error));
+    }
+    if risk.risk_status != "healthy" {
+        ui.label(
+            RichText::new(format!("Risk status is not healthy: {}", risk.risk_status))
+                .color(tokens.warning),
+        );
+    }
+    ui.label(
+        RichText::new("Emergency stop is one click in the top bar. Outstanding orders and cancellation results are on Orders.")
+            .color(tokens.on_surface_variant),
+    );
+    ui.label(
+        RichText::new("Flattening is only through the controlled reduce-only exit below; automatic liquidation is unavailable.")
+            .color(tokens.on_surface_variant),
+    );
+    ui.label(
+        RichText::new("Limits are set and checked by the independent risk engine. This screen only shows them; it cannot change them.")
+            .color(tokens.on_surface_variant),
+    );
+}
+
+pub fn render_settings(ui: &mut egui::Ui, tokens: &DesignTokens) {
+    ui.label(RichText::new("Display").strong().color(tokens.on_surface));
+    ui.label(
+        RichText::new(
+            "Dark theme with the approved design tokens; every status uses text and a symbol, never colour alone.",
+        )
+        .color(tokens.on_surface_variant),
+    );
+    ui.label(
+        RichText::new(
+            "Navigation collapses below 1040 px and summary panels stack below 790 px.",
+        )
+        .color(tokens.on_surface_variant),
+    );
+}
+
+/// Connections workspace: only observed local state is shown. No broker,
+/// exchange session, token or account is ever presented as connected.
+pub fn render_connections(
+    ui: &mut egui::Ui,
+    tokens: &DesignTokens,
+    snapshot: &AccountSnapshot,
+    market: Option<&GenerationSnapshot>,
+    data_dir: &str,
+    risk: &RiskStateView,
+) {
+    ui.heading(RichText::new("Connections").color(tokens.on_surface));
+    ui.add_space(8.0);
+    ui.label(RichText::new("Local backend").strong().color(tokens.on_surface));
+    ui.label(format!(
+        "Control service: Connected (single owner) - account {} / session {}",
+        snapshot.account_id, snapshot.session_id
+    ));
+    ui.label(format!(
+        "Session: {:?}   Storage: {:?}",
+        snapshot.session_state, snapshot.storage_health
+    ));
+    ui.label(format!("Last account update: {} ms", snapshot.last_update_ms));
+    ui.add_space(8.0);
+    ui.label(RichText::new("Market data").strong().color(tokens.on_surface));
+    match market {
+        Some(m) => {
+            ui.label(format!(
+                "Adapter: offline normalizer (bound streams: {})",
+                m.mark_bindings.len()
+            ));
+            ui.label(format!(
+                "Source class: {}",
+                m.book_analytics
+                    .as_ref()
+                    .and_then(|a| a.source_class)
+                    .map(|s| format!("{s:?}"))
+                    .unwrap_or_else(|| "Unavailable".to_string())
+            ));
+            ui.label(format!(
+                "Freshness: {:?}   Generated at: {} ms",
+                m.data_freshness, m.generated_at_ms
+            ));
+            ui.label(format!(
+                "Freshness deadline: {}",
+                m.freshness_deadline_ms
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "not provided".to_string())
+            ));
+        }
+        None => {
+            ui.label("Adapter: offline normalizer - no market snapshot loaded.");
+        }
+    }
+    ui.label(
+        RichText::new("Live broker feed: Unavailable - not implemented in paper mode.")
+            .color(tokens.on_surface_variant),
+    );
+    ui.add_space(8.0);
+    ui.label(RichText::new("Execution").strong().color(tokens.on_surface));
+    ui.label("Simulation adapter: active - paper fills only through the local simulator and OMS.");
+    ui.label("Broker adapter: Not implemented. No credentials are collected or stored.");
+    ui.add_space(8.0);
+    ui.label(RichText::new("Runtime").strong().color(tokens.on_surface));
+    ui.label(format!("Data folder: {data_dir}"));
+    ui.label(format!(
+        "Live trading enabled: {} (must be false)",
+        risk.live_trading_enabled
+    ));
+    ui.add_space(8.0);
+    ui.separator();
+    render_settings(ui, tokens);
+}
+
+pub fn render_first_time_setup(ui: &mut egui::Ui, tokens: &DesignTokens) {
+    ui.heading(RichText::new("First-Time Setup").color(tokens.on_surface));
+    ui.add_space(8.0);
+    ui.label(RichText::new("Create or select an isolated simulation account.").color(tokens.on_surface));
+    ui.label(RichText::new("Simulation capital and risk limits apply; no real funds are used.").color(tokens.on_surface_variant));
+    ui.add_space(8.0);
+    ui.label(RichText::new("Existing accounts are never overwritten automatically.").color(tokens.on_surface_variant));
+    ui.add_space(8.0);
+    ui.label(RichText::new("Confirm explicitly before starting simulation.").color(tokens.on_surface_variant));
+}
+
+pub fn render_live_trading_authorization(ui: &mut egui::Ui, tokens: &DesignTokens) {
+    ui.heading(RichText::new("Live Trading Authorization").color(tokens.on_surface));
+    ui.add_space(8.0);
+    ui.label(RichText::new("LIVE TRADING UNAVAILABLE").color(tokens.on_surface));
+    ui.add_space(8.0);
+    ui.label(RichText::new("Broker integration, strategy validation, and regulatory prerequisites are unfinished.").color(tokens.on_surface_variant));
+    ui.label(RichText::new("No activation control can enable real trading.").color(tokens.on_surface_variant));
+}
+
+pub fn render_emergency_recovery(ui: &mut egui::Ui, tokens: &DesignTokens, risk: &RiskStateView) {
+    ui.heading(RichText::new("Emergency Stop and Recovery").color(tokens.on_surface));
+    ui.add_space(8.0);
+    ui.label(RichText::new(format!("Lock requested: {}", risk.emergency_lock)).color(tokens.on_surface));
+    ui.label(RichText::new(format!("Lock persisted: {}", risk.emergency_lock)).color(tokens.on_surface));
+    ui.label(RichText::new("Cancellation status: Unavailable").color(tokens.on_surface_variant));
+    ui.label(RichText::new(format!("Remaining positions: {}", risk.positions_count)).color(tokens.on_surface));
+    ui.label(RichText::new("Unresolved orders: Unavailable").color(tokens.on_surface_variant));
+    let recovery = if risk.emergency_lock {
+        "latched"
+    } else if risk.recovery_blocked {
+        "blocked"
+    } else {
+        "clear"
+    };
+    ui.label(RichText::new(format!("Recovery status: {recovery}")).color(tokens.on_surface));
+    ui.label(RichText::new("Outstanding exposure: Unavailable").color(tokens.on_surface_variant));
+    ui.add_space(8.0);
+    ui.label(RichText::new("Authorized unlock requires explicit operator confirmation and is validated by the backend; it is never automatic.").color(tokens.on_surface_variant));
+    ui.label(RichText::new("An active lock does not imply the account is safe or exposure is closed.").color(tokens.on_surface_variant));
+}
+
+pub fn render_advanced_mode(
+    ui: &mut egui::Ui,
+    tokens: &DesignTokens,
+    risk: &RiskStateView,
+    market: Option<&GenerationSnapshot>,
+) {
+    ui.heading(RichText::new("Advanced Mode").color(tokens.on_surface));
+    ui.add_space(8.0);
+    render_market_status(ui, tokens, market);
+    for item in ["Orders", "Fills", "Positions", "Audit events", "Risk rejection reasons", "SQLite health", "System diagnostics", "Simulation event history"] {
+        ui.label(RichText::new(format!("{}: Unavailable", item)).color(tokens.on_surface_variant));
+    }
+    ui.add_space(8.0);
+    ui.label(RichText::new(format!("Live trading enabled: {} (must be false)", risk.live_trading_enabled)).color(tokens.on_surface_variant));
+    ui.label(RichText::new("Unimplemented professional features are marked unavailable.").color(tokens.on_surface_variant));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_types::Money;
+    use eframe::egui::{CentralPanel, Context, Pos2, RawInput, Rect, Shape, vec2};
+    use hft_app::{
+        AccountSnapshot, DataFreshness, RecoveryState, SessionStatus, StorageHealth,
+    };
+
+    fn home_render_text(
+        snap: &AccountSnapshot,
+        market: Option<&GenerationSnapshot>,
+        demo: Option<&OfflineFeedDemoResult>,
+    ) -> String {
+        let ctx = Context::default();
+        let mut text = String::new();
+        for _ in 0..3u32 {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 900.0))),
+                time: Some(0.016),
+                predicted_dt: 0.016,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                CentralPanel::default().show(ui, |ui| {
+                    let _ = render_home(
+                        ui,
+                        &crate::theme::DARK_TOKENS,
+                        snap,
+                        None,
+                        market,
+                        demo,
+                        false,
+                        &[],
+                    );
+                });
+            });
+            for clipped in &out.shapes {
+                if let Shape::Text(ts) = &clipped.shape {
+                    text.push_str(ts.galley.text());
+                    text.push('\n');
+                }
+            }
+            // The headless harness never uploads textures; consume the delta
+            // so epaint's drop check does not panic on newly needed glyphs.
+            out.textures_delta.clear();
+        }
+        text
+    }
+
+    fn test_snapshot() -> AccountSnapshot {
+        AccountSnapshot {
+            schema_version: "1.0".to_string(),
+            trading_classification: "SIMULATION_ONLY".to_string(),
+            account_id: 424242,
+            session_id: 777,
+            session_state: SessionStatus::Running,
+            generation: 9,
+            cash_balance: Some(Money(11_111_100)),
+            available_funds: Some(Money(33_333_300)),
+            reserved_funds: Some(Money(22_222_200)),
+            position_cost_basis: Some(Money(5_000_000)),
+            market_value: Some(Money(5_100_000)),
+            account_equity: Some(Money(44_444_400)),
+            realized_pnl: Some(Money(100_000)),
+            unrealized_pnl: Some(Money(200_000)),
+            net_pnl: Some(Money(-555_00)),
+            fees: Some(Money(2_000)),
+            risk_status: "healthy".to_string(),
+            emergency_lock: false,
+            storage_health: StorageHealth::Healthy,
+            recovery_state: RecoveryState::Ready,
+            recovery_error: None,
+            last_update_ms: 1_700_000_000,
+            data_freshness: DataFreshness::Fresh,
+            starting_capital: Some(Money(100_000_000)),
+            positions: vec![],
+        }
+    }
+
+    #[test]
+    fn home_renders_distinct_balances() {
+        let snap = test_snapshot();
+        let text = home_render_text(&snap, None, None);
+        let cash = crate::format::format_money_inr(snap.cash_balance.unwrap());
+        let available = crate::format::format_money_inr(snap.available_funds.unwrap());
+        let reserved = crate::format::format_money_inr(snap.reserved_funds.unwrap());
+        let equity = crate::format::format_money_inr(snap.account_equity.unwrap());
+        let net_pnl = crate::format::format_pnl_inr(snap.net_pnl.unwrap());
+        assert!(text.contains("Trading Desk"), "trading desk heading missing");
+        assert!(text.contains(&cash), "cash balance missing");
+        assert!(text.contains(&available), "available funds missing");
+        assert!(text.contains(&reserved), "reserved funds missing");
+        assert!(text.contains(&equity), "account equity missing");
+        assert!(text.contains(&net_pnl), "net pnl missing");
+        assert_ne!(cash, available);
+        assert_ne!(available, reserved);
+        assert_ne!(reserved, equity);
+        assert!(
+            text.contains("Market status: Unavailable (no generation snapshot loaded)"),
+            "missing market status must render as unavailable, never inferred"
+        );
+    }
+
+    fn test_bundle() -> GenerationSnapshot {
+        GenerationSnapshot {
+            schema_version: "1.0".to_string(),
+            trading_classification: "SIMULATION_ONLY".to_string(),
+            generation: 9,
+            market_generation: 3,
+            generated_at_ms: 1_700_000_000_000,
+            freshness_deadline_ms: Some(1_700_000_005_000),
+            data_freshness: DataFreshness::Unknown,
+            complete: false,
+            mark_bindings: vec![
+                ("offline-stream".to_string(), "TCS".to_string()),
+                (
+                    hft_app::DEMO_MARKET_STREAM_ID.to_string(),
+                    "RELIANCE".to_string(),
+                ),
+            ],
+            position_valuations: Vec::new(),
+            book_analytics: None,
+            account: test_snapshot(),
+        }
+    }
+
+    #[test]
+    fn home_renders_provided_market_status_without_inference() {
+        let snap = test_snapshot();
+        let bundle = test_bundle();
+        let text = home_render_text(&snap, Some(&bundle), None);
+        assert!(text.contains("SIMULATION_ONLY"), "classification missing");
+        assert!(text.contains("Data freshness: Unknown"), "provided freshness missing");
+        assert!(text.contains("Valuation coverage complete: false"), "coverage must stay false/unknown, not fresh");
+        assert!(text.contains("1700000005000"), "provided freshness deadline missing");
+        assert!(text.contains("offline-stream -> TCS"), "provided binding missing");
+        assert!(
+            text.contains("hft-app-explicit-demo -> RELIANCE [explicit demo stream]"),
+            "explicit demo stream must be labeled, not presented as offline observation"
+        );
+        assert!(text.contains("Position valuations: none provided"), "empty valuations must be stated");
+        assert!(
+            text.contains("Book analytics (order book, spread, depth, volatility): Unavailable"),
+            "absent book analytics must render as unavailable, never inferred"
+        );
+        assert!(
+            text.contains("Live feed: Unavailable"),
+            "no live feed must be stated"
+        );
+    }
+
+    fn test_analytics() -> BookAnalyticsSnapshot {
+        BookAnalyticsSnapshot {
+            spread_paise: Some(7),
+            mid_price_paise: Some(123_456),
+            spread_bps: Some(11),
+            bid_depth_qty: Some(250),
+            bid_depth_levels: 2,
+            ask_depth_qty: Some(90),
+            ask_depth_levels: 1,
+            imbalance_ratio_bps: Some(-125),
+            volatility_rms_bps: Some(42),
+            update_rate: Some(2),
+            ..BookAnalyticsSnapshot::default()
+        }
+    }
+
+    fn test_demo() -> OfflineFeedDemoResult {
+        OfflineFeedDemoResult {
+            schema_version: "test-schema",
+            classification: "SIMULATION_ONLY",
+            stream_id: "offline-feed-demo".to_string(),
+            instrument_id: "RELIANCE".to_string(),
+            applied_events: 4,
+            book_analytics: test_analytics(),
+        }
+    }
+
+    #[test]
+    fn home_renders_generation_book_analytics_without_invented_bid_ask() {
+        let snap = test_snapshot();
+        let mut bundle = test_bundle();
+        bundle.book_analytics = Some(test_analytics());
+        let text = home_render_text(&snap, Some(&bundle), None);
+        assert!(text.contains("Book analytics (from generation snapshot):"), "bundle analytics heading missing");
+        assert!(text.contains("Mid price: 123456 paise"), "provided mid price missing");
+        assert!(text.contains("Spread: 7 paise"), "provided spread missing");
+        assert!(text.contains("Spread (bps): 11 bps"), "provided spread bps missing");
+        assert!(text.contains("Bid depth: 250 shares across 2 level(s)"), "provided bid depth missing");
+        assert!(text.contains("Ask depth: 90 shares across 1 level(s)"), "provided ask depth missing");
+        assert!(text.contains("Imbalance ratio: -125 bps"), "provided imbalance missing");
+        assert!(text.contains("Volatility (RMS return): 42 bps"), "provided volatility missing");
+        assert!(text.contains("Update rate (average events per window): 2"), "provided update rate missing");
+        assert!(text.contains("Best bid price: Unavailable"), "unsupported best bid must stay unavailable");
+        assert!(text.contains("Best ask price: Unavailable"), "unsupported best ask must stay unavailable");
+        assert!(text.contains("Live feed: Unavailable"), "live feed limit must still be stated");
+    }
+
+    #[test]
+    fn home_renders_offline_feed_demo_result() {
+        let snap = test_snapshot();
+        let demo = test_demo();
+        let text = home_render_text(&snap, None, Some(&demo));
+        assert!(text.contains("Stream: offline-feed-demo"), "demo stream missing");
+        assert!(text.contains("Instrument: RELIANCE"), "demo instrument missing");
+        assert!(text.contains("Applied events: 4"), "demo applied count missing");
+        assert!(text.contains("Book analytics (offline feed demo):"), "demo analytics heading missing");
+        assert!(text.contains("Spread: 7 paise"), "demo spread missing");
+        let text_none = home_render_text(&snap, None, None);
+        assert!(text_none.contains("Offline feed demo: not run yet"), "absent demo must be stated, not fabricated");
+    }
+
+    fn test_history() -> FinancialHistory {
+        let entry = |order_id: u64, state: &str, qty: i64, filled: i64| FinancialHistoryEntry {
+            order_id,
+            symbol: "RELIANCE".to_string(),
+            side: "Buy".to_string(),
+            price: core_types::Price(2500_00),
+            qty: core_types::Qty(qty),
+            filled_qty: core_types::Qty(filled),
+            state: state.to_string(),
+            reserved_capital: Money(0),
+            created_at_ns: 1,
+            updated_at_ns: 2,
+        };
+        FinancialHistory {
+            schema_version: "1".to_string(),
+            trading_classification: "SIMULATION_ONLY".to_string(),
+            account_id: 1,
+            session_id: 1,
+            generated_at_ms: 0,
+            total_order_count: 3,
+            entries: vec![
+                entry(1, "Filled", 100, 100),
+                entry(2, "Unknown", 10, 0),
+                entry(3, "Accepted", 10, 4),
+            ],
+            starting_capital: Some(Money(1_000_000)),
+            cash_balance: Some(Money(1_000_000)),
+            realized_pnl: Some(Money::ZERO),
+            cumulative_fees: Some(Money::ZERO),
+            positions: vec![],
+        }
+    }
+
+    fn orders_render_text(
+        history: &FinancialHistory,
+        filter: OrderFilter,
+        selected: Option<u64>,
+    ) -> String {
+        let ctx = Context::default();
+        let snap = test_snapshot();
+        let mut filter = filter;
+        let mut selected = selected;
+        let mut text = String::new();
+        for _ in 0..3u32 {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 900.0))),
+                time: Some(0.016),
+                predicted_dt: 0.016,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                CentralPanel::default().show(ui, |ui| {
+                    let _ = render_orders(
+                        ui,
+                        &crate::theme::DARK_TOKENS,
+                        Some(history),
+                        &snap,
+                        None,
+                        &mut filter,
+                        &mut selected,
+                        false,
+                        None,
+                    );
+                });
+            });
+            for clipped in &out.shapes {
+                if let Shape::Text(ts) = &clipped.shape {
+                    text.push_str(ts.galley.text());
+                    text.push('\n');
+                }
+            }
+            out.textures_delta.clear();
+        }
+        text
+    }
+
+    #[test]
+    fn order_filters_never_treat_unknown_as_active_or_completed() {
+        assert!(OrderFilter::Active.matches("Accepted"));
+        assert!(OrderFilter::Active.matches("PartiallyFilled"));
+        assert!(!OrderFilter::Active.matches("Unknown"));
+        assert!(!OrderFilter::Completed.matches("Unknown"));
+        assert!(!OrderFilter::Canceled.matches("Unknown"));
+        assert!(OrderFilter::Unresolved.matches("Unknown"));
+    }
+
+    #[test]
+    fn orders_view_marks_unknown_unresolved_and_shows_checked_remaining() {
+        let hist = test_history();
+        let text = orders_render_text(&hist, OrderFilter::Unresolved, Some(2));
+        assert!(text.contains("Unknown"));
+        assert!(text.contains("reconciliation is required"));
+        let text = orders_render_text(&hist, OrderFilter::Active, Some(3));
+        assert!(text.contains("Accepted"));
+        assert!(text.contains("Remaining: 6"), "remaining must be qty minus filled");
+        assert!(!text.contains("Unresolved order"), "accepted order must not be marked unresolved");
+    }
+}

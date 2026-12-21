@@ -1,0 +1,29 @@
+{
+  "revision": "1c5c2087f387e4aeddfcc7c78eead83aef73f379",
+  "scope": "Rust syntax parsing only; no type check, build or test",
+  "timestamp": "2026-12-20T20:44:58.7707301+05:30",
+  "exit_code": 0,
+  "source_fingerprints": [
+    {
+      "parse_exit": 0,
+      "path": "desktop/src/hft-app/src/lib.rs",
+      "sha256": "c262ad2468af3454348ab6ea25ad8f444f7229e2edcc6d9c905a4609ab19c23f"
+    },
+    {
+      "parse_exit": 0,
+      "path": "desktop/src/hft-app/src/main.rs",
+      "sha256": "c83ea031c364268a422db6bcc6fdde47ec6c03b7f380092948d28e616cb9eaa1"
+    },
+    {
+      "parse_exit": 0,
+      "path": "desktop/src/hft-app/src/authenticated_control.rs",
+      "sha256": "321f35a910ccd0fbbd73483b2fe694c43a847375b9accf3b51b4410b3e5cf64a"
+    },
+    {
+      "parse_exit": 0,
+      "path": "desktop/src/desktop-ui/src/main.rs",
+      "sha256": "0b8e7a87ba528d29f29be0f5e923c0f1615fefe116e63e94bf3c38f41ad3eaec"
+    }
+  ],
+  "command": "rustfmt --edition 2021 --emit stdout --config skip_children=true"
+}

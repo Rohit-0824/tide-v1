@@ -1,0 +1,44 @@
+{
+    "passed":  7,
+    "failed":  0,
+    "total":  7,
+    "fixture_kept":  false,
+    "fixture_root":  null,
+    "results":  [
+                    {
+                        "name":  "Accepted receipt binds revision, lock and artifact hashes",
+                        "passed":  true,
+                        "detail":  "revision=1c5c208 lock=6a7d8be6734b3e2b817ea6c53b508c9b3fafad7b6cf9452478112f62f7da551f artifact=70ea06053509b85e86aaa7ae9a844c489068f32741581cb6b773af42e272d088"
+                    },
+                    {
+                        "name":  "Denied admission uses a unique attempt path and preserves accepted receipt",
+                        "passed":  true,
+                        "detail":  "attempt=C:\\Users\\syroh\\AppData\\Local\\Temp\\tide-evidence-test-9fd01b595cab4ef09a77446be3559432\\reports\\target-evidence-attempt-20261219T181522400-18724-1e0d9de8892a4939bde063729d4661ca.json"
+                    },
+                    {
+                        "name":  "Failed execution uses a unique attempt path and preserves accepted receipt",
+                        "passed":  true,
+                        "detail":  "attempt=C:\\Users\\syroh\\AppData\\Local\\Temp\\tide-evidence-test-9fd01b595cab4ef09a77446be3559432\\reports\\target-evidence-attempt-20261219T181522807-18724-c12fcbf8ed664cd1a78231bf6a8daa2a.json"
+                    },
+                    {
+                        "name":  "Probe and simulated outcomes cannot claim the canonical production receipt",
+                        "passed":  true,
+                        "detail":  "probe=C:\\Users\\syroh\\AppData\\Local\\Temp\\tide-evidence-test-9fd01b595cab4ef09a77446be3559432\\reports\\target-evidence-attempt-20261219T181523197-18724-d6017c2d2bc64ab69d394552c2b84763.json simulated=C:\\Users\\syroh\\AppData\\Local\\Temp\\tide-evidence-test-9fd01b595cab4ef09a77446be3559432\\reports\\target-evidence-attempt-20261219T181523565-18724-6c22f5499dd144f3b884193a7bb4cee2.json"
+                    },
+                    {
+                        "name":  "Repeated denied attempts receive unique paths",
+                        "passed":  true,
+                        "detail":  "paths=C:\\Users\\syroh\\AppData\\Local\\Temp\\tide-evidence-test-9fd01b595cab4ef09a77446be3559432\\reports\\target-evidence-attempt-20261219T181523967-18724-ed17a51146b94a3fa97ff6f993498c9d.json;C:\\Users\\syroh\\AppData\\Local\\Temp\\tide-evidence-test-9fd01b595cab4ef09a77446be3559432\\reports\\target-evidence-attempt-20261219T181524368-18724-c173332d2d3e4df59fa0ceecfcfc061d.json;C:\\Users\\syroh\\AppData\\Local\\Temp\\tide-evidence-test-9fd01b595cab4ef09a77446be3559432\\reports\\target-evidence-attempt-20261219T181524746-18724-c5342771a70545c9adfe62b52c4b3fc3.json;C:\\Users\\syroh\\AppData\\Local\\Temp\\tide-evidence-test-9fd01b595cab4ef09a77446be3559432\\reports\\target-evidence-attempt-20261219T181525128-18724-7b85c666f0714d9da33a0a1338d4d962.json;C:\\Users\\syroh\\AppData\\Local\\Temp\\tide-evidence-test-9fd01b595cab4ef09a77446be3559432\\reports\\target-evidence-attempt-20261219T181525513-18724-d9d700ac92e64986b634f0eac8e42818.json"
+                    },
+                    {
+                        "name":  "Interrupted accepted write is atomic and preserves the prior accepted receipt",
+                        "passed":  true,
+                        "detail":  "sawTemp=True childExited=True"
+                    },
+                    {
+                        "name":  "Concurrent denied attempts produce distinct files and preserve accepted receipt",
+                        "passed":  true,
+                        "detail":  "paths=C:\\Users\\syroh\\AppData\\Local\\Temp\\tide-evidence-test-9fd01b595cab4ef09a77446be3559432\\reports\\target-evidence-attempt-20261219T181530827-17768-1e5a3094e47d4111977ee0b39f8bd030.json;C:\\Users\\syroh\\AppData\\Local\\Temp\\tide-evidence-test-9fd01b595cab4ef09a77446be3559432\\reports\\target-evidence-attempt-20261219T181530829-8112-dca23893d54c4101b0164ec18365818c.json;C:\\Users\\syroh\\AppData\\Local\\Temp\\tide-evidence-test-9fd01b595cab4ef09a77446be3559432\\reports\\target-evidence-attempt-20261219T181530825-15700-a8368460c4bf44db8bedaaeb38ea6ee2.json;C:\\Users\\syroh\\AppData\\Local\\Temp\\tide-evidence-test-9fd01b595cab4ef09a77446be3559432\\reports\\target-evidence-attempt-20261219T181530869-15364-2e4aadb41df84a56b8ced5d56a88dd3e.json"
+                    }
+                ]
+}

@@ -1,0 +1,176 @@
+name: tide-rust-ci
+# Hardened manual Windows GNU CI for Tide V5.
+# Free-tier bounded: manual dispatch only, 30 min timeout, 1-day log-only artifacts.
+on:
+  workflow_dispatch:
+    inputs:
+      packages:
+        description: 'Allowlisted packages (space separated): core-types event-journal risk-engine oms simulator market-data hft-app desktop-ui session-lock lab'
+        required: true
+        default: 'oms'
+        type: string
+      target_kind:
+        description: 'Cargo test target kind'
+        required: true
+        default: 'lib'
+        type: choice
+        options:
+          - lib
+          - bin
+          - tests
+          - all-targets
+      test_filter:
+        description: 'Optional exact test name filter (alphanumeric, _, :, ., - only)'
+        required: false
+        default: ''
+        type: string
+      run_build:
+        description: 'Build hft-app and desktop-ui binaries after tests'
+        required: true
+        default: false
+        type: boolean
+      run_audit:
+        description: 'Run offline RustSec lockfile audit using pinned archive'
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tide-rust-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: Windows GNU Rust CI
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate workflow inputs
+        shell: pwsh
+        env:
+          INPUT_PACKAGES: ${{ inputs.packages }}
+          INPUT_TARGET_KIND: ${{ inputs.target_kind }}
+          INPUT_TEST_FILTER: ${{ inputs.test_filter }}
+        run: |
+          $allowed = @('core-types','event-journal','risk-engine','oms','simulator','market-data','hft-app','desktop-ui','session-lock','lab')
+          $pkgs = @($env:INPUT_PACKAGES.Split(' ', [StringSplitOptions]::RemoveEmptyEntries))
+          if ($pkgs.Count -eq 0) { throw 'No packages selected.' }
+          foreach ($p in $pkgs) {
+            if ($p -notin $allowed) { throw "Disallowed package name: $p" }
+          }
+          if ($env:INPUT_TARGET_KIND -notin @('lib','bin','tests','all-targets')) {
+            throw "Invalid target_kind: $($env:INPUT_TARGET_KIND)"
+          }
+          if ($env:INPUT_TEST_FILTER -and $env:INPUT_TEST_FILTER -cnotmatch '^[A-Za-z0-9_:.-]+$') {
+            throw "Invalid characters in test_filter: $($env:INPUT_TEST_FILTER)"
+          }
+          if ($pkgs -contains 'lab' -and $pkgs.Count -gt 1) {
+            throw 'Run lab separately from desktop workspace packages.'
+          }
+          Write-Output "Validated packages=$($pkgs -join ' ') target_kind=$($env:INPUT_TARGET_KIND) filter=$($env:INPUT_TEST_FILTER)"
+
+      - name: Rust GNU target and MinGW
+        shell: pwsh
+        run: |
+          rustup target add x86_64-pc-windows-gnu
+          $mingw = 'C:\msys64\mingw64\bin'
+          if (-not (Test-Path (Join-Path $mingw 'gcc.exe'))) { throw "MinGW gcc not found at $mingw" }
+          $mingw | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          rustc --version
+          cargo --version
+          & (Join-Path $mingw 'gcc.exe') --version | Select-Object -First 1
+
+      - name: Cargo registry cache (bounded, no target dir)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-registry-${{ runner.os }}-${{ hashFiles('desktop/Cargo.lock') }}
+          restore-keys: cargo-registry-${{ runner.os }}-
+
+      - name: Targeted tests
+        shell: pwsh
+        env:
+          CARGO_TERM_COLOR: never
+          CARGO_INCREMENTAL: '0'
+          INPUT_PACKAGES: ${{ inputs.packages }}
+          INPUT_TARGET_KIND: ${{ inputs.target_kind }}
+          INPUT_TEST_FILTER: ${{ inputs.test_filter }}
+          GIT_SHA: ${{ github.sha }}
+        run: |
+          $pkgs = @($env:INPUT_PACKAGES.Split(' ', [StringSplitOptions]::RemoveEmptyEntries))
+          $isLab = ($pkgs.Count -eq 1 -and $pkgs[0] -eq 'lab')
+          $manifest = if ($isLab) { 'lab/Cargo.toml' } else { 'desktop/Cargo.toml' }
+          $cargoArgs = @('test', '--locked', '--manifest-path', $manifest, '--target', 'x86_64-pc-windows-gnu', '-j', '2')
+          if (-not $isLab) {
+            foreach ($p in $pkgs) { $cargoArgs += @('-p', $p) }
+          }
+          if ($env:INPUT_TARGET_KIND -eq 'lib') { $cargoArgs += '--lib' }
+          elseif ($env:INPUT_TARGET_KIND -eq 'bin') { $cargoArgs += '--bins' }
+          elseif ($env:INPUT_TARGET_KIND -eq 'tests') { $cargoArgs += '--tests' }
+          else { $cargoArgs += '--all-targets' }
+          $cargoArgs += @('--', '--test-threads=1')
+          if ($env:INPUT_TEST_FILTER) { $cargoArgs += @('--exact', $env:INPUT_TEST_FILTER) }
+          $cmdStr = 'cargo ' + ($cargoArgs -join ' ')
+          Write-Output $cmdStr
+          & cargo @cargoArgs 2>&1 | Tee-Object -FilePath test.log
+          $code = $LASTEXITCODE
+          $lockPath = if ($isLab) { 'lab/Cargo.lock' } else { 'desktop/Cargo.lock' }
+          $lockHash = (Get-FileHash -LiteralPath $lockPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $receipt = [ordered]@{
+            workflow = 'tide-rust-ci'
+            git_sha = $env:GIT_SHA
+            command = $cmdStr
+            target = 'x86_64-pc-windows-gnu'
+            manifest = $manifest
+            cargo_lock_sha256 = $lockHash
+            exit_code = $code
+            recorded_at_utc = (Get-Date).ToUniversalTime().ToString('o')
+          }
+          $receipt | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath 'ci-receipt.json' -Encoding utf8
+          exit $code
+
+      - name: Build desktop binaries
+        if: ${{ inputs.run_build }}
+        shell: pwsh
+        env:
+          CARGO_TERM_COLOR: never
+          CARGO_INCREMENTAL: '0'
+        run: |
+          cargo build --locked --manifest-path desktop/Cargo.toml --target x86_64-pc-windows-gnu -j 2 -p hft-app -p desktop-ui 2>&1 | Tee-Object -FilePath build.log
+          exit $LASTEXITCODE
+
+      - name: Verify pinned RustSec archive and audit lockfile
+        if: ${{ inputs.run_audit }}
+        shell: pwsh
+        run: |
+          $archive = 'reports/master/evidence/rustsec-osv-98943a5e675c.zip'
+          $expected = 'e794591a53abce8da52228cae0ca136ddb8e194a1c2f2e126a25266ea91064b6'
+          $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -cne $expected) { throw "RustSec archive SHA-256 mismatch: $actual" }
+          Write-Output "RustSec archive verified: $actual"
+          if (Test-Path 'audit-report.json') { Remove-Item 'audit-report.json' -Force }
+          cargo fetch --locked --manifest-path desktop/Cargo.toml --target x86_64-pc-windows-gnu
+          python scripts/audit-lockfile.py desktop/Cargo.toml $archive audit-report.json 2>&1 | Tee-Object -FilePath audit.log
+          exit $LASTEXITCODE
+
+      - name: Upload bounded logs and receipt (no executables)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tide-rust-logs-${{ github.run_id }}
+          path: |
+            test.log
+            build.log
+            audit.log
+            audit-report.json
+            ci-receipt.json
+          retention-days: 1
+          if-no-files-found: ignore

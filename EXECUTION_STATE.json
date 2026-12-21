@@ -1,26 +1,230 @@
 {
-  "schema_version": 1,
-  "project": "TIDE",
-  "current_mission": "M01",
-  "status": "BLOCKED",
-  "last_verified_at": null,
-  "completed_missions": ["M00"],
-  "next_mission": null,
-  "next_executable_task": "Merge PR 1, trigger the manual Windows workflow on main, and record its actual receipt; then continue M02.",
-  "verified_scope": [
-    "Requirements and architecture baseline",
-    "Pinned Rust workspace manifests",
-    "Paper-only execution policy tests",
-    "Formatting check",
-    "Workspace test suite",
-    "Windows and Linux-independent release workspace build"
+  "mission": "TIDE_MASTER_V5",
+  "updated": "2026-12-21",
+  "revision": "1c5c2087f387e4aeddfcc7c78eead83aef73f379",
+  "working_tree": "PARTIAL, uncommitted Gate B/C/D/K source preserved; inventory integrity and replay/auth changes await guarded Rust verification",
+  "commander_model": "Antigravity Commander (Gemini Hydrogen Medium)",
+  "worker_receipts": [
+    {"task": "W-FEE-CONTRACT", "model": "opencode/deepseek-v4.1-flash-free", "status": "BLOCKED_QUOTA", "session": "ses_d715aedaeffeNyJpipBluCAwIq"},
+    {"task": "W-FEE-CONTRACT-ALT", "model": "opencode/hy4-flash-free", "status": "BLOCKED_QUOTA", "session": "ses_d7150b3d9ffeozZUgrMvlb1gWT"},
+    {"task": "W11-FEED-SUPERVISOR-REVIEW", "model": "flash", "status": "COMPLETED", "session": "8fa9dfe7-e3b6-4f3e-a0fc-3ddb0ef6a49a"},
+    {"task": "W05-MATCHER-REVIEW", "model": "flash", "status": "COMPLETED", "session": "108b22c9-4c70-43e5-8d73-e52c3666275c"},
+    {"task": "W01-INVENTORY-REVIEW", "model": "flash", "status": "COMPLETED", "session": "f9f62d78-d731-4b58-b177-344b427156c1"},
+    {"task": "W02-FEES-FIFO-REVIEW", "model": "flash", "status": "COMPLETED", "session": "3d008229-640e-4399-8c1f-cc5b0e37beae"},
+    {"task": "W03-AUTH-REVIEW", "model": "flash", "status": "COMPLETED", "session": "61a7fdd8-4cc5-41aa-810f-71da6e2ad7f1", "notes": "Flagged signed-out bridge.rs:237-244 raw emergency error redaction gap for next Rust edit wave"}
   ],
-  "not_implemented": [
-    "Real or simulated order execution",
-    "Market data, replay, trading, and account ledger",
-    "Authentication, durable storage, and recovery",
-    "Desktop UI, strategy research, and reports"
+  "resources": {
+    "latest_guarded_attempt": {"receipt":"reports/master/evidence/oms-evidence-attempt-20261220T211728172-22736-045a4cbbf49f44fcaf3f5b7232b2c599.json","exit_code":4,"cargo_started":false,"ram_free_gb":0.997,"free_virtual_gb":6.586,"c_free_gb":11.49,"e_free_gb":9.03,"reason":"Requires +0.003 GiB physical RAM at the sampled 1.0 GiB guard threshold; virtual commit (6.586 GiB) and disk checks (C: 11.49 GiB, E: 9.03 GiB) passed."},
+    "desktop_target_guarded_attempt": {"receipt":"reports/master/evidence/desktop-ui-bin-evidence-attempt-20261220T203827388-39688-d1f36e3badbd4ebaa5efc7d9b9ef71d0.json","exit_code":4,"cargo_started":false,"ram_free_gb":0.857,"free_virtual_gb":1.572,"reason":"New desktop binary test target validates and fingerprints 60 inputs including session-lock and bundled lab fixture. Requires +0.143 GiB RAM and +1.428 GiB commit. Prior validation failure is preserved separately."},
+    "ram_free_gb": 0.698,
+    "free_virtual_gb": 4.471,
+    "c_free_gb": 2.93,
+    "e_free_gb": 5.43,
+    "admission": "2026-12-21 latest observation (not a build attempt), no compiler process. BLOCKED ON PHYSICAL RAM ONLY: 0.698 GiB available vs 1.0 GiB required (deficit ~0.302 GiB). Commit 4.471 GiB, C: 2.93 GiB, E: 5.43 GiB all pass. Do not bypass guards or terminate unrelated processes.",
+    "commit_diagnostics": "Counter sample 25.982 GiB committed of 26.859 GiB, 733 MiB RAM available. C:\\pagefile.sys is system-managed, 19981 MiB allocated / 2296 MiB in use / 4560 MiB peak. Low commit headroom reflects allocation commitments, not page-file bytes already written. Largest private allocations sampled: WebView2 1442 MiB, OpenCode shared CLI 1138 MiB, ChatGPT 638 MiB, Explorer 608 MiB, MySQL 579 MiB. Nine Serena children shared one CLI parent; no safe per-session OS-process ownership inferred.",
+    "authorized_cleanup_done": "19 + 48 incremental dirs (642183533 bytes) + 5 superseded desktop-ui build dirs (1844481436 bytes); current exe fingerprint 6726ae38 preserved"
+  },
+  "human_decisions_required": [],
+  "human_verification": [
+    {
+      "id": "H4",
+      "status": "OWNER_ATTESTED",
+      "evidence": "B-native-workstation-attestation-11d9eb84ec8e4ce29fc8449027ae1557.json; native fixture PID 37812, no corroborating Windows Security events found"
+    }
   ],
-  "evidence_index": "EVIDENCE_INDEX.md"
+  "tasks": [
+    {
+      "id": "T-INVENTORY-INTEGRITY",
+      "objective": "Reserve outstanding sells against confirmed FIFO-lot inventory; preserve reduce-only safety and reject inconsistent reservations on recovery",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "evidence": "Source checks only. Existing OMS orders are the reservation owner; unresolved SELL remainders are retained. Checked subtraction rejects over-reservation on admission/recovery, and the quantity view returns zero on invalid state. Added restart/over-reservation coverage; existing hft-app scenario now asserts remaining 60 shares and final latch.",
+      "next": "When admitted, from Tide run .\\scripts\\Invoke-TideLabBuild.ps1 -Target oms -UniqueReceipt. Verify the recorded harness hash and, under the shared lock, run the exact focused tests in continuation.focused_tests; then affected suites."
+    },
+    {
+      "id": "T-SQLITE-ACQUIRE",
+      "objective": "Patch RUSTSEC-2026-0459 with bundled SQLite >= 3.54.0",
+      "status": "VERIFIED",
+      "evidence": "rusqlite 0.44.0 / libsqlite3-sys 0.41.0 / hashlink 0.12.3 checksums match Cargo.lock; SQLITE_VERSION 3.55.0; metadata 238 target packages; RustSec audit 448 packages, 0 applicable",
+      "next": "none"
+    },
+    {
+      "id": "T-SQLITE-RUNTIME",
+      "objective": "Compile and run the linked SQLite >= 3.54.0 runtime acceptance test",
+      "status": "VERIFIED",
+      "depends_on": [],
+      "acceptance": "event-journal runtime_sqlite_is_patched_and_configured passes on the patched build",
+      "evidence": "guarded build BUILD_PASSED; harness event_journal-03aa6a4949411b47.exe sha a56e142a...; runtime reports sqlite_version=3.55.0, source c63252be..., WAL, synchronous=FULL, foreign_keys=1, integrity=ok, exit 0",
+      "next": "none"
+    },
+    {
+      "id": "T-DEPENDENT-REGRESSIONS",
+      "objective": "Re-run journal/OMS/hft-app/desktop regressions on patched SQLite",
+      "status": "VERIFIED",
+      "depends_on": ["T-SQLITE-RUNTIME"],
+      "evidence": "HISTORICAL_VALID: C-D-workspace-c6aa1e5ad2fc41bcab760b8168d4142a.txt, 353/353 at recorded inputs, both crash barriers; current dependent application and OMS crash/financial paths need scoped requalification."
+    },
+    {
+      "id": "T-AUTH-OSLOCK",
+      "objective": "Revoke capability on Windows session lock",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "depends_on": [],
+      "evidence": "six lib suites 226/226 at native candidate fingerprints in B-CD-current-tests-86e9e21b8463498c953eccc2f1bf5810.txt; native Windows lock/unlock owner-attested on same desktop artifact",
+      "next": "Obtain fresh independent review, requalify source after journal/OMS change"
+    },
+    {
+      "id": "T-AUTH-FIXES",
+      "objective": "Fix Gate B non-blocking findings",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "evidence": "emergency_reconciled reset and resume latch check; subsequent changes enforce 512 character unlock reason at OMS, permit all backend-legal lengths in GUI, remove GUI password undo history, clear private forms and redact independent actor emergency responses. Later changes need verification; historical review still open",
+      "next": "Verify stale replay installation discards the candidate, durable emergency latch is restored if the mirror cannot be removed, and unresolved orders deny unlock. Native workstation lock/unlock and independent review remain pending."
+    },
+    {
+      "id": "T-AUTH-COMPILE",
+      "objective": "Compile and test authenticated actor, CLI and desktop paths",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "depends_on": ["T-AUTH-FIXES"],
+      "evidence": "integrated CLI and desktop compiled exit 0; desktop b979d89f15d01838a23d57ae4fc274cacb3c174894aa85b831234a205315e53b and CLI 0b3e37f52eb8a30ad1a219885f1f1db229ef8dc85e5138d6289d1bcf23321029. CLI config runtime exited 0 without opening the journal. Protected CLI runtime and current schema qualification pending."
+    },
+    {
+      "id": "T-STORAGE-DETECTOR",
+      "objective": "Read-only build-storage inventory and growth detector",
+      "status": "VERIFIED",
+      "depends_on": [],
+      "evidence": "scripts/Measure-BuildStorage.ps1; current inventory total 3720849654 bytes, 12 evidence-dependent superseded candidates (270780816 bytes), 31 required build tools, 3 required root executables; growth run delta 0"
+    },
+    {
+      "id": "T-EVIDENCE-HANDLING",
+      "objective": "Receipt overwrite protection and fixture verification",
+      "status": "VERIFIED",
+      "depends_on": [],
+      "evidence": "scripts/Test-EvidenceReceiptHandling.ps1 7/7 against the production Write-Evidence extracted into a temp fixture; canonical receipt unchanged for denied/failed/probe/simulated/interrupted/concurrent cases; revision+lock+artifact hashes bound"
+    },
+    {
+      "id": "T-REPLAY-INTEGRATION",
+      "objective": "Compile replay.rs and wire replay clock/session/provenance",
+      "status": "IMPLEMENTED_UNVERIFIED",
+      "depends_on": [],
+      "evidence": "Historical backend cohort and manifest checks. Current source rechecks authorization after validation and clears obsolete panel timeout after a matching reply while preserving explicit command errors. Added actor, backend and panel assertions; the originally reported native failure is still UNVERIFIED."
+    },
+    {
+      "id": "T-FEE-LEDGER",
+      "objective": "Compile fees.rs and wire versioned policies into ledger/reservation",
+      "status": "COMPONENT_VERIFIED",
+      "depends_on": [],
+      "evidence": "HISTORICAL_VALID: C-D-workspace-c6aa1e5ad2fc41bcab760b8168d4142a.txt. Current source still uses immutable per-order policy, incremental cumulative fee deltas on actual turnover, worst-limit buy reserves, and transactional fill/lot/account/risk updates. Legacy oracle remains 5_000_600 paise. Current OMS/ledger changes invalidate affected financial tests and crash acceptance until rerun."
+    },
+    {
+      "id": "T-MATCHER",
+      "objective": "Market-aware deterministic matcher through the existing OMS adapter",
+      "status": "DEPENDENCY_BLOCKED",
+      "depends_on": ["T-INVENTORY-INTEGRITY", "T-REPLAY-INTEGRATION", "T-FEE-LEDGER"]
+    },
+    {
+      "id": "T-SUPERVISOR",
+      "objective": "Autonomous paper supervisor over C-G",
+      "status": "DEPENDENCY_BLOCKED",
+      "depends_on": ["T-MATCHER", "T-AUTH-COMPILE"]
+    },
+    {
+      "id": "T-NATIVE-AUTH-UI",
+      "objective": "Authenticated native desktop lifecycle and parity",
+      "status": "DEPENDENCY_BLOCKED",
+      "depends_on": ["T-AUTH-COMPILE"]
+    },
+    {
+      "id": "T-V4-ROADMAP",
+      "objective": "Reconcile T00A-T19/HBT01-04/BUILD 01-09",
+      "status": "VERIFIED",
+      "evidence": "V4 roadmap file absent in E:\\Tide-Workspace, E:\\4, reference; crosswalk reconstructed and recorded"
+    },
+    {
+      "id": "T-PACKAGING",
+      "objective": "Release build, installer, clean-machine install/rollback",
+      "status": "DEPENDENCY_BLOCKED",
+      "depends_on": ["T-SUPERVISOR", "T-NATIVE-AUTH-UI", "T-SQLITE-RUNTIME"]
+    },
+    {
+      "id": "T-FINAL-REVIEW",
+      "objective": "Independent final V5 review and acceptance",
+      "status": "DEPENDENCY_BLOCKED",
+      "depends_on": ["T-PACKAGING"]
+    }
+  ],
+  "continuation": {
+    "commander_work": ["desktop/src/oms/src/lib.rs", "desktop/src/oms/src/ledger.rs", "desktop/src/oms/src/replay_match_plan.rs", "desktop/src/hft-app/src/lib.rs", "desktop/src/hft-app/src/authenticated_control.rs", "desktop/src/hft-app/src/replay_control.rs", "desktop/src/desktop-ui/src/replay_panel.rs", "scripts/Invoke-TideLabBuild.ps1"],
+    "workers": "Reused W01 inventory review, W03 replay trace, W04 dead matcher proof, W05 auth trace, W06 dependencies, W07 historical access-denied logs, W08 receipt inventory. W09 had failed model dispatch earlier. No new dispatch under light-only admission. Archived 10 owned idle/failed child sessions via OpenCode API; measured 0.908 GiB headroom immediately after. No shared MCP process stopped.",
+    "new_receipt": "reports/master/evidence/oms-evidence-attempt-20261220T144503110-39904-8d48a9f5f0304e3b9981219b9d05bb95.json (admission only, exit 4; identifies earlier planner hash; no build/test claim)",
+    "dependency_audit_receipt": "reports/master/evidence/K-lock-audit-current-a6bc7255317642e4b927b197d5ab3733.json (exit 0, locked/offline Windows GNU metadata under the shared lock; Cargo.lock 03109aca, 449 packages, archived snapshot of 1643 advisories, 0 target findings, 4 off-target informational, 0 unsupported; preliminary review only)",
+    "static_checks": "rustfmt parsed edited Rust files; no type-check or Rust tests. Guard wrapper PowerShell parse passed. Extracted Write-Evidence fixture wrote two distinct successful-attempt receipts under -UniqueReceipt and preserved the existing canonical receipt hash.",
+    "light_checks": "Test-EvidenceReceiptHandling.ps1 rerun after the wrapper change: 7/7 passed, exit 0, fresh receipt reports/master/evidence/evidence-receipt-handling-current-c5dd6a516c174b8fa4f66c9c19fc1abb.json (historical receipt preserved). Manual compile-risk review of privacy, borrow scope, test APIs and expected values found no new defect; this is not compilation.",
+    "evidence_scope": {
+      "CURRENT_VALID": "The new receipts prove guarded denial and an offline dependency inventory against the pinned advisory snapshot. The K SQLite runtime harness still matches its tested artifact SHA; keep its narrow SQLite runtime proof. Current pure core-types paths and lock match the workspace receipt for the unaffected core-types tests.",
+      "HISTORICAL_VALID": "B native workstation owner attestation and successful B/CD, C replay, C-D workspace and D fee receipts at their original artifacts/inputs.",
+      "INVALIDATED_BY_SOURCE_CHANGE": "Current OMS/ledger/crash and hft-app auth/replay/panel verification cannot use earlier workspace/component proofs.",
+      "INVALIDATED_BY_DEPENDENCY_CHANGE": "C replay desktop receipt predates the linked OMS inventory changes, independently of newer hft-app/UI edits. Older lock audit hash 066ecc01 is superseded for current lock verification by 03109aca; its original result remains valid.",
+      "UNRECEIPTED": "desktop/build_err*.txt and desktop/test_*.txt; access denied is observed, prior holder is not established.",
+      "UNVERIFIED": "New inventory, fees through current OMS, protected replay and auth lifecycle, actual native rendering, matcher activation, supervisor, and release acceptance."
+    },
+    "focused_tests": [
+      "oms: tests::sellable_quantity_derives_from_confirmed_position_not_active_orders",
+      "oms: tests::second_sell_cannot_claim_reserved_inventory",
+      "oms: tests::reduce_only_exits_are_bounded_by_inventory_and_keep_lock",
+      "hft-app: tests::reduce_only_command_is_bounded_and_keeps_lock",
+      "oms: tests::sell_reservations_recover_and_excess_reservations_fail_closed; tests::versioned_fee_recovers_partial_buy_and_settles_exactly; replay_match_plan::replay_match_plan_consumes_each_side_once_in_price_time_order",
+      "hft-app: replay_control::tests::replay_control_checks_provenance_cohorts_and_calendar; authenticated_control::tests::actor_requires_owner_and_redacts_signed_out_emergency; tests::failed_emergency_mirror_removal_restores_durable_latch",
+      "hft-app: authenticated_control::tests::revoked_epoch_during_emergency_redacts_snapshot_and_preserves_lock; authenticated_control::tests::anonymous_emergency_failure_redacts_recovery_error_and_latches_journal; tests::revoked_epoch_after_unlock_commit_restores_durable_latch; tests::desktop_account_config_resolves_all_paths_from_the_config_directory",
+      "hft-app binary: tests::cli_config_modes_are_mutually_exclusive",
+      "desktop-ui binary test: replay_panel::tests::matching_replay_reply_clears_timeout_but_preserves_command_error"
+    ],
+    "matcher_contract": "Actor-owned ControlService may invoke matching only in a verified offline paper mode after the normalized cohort, session and authorization checks; keep the inspection-only path unchanged. OMS selects Accepted/PartiallyFilled orders that were eligible before admission to the cohort; new strategy orders use a later cohort. Match buys at eligible asks and sells at eligible bids; best limit then durable order ID. Treat only the final validated top of book for each instrument in one cohort as executable, consuming each displayed side budget once, never matching against own orders or across a gap, fault, stale mark, unknown session or emergency. Proposed cumulative quantities go through existing OMS settlement and fee logic. Persist a stable execution run/cohort identity and fill or consumption progress atomically with settlement before publishing any update; use a transaction for the cohort or a durable cursor for committed prefixes. Recovery must not refill committed liquidity or invent exchange sequence. Current pure planner is test-only; durable deduplication and production wiring are pending.",
+    "native_replay": "First run backend and actor exact tests and panel binary test. Then on a fingerprinted candidate use isolated synthetic fixture from replay_control_checks_provenance_cohorts_and_calendar; sign in, leave simulation idle and flat, open Home > Offline replay, load absolute local manifest, and Step: 2/Open/0, 3/ExitOnly/0, 4/Closed/1, then Finished. Record first differing step, panel fault/error text, signed-in state and artifact hash, without credentials. Verify real lock/unlock revokes authorization and does not auto-resume. Keep native gate open until evidence exists.",
+    "owner_verification_prepared": {
+      "prerequisite": "Current candidate desktop build from the guarded OMS/hft-app/desktop-ui sequence; the existing desktop/target/debug/desktop-ui.exe predates the inventory, replay and auth changes and must not be used.",
+      "generate_fixture": "From E:\\Tide-Workspace\\Tide: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\New-TideNativeReplayFixture.ps1",
+      "launch": "$env:TIDE_DESKTOP_CONFIG='<desktop_config_path from the script output>'; .\\desktop\\target\\debug\\desktop-ui.exe",
+      "replay_steps": "Sign in as owner; keep simulation idle and flat; open Home > Offline replay; paste the absolute manifest_path; Load replay; press Step three times (optionally a fourth). Expected visible values: 2 frames / Open / 0 gaps, then 3 / ExitOnly / 0, then 4 / Closed / 1, then Finished. Calendar should read synthetic-test-v1. Record the first step that differs and any fault text.",
+      "lock_steps": "While signed in, press Win+L and unlock Windows. Expected: private views are redacted behind sign-in, no automatic resume. Sign in again and press Resume explicitly. Expected: simulation resumes only after explicit action.",
+      "evidence_required": "Artifact SHA-256, each visible step value, first divergence, panel fault/error text, signed-in versus signed-out state, wall-clock timestamps. Do not capture or share passphrases, journals or private quotes. Do not treat UI observation as acceptance until matched against the recorded expected values.",
+      "automated_alternative": "If desired the backend equivalent can be run without the GUI once admitted: cargo test -p hft-app replay_control::tests::replay_control_checks_provenance_cohorts_and_calendar -- --exact --test-threads=1"
+    },
+    "supervisor_contract": "Extend the existing serial ControlService owner; no second state machine for finance. Qualify replay, fees, matcher durability and authenticated commands first. Require readiness before Idle->Starting->Running, pause on authorization loss or invalid market, stop/drain with terminal state reconciliation, and keep explicit reauthentication/resume after lock. Verify synthetic integration before packaging."
+  },
+  "release_goal_queue": [
+    {"id":"R01","gates":"A/K (BUILD 01/09)","priority":1,"depends_on":[],"owner":"Commander","resources":"light diagnostics; shared heavyweight guard for Cargo","acceptance":"1 GiB physical, 3 GiB commit, 2 GiB each required volume and exclusive lock","verification":".\\scripts\\Invoke-TideLabBuild.ps1 -Target oms -UniqueReceipt","evidence":"latest_guarded_attempt: exit 4, cargo_started=false","next":"Re-sample after owner releases idle application/session resources; do not terminate unrelated processes."},
+    {"id":"R02","gates":"A/M (BUILD 01)","priority":1,"depends_on":[],"owner":"Commander","resources":"light; guarded for component rebuild","acceptance":"Current HEAD, working tree, lock, requirements, source and artifact fingerprints reconciled","verification":"git rev-parse HEAD; python scripts/agent-memory.py session-start --stats","evidence":"HEAD 1c5c208 matches; V4 source remains absent; current baseline and gate scopes recorded","next":"Preserve historical receipts and requalify changed paths; maintain this queue."},
+    {"id":"R03","gates":"D/E (BUILD 05/06)","priority":1,"depends_on":["R01"],"owner":"Commander","resources":"guarded Rust OMS and hft-app","acceptance":"Current reserved sells cannot exceed confirmed FIFO inventory; reduce-only stays latched and recovers","verification":"guarded OMS/hft-app build and continuation.focused_tests","evidence":"T-INVENTORY-INTEGRITY source inspected, compilation blocked","next":"Run exact sellable/reservation/reduce-only tests; then affected suites."},
+    {"id":"R04","gates":"B (BUILD 02/03)","priority":1,"depends_on":["R01"],"owner":"Commander; auth_static_review and auth_config_delta_review read-only completed","resources":"guarded Rust and native Windows session","acceptance":"Auth, lockout, revocation, signed-out redaction, explicit resume and protected CLI current","verification":"guarded hft-app and desktop-ui suites; native Win+L and reauthentication on isolated fixture","evidence":"T-AUTH-* and H4 historical candidate attestation. Fixed source-level anonymous emergency error disclosure, stale epoch snapshot, unlock after-commit revocation; both fallback latch attempts independently executed. New Rust regressions authored, uncompiled.","next":"Reverify exact actor/emergency recovery tests then current native candidate."},
+    {"id":"R05","gates":"C/I (M06-G02/G05, BUILD 04/07)","priority":1,"depends_on":["R01","R04"],"owner":"Commander","resources":"guarded Rust and native desktop fixture","acceptance":"Reproduce original failure, then observe 2/Open/0, 3/ExitOnly/0, 4/Closed/1, Finished","verification":".\\scripts\\New-TideNativeReplayFixture.ps1; continuation.native_replay","evidence":"Fixture generator executed; tape SHA256 5f4962e68fa8372a1041e0422fdce60a54345a0cfccabf91da2c5e833b663fad matches backend test bytes; manifest and fresh config path checked; no native run","next":"Build current candidate. Set TIDE_DESKTOP_CONFIG to generated desktop_config_path in launch shell and test the manifest."},
+    {"id":"R06","gates":"D (BUILD 05)","priority":1,"depends_on":["R01","R03"],"owner":"Commander","resources":"guarded Rust","acceptance":"Versioned fee deltas, exact FIFO, reserves, migration and legacy 5000600 cash/400 fees/+600 net","verification":"guarded OMS, core-types, event-journal and crash helper suites","evidence":"T-FEE-LEDGER historical 353/353; current OMS fingerprint changed","next":"Focused versioned partial fill, rollback, recovery, legacy oracle."},
+    {"id":"R07","gates":"C (BUILD 04)","priority":2,"depends_on":["R01","R05"],"owner":"Commander","resources":"guarded Rust, synthetic calendar fixture","acceptance":"Provenance, cohort order, gaps, playback controls, calendar denies unknown dates","verification":"guarded market-data and hft-app replay tests, replay-inspect --manifest <synthetic manifest> --batches 4","evidence":"Inspection-only replay source and fixture; official market calendar unqualified","next":"Qualify current parser, timeline, authorization and calendar contract."},
+    {"id":"R08","gates":"E (BUILD 06)","priority":2,"depends_on":["R03","R06","R07"],"owner":"Commander","resources":"guarded Rust and synthetic book","acceptance":"Deterministic eligible liquidity, price-time, no duplicated liquidity, durable progress","verification":"focused replay_match_plan test; add production integration and pre/post commit fault coverage","evidence":"pure test-only planner; T-MATCHER blocked","next":"Implement production transaction/cursor per continuation.matcher_contract after dependencies pass."},
+    {"id":"R09","gates":"D/E/K (BUILD 03/05/09)","priority":2,"depends_on":["R06","R08"],"owner":"Commander","resources":"guarded Rust and isolated SQLite fixtures","acceptance":"Cash/fees/FIFO/reservations and duplicate/crash conservation incl. rollback","verification":"guarded crash-helper and workspace tests --test-threads=1; disposable backup restore","evidence":"Historical C-D 353/353; current production scope open","next":"Rebuild crash helper; verify committed prefixes and restore invariants."},
+    {"id":"R10","gates":"H (BUILD 06)","priority":2,"depends_on":["R04","R08","R09"],"owner":"Commander","resources":"guarded Rust","acceptance":"Authenticated autonomous readiness, pause, exit, stop/drain and fault recovery","verification":"guarded hft-app integration tests over synthetic replay lifecycle","evidence":"Existing serial ControlService; T-SUPERVISOR dependency blocked","next":"Implement supervisor contract using one OMS owner."},
+    {"id":"R11","gates":"G (BUILD 06/12)","priority":2,"depends_on":["R08"],"owner":"Commander; strategy_review read-only completed","resources":"light Python; guarded lab; eligible dataset for qualification","acceptance":"Frozen strategies, four policies, stresses, complete metrics and mean daily net interval","verification":"python -B -m unittest discover -s agents -v with guarded, matching executable; synthetic matcher stress and eligible holdout","evidence":"G-daily-net-63b2b33ad178410e97acdb5b72d37807.json 3/3 pure Python; G-evaluator-runtime-561676fb03584841afd6207ec7ec250f.json 6/6 using fingerprinted prebuilt executable with unverified source/build provenance; immutable registry reviewed","next":"Rebuild matching lab artifact when admitted; implement market-aware stress and metrics. Market qualification requires eligible data."},
+    {"id":"R12","gates":"G/H (BUILD 06/12)","priority":3,"depends_on":["R10","R11"],"owner":"Commander","resources":"guarded Rust/local Python; offline approved datasets","acceptance":"Approved strategy automation reproducible, no external paid service, fail-closed if unqualified","verification":"guarded lab agents and strategy integration; frozen candidate/holdout tests","evidence":"historical agents evaluator and experiment receipts; no current production automation qualification","next":"Integrate only approved rules into the supervised risk and OMS path."},
+    {"id":"R13","gates":"I (BUILD 07/11)","priority":3,"depends_on":["R04","R05","R10"],"owner":"Commander","resources":"guarded Rust and native GUI","acceptance":"Six views, local auth, real backend values, cold start/losing run/stop/restart/backup/recovery","verification":"guarded desktop-ui lib/bin tests and native isolated workflows","evidence":"prior native candidate attestation and UI receipts; current release open","next":"Complete native controls and parity after supervisor acceptance."},
+    {"id":"R14","gates":"J (BUILD 08/10)","priority":2,"depends_on":["R07"],"owner":"Commander","resources":"light mocked Python, guarded native adapter; actual feed requires owner authorization","acceptance":"Read-only transport, bounded reconnect, stale/disconnected states and no order route","verification":"python -B -m unittest discover -s feed -v; guarded native fake transport suite","evidence":"J-feed-offline-f7bcd69ce5ef48e7a1f47e83107297d9.json pinned Python 3.11.5, 10/10 mocked tests, source unchanged. W11 read-only review of feed_supervisor.rs completed: state machine meets BUILD §10 contracts in isolation, awaiting lib.rs registration, 4 edge-case tests, and actor/normalizer wiring.","next":"Register feed_supervisor in market-data/src/lib.rs, add edge-case tests, and wire into normalizer/actor after R07."},
+    {"id":"R15","gates":"K (BUILD 09/15)","priority":3,"depends_on":["R10","R13","R14"],"owner":"Commander","resources":"guarded optimized binary, target hardware","acceptance":"Bounded resources; p50/p95/p99 quote age, decode, decisions, commit and UI; 10 ms local decision engineering target","verification":"release-mode synthetic benchmark with hardware/sample/peak RAM/gaps/drop evidence","evidence":"storage detector verified historically; current runtime profile open","next":"Measure integrated candidate, optimize confirmed bottlenecks and rerun."},
+    {"id":"R16","gates":"K (BUILD 09)","priority":3,"depends_on":["R09","R10","R13","R14","R15"],"owner":"Commander","resources":"offline audit snapshot, guarded Rust, independent review","acceptance":"No applicable target advisories, current safety/auth/recovery and live trading disabled","verification":"locked offline inventory/audit; guarded workspace and native safety proofs","evidence":"current lock audit 0 target findings in pinned snapshot; SQLite linked runtime historical verified","next":"Requalify final dependencies, source and actual release fingerprint."},
+    {"id":"R17","gates":"L (BUILD 09)","priority":3,"depends_on":["R13","R15","R16"],"owner":"Commander; release_review read-only completed","resources":"guarded optimized build, signing identity, clean Windows test environment","acceptance":"Debug-free native binaries, signed installer, checksums, dependency list, clean install, upgrade and rollback","verification":"guarded cargo build --release --locked --offline -j 1 -p desktop-ui -p hft-app; clean-machine signed-install acceptance","evidence":"scripts/release/operator-guide.md authored; scripts/Test-TideReleasePackage.ps1 passed 7/7 (reports/master/evidence/release-package-fixture-tests.json). Packaging scripts parsed with 0 errors. Explicit --desktop-config and shared GUI/CLI config-relative path resolution authored, uncompiled. Signing authority/clean environment pending.","next":"Reverify both config modes and same-account CLI/GUI against the isolated fixture; build release targets after R13/R15/R16 pass; obtain Authenticode signing and clean-machine acceptance."},
+    {"id":"R18","gates":"A–L mandatory (BUILD 01–09)","priority":4,"depends_on":["R16","R17"],"owner":"Commander and independent reviewer","resources":"current evidence, reviewer and native fixture","acceptance":"Every mandatory acceptance gate COMPLETE_VERIFIED, signed installation verified, no live trading","verification":"independent acceptance matrix review against current source/lock/artifact hashes and runtime receipts","evidence":"all final matrix rows remain partial","next":"Obtain independent final review and close only directly verified gates."}
+  ],
+  "v1_master_mission_status": {
+    "updated": "2026-12-21",
+    "M01": {
+      "status": "BLOCKED",
+      "reason": "Local repo on master at 1c5c2087f387e4aeddfcc7c78eead83aef73f379 with no git remote configured, gh not authenticated (gh auth status exit 1), no PR #1 present locally, and physical RAM 0.698 GiB (< 1.0 GiB Cargo guard). Prepared workflows exist in E:\\Tide-Workspace\\github-ci-integration\\workflows\\.",
+      "owner_actions": [
+        "Run gh auth login in a browser",
+        "Create/authorize a private GitHub repository and configure remote (and PR #1 if continuing mobile CI flow)",
+        "Or free ~0.35 GiB physical RAM for local guarded Cargo builds"
+      ]
+    },
+    "M02": {
+      "status": "VERIFIED",
+      "evidence": "reports/master/UPSTREAM_EVALUATION.md — all 7 required candidates evaluated (5 REFERENCE_ONLY: barter-rs, nautilus_trader, hftbacktest, flowsurface, Lean; 2 REJECT: marketcalls/openalgo, KartikBuilds/ai-trade-india)."
+    }
+  },
+  "owner_pause_handover": {"status":"RESUMED","report":"reports/master/CODEX_WORK_HANDOVER.md","interrupted_drafts":["desktop/Cargo.toml release profile","scripts/New-TideReleasePackage.ps1","scripts/release/Install-Tide.ps1.in","desktop/src/market-data/src/feed_supervisor.rs"],"verification":"scripts/release/operator-guide.md created; scripts/Test-TideReleasePackage.ps1 7/7 passed; W11 reviewed feed_supervisor.rs (unregistered in lib.rs). Cargo builds blocked at 0.997 GiB free physical RAM (<1.0 GiB guard)."},
+  "next_actionable": "When owner resumes, restore resource admission, then run .\\scripts\\Invoke-TideLabBuild.ps1 -Target oms -UniqueReceipt from Tide. Under the same shared lock protocol use the fingerprint-checked test artifacts with --exact <test> --test-threads=1; repeat for hft-app, then run affected suites including desktop-ui bin and current production builds offline. Review interrupted packaging and feed supervisor drafts before acceptance or integration. Do not activate matching until inventory, fees and replay dependencies pass."
 }
-

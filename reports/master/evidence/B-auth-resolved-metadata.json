@@ -1,0 +1,44 @@
+[
+  {
+    "name": "argon2",
+    "version": "0.5.3",
+    "license": "MIT OR Apache-2.0",
+    "rust_version": "1.65"
+  },
+  {
+    "name": "password-hash",
+    "version": "0.5.0",
+    "license": "MIT OR Apache-2.0",
+    "rust_version": "1.60"
+  },
+  {
+    "name": "rpassword",
+    "version": "7.5.4",
+    "license": "Apache-2.0",
+    "rust_version": "1.85"
+  },
+  {
+    "name": "rtoolbox",
+    "version": "0.0.6",
+    "license": "Apache-2.0",
+    "rust_version": null
+  },
+  {
+    "name": "rusqlite",
+    "version": "0.39.0",
+    "license": "MIT",
+    "rust_version": null
+  },
+  {
+    "name": "subtle",
+    "version": "2.6.1",
+    "license": "BSD-3-Clause",
+    "rust_version": null
+  },
+  {
+    "name": "zeroize",
+    "version": "1.9.2",
+    "license": "Apache-2.0 OR MIT",
+    "rust_version": "1.85"
+  }
+]

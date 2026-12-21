@@ -1,0 +1,53 @@
+﻿COMMAND: risk-engine harness --test-threads=1
+ARTIFACT: E:\Tide-Workspace\Tide\desktop\target\debug\build\risk-engine/a6e9a76d768b761e\out\risk_engine-a6e9a76d768b761e.exe
+ARTIFACT_SHA256: 3d626920f2aef487cc48a35921738a9fa6474b0540843c89dce21d79175f7fb3
+EXIT=0
+
+running 44 tests
+test tests::i64_min_configured_loss_limit_does_not_panic ... ok
+test tests::i64_min_loss_does_not_panic ... ok
+test tests::rate_limit_is_shared_across_admission_paths ... ok
+test tests::reduce_only_exit_is_bounded_and_lock_survives ... ok
+test tests::reserve_and_release_are_checked_and_atomic ... ok
+test tests::restore_cannot_clear_emergency_lock ... ok
+test tests::restore_rejects_aggregate_exposure_overflow ... ok
+test tests::restore_rejects_invalid_positions_atomically ... ok
+test tests::restore_rejects_zero_qty_negative_cost_and_bad_avg ... ok
+test tests::session_gate_fails_closed_for_buys_only ... ok
+test tests::shared_guards_agree_across_admission_paths ... ok
+test tests::test_apply_fill_updates_position ... ok
+test tests::test_cancel_pending_does_not_close_positions ... ok
+test tests::test_checked_arithmetic_overflow ... ok
+test tests::test_combined_exposure_exceeding_limits ... ok
+test tests::test_cost_basis_drawdown_still_works ... ok
+test tests::test_daily_loss_limit ... ok
+test tests::test_duplicate_order_protection ... ok
+test tests::test_emergency_lock_rejection ... ok
+test tests::test_full_sell_closes_position_and_discards_zero_avg ... ok
+test tests::test_insufficient_funds ... ok
+test tests::test_invalid_quantity ... ok
+test tests::test_invalid_session_rejection ... ok
+test tests::test_live_trading_disabled_by_default ... ok
+test tests::test_max_drawdown ... ok
+test tests::test_mtm_drawdown_allows_buy_when_marks_valid ... ok
+test tests::test_mtm_drawdown_blocks_buy_when_marks_missing ... ok
+test tests::test_mtm_drawdown_blocks_buy_when_marks_stale ... ok
+test tests::test_mtm_drawdown_rejects_when_exceeded ... ok
+test tests::test_mtm_drawdown_sell_allowed_without_marks ... ok
+test tests::test_mtm_drawdown_zero_price_mark_rejected ... ok
+test tests::test_observe_mtm_already_locked_is_not_newly_tripped ... ok
+test tests::test_observe_mtm_breach_trips_breaker_and_blocks_admit ... ok
+test tests::test_observe_mtm_drawdown_overflow_trips_fail_closed ... ok
+test tests::test_observe_mtm_ratchets_peak_without_trip_at_limit ... ok
+test tests::test_observe_mtm_unknown_never_trips_or_ratchets ... ok
+test tests::test_observe_validated_equity_ratchets_and_latches_same_rule ... ok
+test tests::test_order_rate_limit ... ok
+test tests::test_over_cap_rejection ... ok
+test tests::test_restore_rejects_reserved_above_cash ... ok
+test tests::test_sell_does_not_close_position_below_zero ... ok
+test tests::test_stale_data_rejection ... ok
+test tests::test_valid_simulation_intent ... ok
+test tests::test_validated_mtm_unknown_blocks_buy_allows_sell ... ok
+
+test result: ok. 44 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+

@@ -1,17 +1,27 @@
-# Evidence index
+# Evidence Index — Tide V5
 
-Evidence records actual commands and outcomes. A workflow definition is not
-evidence of a remote Windows run. Add GitHub run URLs and artifact names only
-after an observed run completes.
+Sanitized historical receipts live under `reports/master/evidence/`. **Historical receipts only certify the exact input/lock/artifact fingerprints recorded inside them — they do NOT certify newer source edits.**
 
-| Mission | Check | Result | Evidence |
-| --- | --- | --- | --- |
-| M00/M01 | `RUSTUP_TOOLCHAIN=stable rustc --version` | PASS (rustc 1.100.1) | 2026-12-20 local serialized verification |
-| M00/M01 | `RUSTUP_TOOLCHAIN=stable cargo fmt --all -- --check` | PASS (exit 0) | 2026-12-20 local serialized verification |
-| M00/M01 | `RUSTUP_TOOLCHAIN=stable cargo test --workspace --all-targets` | PASS (2 tests, 0 failures, exit 0) | 2026-12-20 local serialized verification |
-| M00/M01 | `RUSTUP_TOOLCHAIN=stable cargo build --workspace --all-targets --release` | PASS (exit 0) | 2026-12-20 local serialized verification |
-| M00/M01 | Direct application execution | BLOCKED | Platform denied execution outside the build/test scope |
-| M00/M01 | Pinned-toolchain component installation | BLOCKED | Platform denied user-level toolchain installation |
-| M00/M01 | Pull request verification | PASS (PR 1 open) | `https://github.com/Rohit-0824/tide-v1/pull/1` |
-| M00/M01 | Windows GitHub Actions workflow discovery | BLOCKED | Default-branch discovery returned 0 workflows; the workflow file currently exists only on PR branch `m00-m01-foundation` |
+## Cloud CI verification (pending post-merge)
+No cloud Windows GNU workflow run has executed on `Rohit-0824/tide-v1` for the migrated Tide V5 source yet. After merging this integration PR, run `tide-rust-ci`, `tide-python-tests`, and `verify`, then record run URLs, commit SHAs, exit codes, and test counts here and in `EXECUTION_STATE.json`.
 
+## Key sanitized historical receipts retained (`reports/master/evidence/`)
+| Receipt | Scope / Result | Classification |
+|---|---|---|
+| `rustsec-osv-98943a5e675c.zip` | Pinned RustSec OSV archive (`98943a5e675cbcdedc51e90fd69cbb66abbaef2f`, SHA-256 `e794591a53abce8da52228cae0ca136ddb8e194a1c2f2e126a25266ea91064b6`) | PINNED_AUDIT_INPUT |
+| `K-lock-audit-current-a6bc7255317642e4b927b197d5ab3733.json` | Offline GNU lock audit (`03109aca`, 449 pkgs, 0 target findings) | PRELIMINARY_CURRENT_LOCK |
+| `J-feed-offline-f7bcd69ce5ef48e7a1f47e83107297d9.json` | Python 3.11.5 mocked feed tests: 10/10 passed | HISTORICAL_VALID |
+| `G-daily-net-63b2b33ad178410e97acdb5b72d37807.json` | Pure Python daily-net bootstrap: 3/3 passed | HISTORICAL_VALID |
+| `G-evaluator-runtime-561676fb03584841afd6207ec7ec250f.json` | Synthetic evaluator: 6/6 (prebuilt exe provenance unverified) | SCOPED_COMPAT |
+| `release-package-fixture-tests.json` | `Test-TideReleasePackage.ps1`: 7/7 passed | CURRENT_SCRIPT_TEST |
+| `evidence-receipt-handling-tests.json` | `Test-EvidenceReceiptHandling.ps1`: 7/7 passed | HISTORICAL_VALID |
+| `B-native-workstation-attestation-11d9eb84ec8e4ce29fc8449027ae1557.json` | Owner-attested Win+L lock/unlock on earlier native artifact | HISTORICAL_OWNER_ATTESTED |
+| `C-D-workspace-c6aa1e5ad2fc41bcab760b8168d4142a.txt` | Earlier workspace suite: 353/353 (invalidated by newer OMS/auth edits) | HISTORICAL_INVALIDATED |
+| `oms-evidence-attempt-20261220T211728172-22736-045a4cbbf49f44fcaf3f5b7232b2c599.json` | Local guard denial (0.997 GiB RAM < 1.0 GiB, `cargo_started=false`) | GUARD_DENIAL |
+
+## Static read-only worker reviews completed (2026-12-20)
+- `W11` (`feed_supervisor.rs`): BUILD §10 state machine complete in isolation; needs `lib.rs` registration + 4 edge tests + actor wiring.
+- `W05` (`replay_match_plan.rs`): deterministic price-time planning verified; dead `match_order_against_book` flagged for removal; durable cohort cursor & `match_replay_cohort` transaction still needed.
+- `W01` (`oms` inventory): all 16 `continuation.focused_tests` verified present; `checked_sellable_quantity` / reduce-only math sound at source level.
+- `W02` (`fees.rs` / `ledger.rs` / `event-journal`): legacy oracle (`5,000,600` / `400` / `+600`), monotonic reserves, `extra_cost_qty` basis, and schema v6 migration verified at source level.
+- `W03` (`hft-app` auth / `session-lock` / `desktop-ui`): flagged signed-out `bridge.rs:237-244` raw emergency error forwarding and CLI mirror-file gap for next Rust edit wave.

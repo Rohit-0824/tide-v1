@@ -1,0 +1,16 @@
+# Tide progress
+
+Current authoritative master checkpoint: [reports/master/TIDE_MASTER_HANDOFF.md](reports/master/TIDE_MASTER_HANDOFF.md). See the [milestone crosswalk](reports/master/MISSION_CROSSWALK.md) for stage dependencies and acceptance gaps.
+
+| Date | Task | Result | Evidence and next step |
+|---|---|---|---|
+| 2026-12-19 | V5 A / BUILD 01 | PARTIAL | Registered archive hash matched; shared guard and cached receipt selection corrected. Parser and lock contention probes passed. Historical replay executable hash differs. C: currently below minimum build reserve; reconcile fresh artifacts when admitted. |
+| 2026-12-19 | V5 A/G/J / BUILD 01 prerequisite | PARTIAL | Fresh lab 22/22, Python evaluator 3/3, fake feed 10/10; exact repeated paper trace and default abstention reproduced. Desktop full baseline remains open. |
+| 2026-12-19 | V5 B / BUILD 02–03 | PARTIAL | Journal backup/restore and validation 26/26; approved authentication crates checksum-verified and 2 focused auth tests passed. Authenticated operator boundary started, CLI/UI wiring and native proof open. E: below build reserve. |
+| 2026-12-19 | V5 F/G/M | PARTIAL | Historical HBT oracle reproduced quarantine (strict 2); prebuilt evaluator 6/6 and five synthetic demonstrations passed; immutable experiment/holdout registry and data/future-live dossier added. Fresh HBT and actual strategy qualification unavailable. |
+| 2026-12-19 | V5 commander / workers | PARTIAL | Found OpenCode 2.6.4; one pinned SubQ decision task and four free public-only worker assignments completed with reported cost 0. Peak four workers 390.09 MiB; ten-way resource constraint evidenced. |
+| 2026-12-19 | V5 C / BUILD 04 | PARTIAL | Streaming replay source/clock and explicit session-window prototype, four regression tests authored. Current compile and application integration pending. |
+| 2026-12-19 | V5 K / BUILD 09 | FAILED (security gate) | Pinned RustSec preliminary audit identified CVE-2026-119375 in locked bundled SQLite; patched version and dependent native verification required. Dependency inventory recorded. |
+| 2026-12-19 | V5 K / BUILD 09 (C02) | PARTIAL | New SQLite crates fetched and checksum-verified against the lock (rusqlite 0.44.0, libsqlite3-sys 0.41.0, hashlink 0.12.3; bundled SQLite 3.55.0). Offline re-audit: 0 applicable vulnerabilities (receipt K-current-lock-audit-C02.json). Runtime test floor raised to 3.54.0 but NOT compiled/executed: RAM ~567 MB and E: 1.51 GiB below reserves. Next: build admission, then linked-runtime + journal/backup regression. |
+| 2026-12-20 | V5 A/C/G/J/K/L, R01–R18 | PARTIAL | Persisted mission queue; mocked feed 10/10, daily-net interval Python 3/3, native replay fixture SHA checked, guarded desktop/CLI targets added and receipt handling 7/7. OMS and desktop guards denied exit 4, no Cargo started. See master handoff and checkpoint for unique receipts and next exact tests. |
+| 2026-12-20 | V5 B/G/L | PARTIAL | Six synthetic evaluator/experiment tests passed with bounded prebuilt executable; build provenance unverified. Auth emergency redaction/epoch and dual-interlock restoration source fixes plus explicit shared desktop CLI config authored. Four changed Rust files syntax parsed; focused Rust regression and native parity blocked pending admission. |

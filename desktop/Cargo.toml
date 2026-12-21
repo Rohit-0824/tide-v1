@@ -1,0 +1,18 @@
+[workspace]
+resolver = "2"
+members = [
+    "src/core-types",
+    "src/event-journal",
+    "src/risk-engine",
+    "src/oms",
+    "src/simulator",
+    "src/market-data",
+    "src/hft-app",
+    "src/desktop-ui",
+    "src/session-lock",
+]
+
+[profile.release]
+debug = 0
+strip = "debuginfo"
+overflow-checks = true

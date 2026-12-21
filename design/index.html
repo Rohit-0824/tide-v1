@@ -1,0 +1,362 @@
+<!doctype html>
+<html lang="en-IN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>Tide • Paper trading desk</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--page:#101219;--panel:#191c25;--raised:#232836;--line:#303644;--rule:#262c37;--ink:#f1f4ff;--sub:#a4aec3;--blue:#a7c3ff;--primary:#b4caff;--on:#102752;--tint:#202e48;--up:#53ddae;--down:#ff8c92;--warm:#fac66a;--stop:#421f2a;--warn:#3a3022;--grid:#2e3544;--side:202px}
+.light{color-scheme:light;--page:#f4f6fa;--panel:#fff;--raised:#e8eef7;--line:#c9d2df;--rule:#dce3ed;--ink:#161e31;--sub:#536078;--blue:#244db2;--primary:#2355bd;--on:#fff;--tint:#e0ebff;--up:#007454;--down:#b32634;--warm:#865400;--stop:#ffe3e4;--warn:#fff1ca;--grid:#e5eaf3}
+body{margin:0;font:14px/1.5 "Segoe UI",Arial,sans-serif;color:var(--ink);background:var(--page);font-variant-numeric:tabular-nums}
+h1,h2,h3,p,figure{margin:0}h1{font-size:27px;line-height:1.2;font-weight:600;letter-spacing:-.7px}h2{font-size:16px;line-height:1.4;font-weight:600;letter-spacing:-.2px}h3{font-size:14px;font-weight:600}p{line-height:1.6}svg{vertical-align:middle;flex-shrink:0}button,select{background:var(--panel);border:1px solid var(--line);border-radius:7px;color:var(--ink);font:inherit;font-size:13px;font-weight:600;cursor:pointer;min-height:36px;display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:7px 13px;white-space:nowrap}
+button:hover:not(:disabled),select:hover{background:var(--raised);border-color:var(--sub)}button:disabled,select:disabled{opacity:.5;cursor:not-allowed}button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--blue);outline-offset:3px}
+.primary,.primary:hover:not(:disabled){color:var(--on);background:var(--primary);border-color:transparent}.primary:hover:not(:disabled){filter:brightness(1.12)}.danger,.danger:hover:not(:disabled){background:var(--stop);color:var(--down);border:1px solid var(--down)}.plain,.link,.nav{border-color:transparent;background:transparent;padding:6px 8px;color:var(--sub)}.link{color:var(--blue);font-weight:500}.small{font-size:12px;min-height:29px;padding:4px 9px}
+.flex,.between,.end{display:flex;gap:10px;align-items:center}.between{justify-content:space-between}.end{justify-content:flex-end}.wrap{flex-wrap:wrap}.muted,small{color:var(--sub)}small{font-size:12px}.mono,time{font-family:Consolas,"Liberation Mono",monospace;font-size:12px}.caps{font-size:11px;font-weight:600;letter-spacing:1.2px;text-transform:uppercase;color:var(--sub)}
+.up{color:var(--up)}.down{color:var(--down)}.blue{color:var(--blue)}.warm{color:var(--warm)}
+aside{position:fixed;top:0;bottom:0;left:0;width:var(--side);padding:0 14px 16px;border-right:1px solid var(--line);display:flex;flex-direction:column;background:var(--panel);overflow:auto;z-index:3}
+.logo{font-size:24px;font-weight:650;letter-spacing:-.9px;gap:10px;height:64px;min-height:64px;padding-left:9px}.logo svg{color:var(--blue)}
+nav{flex:1}.group{margin:27px 12px 10px;display:block;font-size:10px}.nav{width:100%;justify-content:flex-start;gap:12px;min-height:40px;margin-bottom:4px;padding:8px 11px;font-size:14px;font-weight:500}.nav[aria-current=page]{color:var(--blue);background:var(--tint);font-weight:600}
+.user{border-top:1px solid var(--line);padding:14px 4px 0;margin-top:10px}.avatar{display:grid;place-items:center;flex:none;border-radius:50%;background:var(--tint);color:var(--blue);font-size:12px;font-weight:bold;width:34px;height:34px}
+header{display:flex;gap:13px;align-items:center;position:sticky;top:0;background:var(--panel);border-bottom:1px solid var(--line);margin-left:var(--side);min-height:64px;z-index:2;padding:10px 26px;font-size:13px}
+.sep{width:1px;height:18px;background:var(--line)}.grow{flex:1}.tag{display:inline-flex;align-items:center;gap:6px;background:var(--warn);color:var(--warm);padding:4px 9px;border-radius:5px;font-size:11px;font-weight:600;letter-spacing:.5px}.dot{width:7px;height:7px;background:currentColor;border-radius:50%;display:inline-block}
+#main{margin-left:var(--side);padding:25px 26px 36px}main{max-width:1460px;margin:auto}section{min-width:0}.head{margin-bottom:20px}.head p{margin-top:5px;font-size:13px}
+.panel,.metrics{background:var(--panel);border:1px solid var(--line);border-radius:12px;min-width:0}.panel{padding:18px 20px}.metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:18px 0;margin-bottom:16px}.metric{padding:0 20px;border-right:1px solid var(--line)}.metric:last-child{border:0}.label{color:var(--sub);font-size:13px}.big{font-size:26px;letter-spacing:-.65px;font-weight:600;line-height:1.25;margin:7px 0 4px}.metrics small{display:block}.row{display:grid;gap:16px;margin-bottom:16px;grid-template-columns:minmax(0,1.85fr) minmax(320px,1fr)}.row.lower{grid-template-columns:minmax(295px,1fr) minmax(0,1.55fr)}.row.equal{grid-template-columns:repeat(2,minmax(0,1fr))}.stack{display:grid;gap:16px;align-content:start}
+.chart{display:block;width:100%;height:238px;overflow:visible;margin-top:7px}.symbol{font-size:17px;font-weight:650;letter-spacing:.1px}.market{color:var(--sub);font-size:11px;padding:2px 6px;border:1px solid var(--line);border-radius:4px}.range{display:flex;border-radius:6px;background:var(--page);padding:3px;gap:3px}.range button{font-size:12px;border:0;border-radius:4px;background:none;min-height:26px;padding:3px 9px;color:var(--sub)}.range button[aria-pressed=true]{color:var(--blue);background:var(--raised)}.caption{font-size:12px;color:var(--sub);margin-top:10px}.price{font-size:21px;font-weight:600;margin-top:6px;letter-spacing:-.3px}
+table{width:100%;border-collapse:collapse;font-size:13px;white-space:nowrap;text-align:right}th{font-size:12px;color:var(--sub);font-weight:500}th,td{padding:10px 8px;border-bottom:1px solid var(--rule)}tr:last-child td{border:0}td:first-child,th:first-child{text-align:left;padding-left:0}td:last-child,th:last-child{padding-right:0}.scroll{max-width:100%;overflow:auto;margin-top:10px}.depth{margin:6px 0 13px;table-layout:fixed}.depth td{position:relative;padding:8px 5px;border:0;height:36px}.depth th{border:0;padding:10px 5px}.depth td:nth-child(3),.depth th:nth-child(3){text-align:left}.depth td:nth-child(2),.depth th:nth-child(2){padding-right:10px}.depth td:nth-child(3),.depth th:nth-child(3){padding-left:10px}.depth tr:first-child td{font-weight:600}.depth .bar{position:absolute;inset-block:3px;opacity:.125;background:currentColor}
+.split{height:5px;background:var(--down);border-radius:3px;overflow:hidden;margin:9px 0}.split span{height:100%;display:block;background:var(--up)}.rule{border-top:1px solid var(--line);margin:15px 0}.detail{padding:10px 0;border-bottom:1px solid var(--rule);font-size:13px;gap:14px}.detail strong{text-align:right;font-weight:600;overflow-wrap:anywhere}.detail:last-child{border:0}.detail .muted{min-width:90px}
+.panel>p,.note{color:var(--sub);font-size:13px;margin-top:10px}.subtitle{margin-top:15px}.reason{margin-top:13px}.notice{border-radius:8px;background:var(--warn);color:var(--warm);padding:13px 16px;margin-bottom:16px;font-size:13px}.notice.stop{color:var(--down);background:var(--stop)}.notice button{color:inherit}.page-end{margin-top:16px;color:var(--sub);font-size:12px}.toggle{display:flex;align-items:center;gap:10px;padding:13px 0;cursor:pointer}.toggle input{width:17px;height:17px;accent-color:var(--blue);flex:none}details{border-top:1px solid var(--rule);padding-top:13px;margin-top:15px}summary{color:var(--blue);cursor:pointer}
+.login{max-width:425px;margin:10vh auto 0;padding:28px}.login h1{margin-top:20px}.login button{width:100%;margin-top:24px}.login .logo{padding:0}.hide{display:none}
+#message{position:fixed;z-index:5;bottom:18px;left:50%;transform:translateX(-50%);width:max-content;max-width:90vw;text-align:center;padding:12px 18px;border-radius:7px;background:var(--tint);color:var(--blue);border:1px solid var(--blue);pointer-events:none}#message:empty{display:none}
+dialog{width:min(440px,94vw);max-height:90vh;overflow:auto;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:22px}dialog::backdrop{background:rgba(0,0,0,.64)}dialog p{margin:12px 0 22px;color:var(--sub)}
+.menu{display:none}#shade{display:none}
+@media(min-width:1580px){:root{--side:232px}.chart{height:284px}}
+@media(max-width:1190px){:root{--side:178px}aside{padding-inline:9px}#main,header{padding-inline:18px}.row{grid-template-columns:minmax(0,1.65fr) minmax(280px,1fr)}.panel,.metric{padding-inline:14px}.big{font-size:23px}.wide{display:none}}
+@media(max-width:1040px){:root{--side:0px}aside{display:none}.menu{display:inline-flex}body.open aside{display:flex;width:212px}body.open #shade{display:block;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:3;border:0;border-radius:0;width:100%}}
+@media(max-width:790px){.row,.row.equal,.row.lower{grid-template-columns:minmax(0,1fr)}.metrics{grid-template-columns:repeat(2,minmax(0,1fr));padding:0}.metric{padding-block:14px}.metric:nth-child(even){border-right:0}.metric:nth-child(-n+2){border-bottom:1px solid var(--line)}.head{align-items:start;flex-direction:column}.tablet{display:none}.chart{height:216px}header{gap:9px}.panel{padding:16px}.user{font-size:13px}}
+@media(max-width:520px){#main,header{padding-inline:12px}#main{padding-top:17px}header{min-height:56px;gap:7px}.mobile-hide{display:none}header button,button,select{padding:6px 9px;font-size:12px}.primary{padding-inline:12px}.panel{padding:14px 12px}.big{font-size:20px}.metric{padding:12px 10px}.metric small{font-size:11px}h1{font-size:24px}.flex,.between,.end{gap:7px}.hero .price{font-size:19px}.login{margin:6vh 12px 0;padding:22px}.symbol{font-size:15px}.chart{height:195px}.tag{font-size:10px;padding:4px 6px}.caption{font-size:11px}.range button{padding-inline:7px}.head{gap:14px}.head .end{justify-content:start}.depth td{height:32px}}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div id="message" role="status" aria-live="polite"></div>
+<dialog id="confirm" aria-labelledby="dialogTitle"></dialog>
+<script>
+'use strict';
+// Presentation fixture only. No sockets, storage, account credentials or exchange orders.
+const el = id => document.getElementById(id);
+const paths = {
+ desk:'M3 3h7v8H3zM14 3h7v5h-7zM3 15h7v6H3zM14 12h7v9h-7z',
+ strategy:'M3 6h10m4 0h4M3 18h4m4 0h10M13 4h4v4h-4zM7 16h4v4H7z',
+ orders:'M6 3h12a1 1 0 0 1 1 1v17l-3-2-4 2-4-2-3 2V4a1 1 0 0 1 1-1ZM9 8h6M9 12h6',
+ reports:'M4 20h16M6 16V9m6 7V4m6 12v-5',
+ risk:'M12 2 4 5v6c0 5 4 9 8 11 4-2 8-6 8-11V5zM9 11l2 2 4-4',
+ connect:'M8 3v5m8-5v5M5 8h14v3a7 7 0 0 1-14 0zm7 10v4',
+ stop:'M8 2h8l6 6v8l-6 6H8l-6-6V8zM9 9h6v6H9z',
+ play:'M6 4v16l14-8z',pause:'M8 5v14m8-14v14',next:'M5 5v14l11-7zM19 5v14',
+ menu:'M3 5h18M3 12h18M3 19h18',exit:'M11 3H4v18h7m-1-9h11m-5-5 5 5-5 5',
+ arrow:'M4 12h16m-6-6 6 6-6 6',sun:'M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1M12 7a5 5 0 1 1 0 10 5 5 0 1 1 0-10',
+ download:'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5',
+ lock:'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3',
+ clock:'M12 3a9 9 0 1 1 0 18 9 9 0 1 1 0-18M12 7v5l4 2'
+};
+const icon=(name,n=17)=>`<svg aria-hidden="true" width="${n}" height="${n}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[name]}"/></svg>`;
+const logo=`<div class="logo flex"><svg aria-hidden="true" width="31" height="32" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"><path d="M3 12C11 -3 19 18 29 5M3 20C11 5 19 26 29 13M3 28C11 13 19 34 29 21"/></svg>Tide</div>`;
+const money=(p,s=false)=>(p<0?'−':s&&p>0?'+':'')+'₹'+(Math.abs(p)/100).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
+const px=p=>(p/100).toFixed(2), qty=q=>q.toLocaleString('en-IN');
+const tone=n=>n>0?'up':n<0?'down':'';
+const time=t=>new Date(Date.UTC(2026,0,1,9,40,0)+t*200).toISOString().slice(11,19);
+const stamp=t=>time(t)+'.'+mod(t,5)*2;
+const roundTrip=(buy,sell)=>Math.round(100*((buy+sell)*(.0010307*1.18+.000001)+sell*.00025+buy*.00003));
+const net=(buy,sell)=>(sell-buy)*100-roundTrip(buy,sell);
+function goal(buy){let p=buy+10;while(net(buy,p)<1000)p++;return p}
+const tape=[
+  9994,9996,9998,9999,10006,10013,10020,10019,10026,10034,10039,10038,
+  10028,10029,10032,10025,10023,10015,10018,10011,10006,10007,10003,9996,9992,9996,
+  9998,9999,9995,9992,9991,
+  9986,9989,9988,9984,9977,9976,9980,9987,9985,9991,9996,9995,9993,9994,9996,
+  9998,9999,10001,10003,10006,10005,10007,10002,10005,10008,10010,10014,10012,10006,
+  9999,9997,9995,9998,10002,10007,10006,10008,10011,10008,10003,9999,10000,10002,
+  10001,9999,9992,9995,9990,9987,9980,9984,9991,9990,9993,9994,9991,9992,9993,9992
+];
+const mod=(n,b)=>(n%b+b)%b,hash=n=>Math.floor(10000*Math.abs(Math.sin(n*77.7+92.3)));
+function quote(t){
+ const i=mod(t,tape.length),bid=t>=0?tape[i]:Math.round(9993+7*Math.sin(t*.13)+11*Math.sin(t*.056)+4*Math.sin(t*.33)+hash(t)%6-3);
+ const strong=[2,3,26,27,46,47,50,58].includes(i);
+ return {bid,ask:bid+1,bq:strong?1180+hash(t)%300:370+hash(t)%495,aq:strong?380+hash(t+1)%180:590+hash(t+1)%570};
+}
+function fixture(){return {t:-1,cooldown:0,loss:false,pos:null,pending:null,orders:[],closed:[],reason:'Ready',net:0,locked:false,stale:false,run:false,certainty:false}}
+function signal(s){
+ const q=quote(s.t),prev=quote(s.t-1).bid,earlier=quote(s.t-2).bid;
+ const im=(q.bq-q.aq)/(q.bq+q.aq);
+ return {q,prev,earlier,im,rise:q.bid>prev&&prev>earlier,book:im>=.30&&q.ask-q.bid<=2&&q.aq>=100};
+}
+function submit(s,buy,limit,why){
+ s.pending={id:'P'+String(s.orders.length+1).padStart(3,'0'),side:buy?'Buy':'Sell',limit,reason:why,t:s.t,status:'Pending'};
+ s.orders.push(s.pending);
+}
+function cancel(s){if(s.pending)s.pending.status='Cancelled';s.pending=null}
+function fill(s,p){
+ const o=s.pending;
+ Object.assign(o,{fill:p,done:s.t,status:'Filled'});s.pending=null;
+ if(o.side==='Buy'){s.pos={p,t:s.t};s.reason='Bought at the next ask';return}
+ const n=net(s.pos.p,p);s.net+=n;
+ s.closed.push({t:s.t,entry:s.pos.p,exit:p,net:n,fee:roundTrip(s.pos.p,p),reason:o.reason});
+ s.pos=null;s.cooldown=s.t+15;s.loss||=s.net<=-10000;s.reason=o.reason+' exit filled';
+}
+function exposure(s){return s.pos?net(s.pos.p,quote(s.t).bid):0}
+function breached(s){return s.loss||s.net+exposure(s)<=-10000}
+function advance(s){
+ if(s.locked||s.stale)return;
+ s.t++;
+ const {q,rise,book}=signal(s);
+ if(s.pos&&breached(s))s.loss=true;
+ if(s.pending){
+  const buy=s.pending.side==='Buy', price=buy?q.ask:q.bid;
+  if(buy?price<=s.pending.limit&&book&&q.bid>=quote(s.pending.t).bid:price>=s.pending.limit&&q.bq>=100&&(s.pending.reason!=='Target'||exposure(s)>=1000))fill(s,price);
+  else{cancel(s);s.reason='Price moved beyond the limit'}
+ }else if(s.pos){
+  const why=breached(s)?'Daily loss':s.pos.p-q.bid>=8?'Stop':s.t-s.pos.t>=25?'Timeout':exposure(s)>=1000?'Target':'';
+  if(why){submit(s,false,q.bid-1,why);s.reason=why+' reached. Exit pending'}
+  else s.reason='Holding for target, stop or timeout';
+ }else if(breached(s)){s.run=false;s.reason='Daily loss limit reached'}
+ else if(s.certainty)s.reason='No quote can guarantee a profit';
+ else if(s.closed.length>=20){s.reason='Entry limit reached';s.run=false}
+ else if(s.t<s.cooldown)s.reason='Next entry allowed in '+((s.cooldown-s.t)/5).toFixed(1)+' s';
+ else if(rise&&book&&q.ask+1<=12000){submit(s,true,q.ask+1,'Rising bids');s.reason='Buy limit pending'}
+ else s.reason=!rise?'Waiting for three rising bids':'Book conditions unmet';
+ if(!s.pos&&breached(s)){s.run=false;s.reason='Daily loss limit reached'}
+}
+let session=fixture();
+for(let i=0;i<=50;i++)advance(session);
+let feed='Replay',page='desk',range=60,guest=true,light=false,msgTimer=0;
+const pages={desk:'Trading desk',strategy:'Strategy',orders:'Orders',reports:'Reports',risk:'Risk controls',connect:'Connections'};
+const btn=(a,name,ic='',cls='',disabled=false)=>`<button data-a="${a}" class="${cls}" ${disabled?'disabled':''}>${ic?icon(ic):''}${name}</button>`;
+const detail=(k,v,c='')=>`<div class="detail between"><span class="muted">${k}</span><strong class="${c}">${v}</strong></div>`;
+const metric=(name,value,help,c='')=>`<div class="metric"><div class="label">${name}</div><div class="big ${c}">${value}</div><small>${help}</small></div>`;
+const notice=msg=>{el('message').textContent=msg;clearTimeout(msgTimer);msgTimer=setTimeout(()=>el('message').textContent='',3600)};
+const nav=id=>`<button class="nav" data-a="${id}" ${page===id?'aria-current="page"':''}>${icon(id,18)}${pages[id]}</button>`;
+function draw(){
+ const svg=el('plot');if(!svg)return;
+ const w=svg.clientWidth,h=svg.clientHeight;if(w<125||h<130)return;
+ const s=session,count=Math.min(Math.floor((w-54)/7),range*5),n=Math.ceil(range*5/count);
+ const list=[];
+ for(let t=s.t-range*5+1;t<=s.t;t+=n){
+  const quotes=Array.from({length:Math.min(n,s.t-t+1)},(_,j)=>quote(t+j));
+  let ps=quotes.map(q=>q.bid);
+  list.push({t,a:quote(t-1).bid,z:ps.at(-1),hi:Math.max(quote(t-1).bid,...ps),lo:Math.min(quote(t-1).bid,...ps),v:quotes.reduce((a,q)=>a+q.aq+q.bq,0)/quotes.length});
+ }
+ const lo=Math.floor((Math.min(...list.map(x=>x.lo))-2)/5)*5,hi=Math.ceil((Math.max(...list.map(x=>x.hi))+2)/5)*5;
+ const step=Math.ceil((hi-lo)/4),right=w-58,interval=right/list.length,bar=Math.max(1,interval*.67),bottom=h-56;
+ const y=p=>8+(lo+step*4-p)/(4*step)*(bottom-8);
+ let out='';
+ const line=(x1,y1,x2,y2,col,dashed=false)=>`<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${col}" ${dashed?'stroke-dasharray="4 4"':''}/>`;
+ const text=(x,y,str,anchor='start',color='var(--sub)')=>`<text x="${x}" y="${y}" text-anchor="${anchor}" font-size="11" fill="${color}" font-family="Segoe UI, sans-serif">${str}</text>`;
+ const last=quote(s.t).bid;
+ for(let i=0;i<=4;i++){
+  let p=lo+i*step;
+  out+=line(0,y(p),right,y(p),'var(--grid)');
+  if(Math.abs(y(p)-y(last))>17)out+=text(w-4,y(p)+4,px(p),'end');
+ }
+ const tick=Math.ceil(list.length/(w<430?3:5));
+ list.forEach((o,i)=>{
+  const x=interval*(i+.5),color=o.z>=o.a?'var(--up)':'var(--down)';
+  if(i%tick===0){out+=line(x,8,x,h-21,'var(--rule)');out+=text(i?x:0,h-3,time(o.t),i?'middle':'start')}
+  out+=`<g><title>${time(o.t)} IST • Open ${px(o.a)}, high ${px(o.hi)}, low ${px(o.lo)}, close ${px(o.z)}</title>${line(x,y(o.hi),x,y(o.lo),color)}<rect x="${x-bar/2}" y="${Math.min(y(o.a),y(o.z))-.5}" width="${bar}" height="${Math.max(1,Math.abs(y(o.a)-y(o.z)))}" fill="${color}" rx=".5"/><rect x="${x-bar/2}" y="${h-22-o.v/80}" width="${bar}" height="${o.v/80}" fill="${color}" opacity=".32"/></g>`;
+ });
+ out+=line(0,y(last),right,y(last),'var(--blue)',true)+`<rect x="${right+3}" y="${y(last)-9}" width="53" height="18" rx="3" fill="var(--primary)"/>`+text(right+29,y(last)+4,px(last),'middle','var(--on)');
+ svg.innerHTML=out;
+}
+function chart(s){
+ const q=quote(s.t),change=q.bid-quote(s.t-range*5).bid;
+ return `<section class="panel hero"><div class="between"><div class="flex"><span class="symbol">TIDE-EQ</span><span class="market">NSE</span></div>
+ <div class="range" aria-label="Chart history">${[30,60,120].map(r=>`<button aria-pressed="${r===range}" data-a="range${r}">${r<60?r+'s':r/60+'m'}</button>`).join('')}</div></div>
+ <div class="flex wrap"><span class="price">${money(q.bid)}</span><span class="${tone(change)}">${money(change,true)}</span><small>${s.stale?'Last known bid':'Best bid'}</small></div>
+ <svg id="plot" class="chart" role="img" aria-label="Synthetic bid candles for ${range} seconds. Last bid ${money(q.bid)}. Change ${money(change,true)}."></svg>
+ <div class="between caption"><span>Bars show top of book quantity</span><span>IST · Synthetic</span></div></section>`;
+}
+function book(s){
+ const {q,im}=signal(s);
+ const levels=Array.from({length:5},(_,i)=>[i?225+hash(s.t+i)%1250:q.bq,q.bid-i,q.ask+i,i?215+hash(s.t+i+11)%990:q.aq]);
+ const max=Math.max(...levels.flatMap(l=>[l[0],l[3]]));
+ const bar=(v,bid)=>`<span aria-hidden="true" class="bar ${bid?'up':'down'}" style="${bid?'right':'left'}:1px;width:${190*v/max}%"></span>`;
+ return `<section class="panel">
+ <div class="between"><h2>Order book</h2><small class="${s.stale?'warm':''}">${s.stale?'Stale snapshot':'Spread '+money(q.ask-q.bid)}</small></div>
+ <table aria-label="Five levels of synthetic market depth" class="depth"><thead><tr><th>Qty</th><th>Bid ₹</th><th>Ask ₹</th><th>Qty</th></tr></thead><tbody>
+ ${levels.map(([b,p,a,v])=>`<tr><td>${qty(b)}</td><td class="up">${bar(b,true)}${px(p)}</td><td class="down">${bar(v,false)}${px(a)}</td><td>${qty(v)}</td></tr>`).join('')}
+ </tbody></table>
+ <div class="between"><span class="label">Best level imbalance</span><strong>${im>=0?'+':''}${im.toFixed(3)}</strong></div><div class="split"><span style="width:${(1+im)*50}%"></span></div>
+ <div class="between"><small>Bid ${Math.round((1+im)*50)}%</small><small>Ask ${100-Math.round((1+im)*50)}%</small></div>
+ <p class="caption">Only the first row drives the signal.</p></section>`;
+}
+const blocked=s=>s.stale||s.locked||(!s.pos&&(breached(s)||s.closed.length>=20));
+const operation=s=>s.locked?'Locked':s.stale?'Stale':blocked(s)?'Limit reached':s.run?'Running':'Paused';
+function controls(s){
+ return `<div class="end wrap">${btn('mode',feed,'clock','',!!s.pos||!!s.pending||s.locked||s.run||s.stale||breached(s))}
+ ${btn('step','Next quote','next','',s.run||blocked(s))}
+ ${btn('run',s.run?'Pause':'Run',s.run?'pause':'play','primary',blocked(s))}</div>`;
+}
+function orderTable(s,full){
+ const orders=s.orders.slice(full?0:-4).reverse();
+ if(!orders.length)return '<p>No paper orders in this session.</p>';
+ return `<div class="scroll" tabindex="0" aria-label="Order history"><table><thead><tr><th>Time IST</th>${full?'<th>ID</th>':''}<th>Side</th><th>Qty</th>${full?'<th>Limit ₹</th>':''}<th>Fill ₹</th><th>Status</th>${full?'<th>Reason</th>':''}</tr></thead><tbody>${orders.map(o=>`<tr><td class="mono">${stamp(o.done??o.t)}</td>${full?'<td class="mono">'+o.id+'</td>':''}<td class="${o.side==='Buy'?'blue':''}">${o.side}</td><td>100</td>${full?'<td>'+px(o.limit)+'</td>':''}<td>${o.fill?px(o.fill):'—'}</td><td class="${o.status==='Filled'?'':'warm'}">${o.status}</td>${full?'<td>'+o.reason+'</td>':''}</tr>`).join('')}</tbody></table></div>`;
+}
+function desk(s){
+ const held=s.pos,mark=exposure(s),reliable=!s.stale||!held;
+ return `<div class="metrics">
+ ${metric('Session net',reliable?money(s.net+mark,true):'Unknown','Includes estimated exit',reliable?tone(s.net+mark):'warm')}
+ ${metric('Realised net',money(s.net,true),s.closed.length+' round trips',tone(s.net))}
+ ${metric('Open position',held?'100 shares':'Flat',held?'Bought at '+money(held.p):'No shares held')}
+ ${metric('Paper equity',reliable?money(5000000+s.net+mark):'Unknown','Starting cash ₹50,000')}
+ </div>
+ <div class="row">${chart(s)}${book(s)}</div>
+ <div class="row lower"><section class="panel"><div class="between"><h2>${held?'Position monitor':'Entry monitor'}</h2>${btn('strategy','Rules','strategy','link small')}</div>
+ <p class="reason">${s.reason}.</p>
+ ${held?detail('Estimated open net',s.stale?'Unknown':money(mark,true),s.stale?'warm':tone(mark))+detail('Target bid',money(goal(held.p)))+detail('Stop bid',money(held.p-8))+detail('Time held',((s.t-held.t)/5).toFixed(1)+' / 5.0 s'):detail('Rising bids',signal(s).rise?'Yes':'No')+detail('Book threshold',signal(s).book?'Passed':'Waiting')+detail('Entry policy',s.certainty?'Certainty only':'Research')}
+ </section><section class="panel"><div class="between"><h2>Recent orders</h2>${btn('orders','All orders','arrow','link small')}</div>${orderTable(s,false)}</section></div>`;
+}
+function strategy(s){
+ const {q,prev,earlier,im,rise}=signal(s);
+ return `<div class="row equal"><div class="stack"><section class="panel"><h2>Rising bids</h2>
+ <p>Buy only after three strictly rising best bids and all checks below. A falling or unchanged bid breaks the sequence.</p>
+ ${detail('Last three bids',[earlier,prev,q.bid].map(px).join(' → '),rise?'blue':'')}
+ ${detail('Imbalance ≥ 0.30',im.toFixed(3))}${detail('Spread ≤ 2 ticks',(q.ask-q.bid)+' tick')}${detail('Ask quantity ≥ 100',qty(q.aq))}
+ ${detail('Quote age ≤ 500 ms',s.stale?'Stale':'80 ms · simulated')}
+ ${detail('Buy limit','Ask + ₹0.01')}
+ <p>Imbalance is bid quantity minus ask quantity, divided by their sum at the best prices. Each quote advances the clock by 200 ms.</p></section>
+ <section class="panel"><h2>Entry policy</h2><label class="toggle"><input type="checkbox" data-a="certainty" ${s.certainty?'checked':''} ${s.locked||s.run||s.pos||s.pending?'disabled':''}>Require guaranteed profit</label>
+ <p>${s.certainty?'All new entries are blocked. Future fills and prices are uncertain.':'Research mode allows simulated entries. It can lose money.'} Change the policy only while paused and flat with no pending orders.</p></section></div>
+ <section class="panel"><h2>Exit rules</h2>
+ <p>Sell 100 shares when estimated net reaches ₹10, the best bid falls 8 paise below entry, or 5 seconds pass. Gaps and failed exits can increase losses.</p>
+ ${detail('Net target per share','₹0.10')}${detail('Position size','100 shares')}${detail('Example entry','₹100.00')}
+ <div class="rule"></div><h3>How much must the bid rise?</h3>
+ <div class="scroll"><table><thead><tr><th>Sell bid</th><th>Gross</th><th>Est. fees</th><th>Est. net</th></tr></thead><tbody>
+ ${[9992,10010,10037,10038].map(p=>`<tr><td>${money(p)}</td><td>${money((p-10000)*100,true)}</td><td>${money(roundTrip(10000,p))}</td><td class="${tone(net(10000,p))}">${money(net(10000,p),true)}</td></tr>`).join('')}
+ </tbody></table></div><p>A ₹0.10 price rise still loses money in this example. The first one-paise tick to reach the net target is ₹100.38.</p>
+ <details><summary>Fee assumptions</summary><p class="note">Upstox Basic illustration at this order size. For buy and sell turnover B and S in rupees, estimate (B + S) × (0.0010307 × 1.18 + 0.000001) + 0.00003 × B + 0.00025 × S. Round the final estimate to paise. Actual plans, caps, aggregation, tax rounding and execution prices can differ.</p></details></section></div>`;
+}
+function position(s){
+ return `<section class="panel"><div class="between wrap"><h2>TIDE-EQ · Paper position</h2><div class="flex wrap">${btn('cancel','Cancel pending','','',!s.pending)}${btn('flat','Flatten position','','',!s.pos||s.stale||!!s.pending)}</div></div>
+ ${detail('Shares held',s.pos?'100 at '+money(s.pos.p):'0 · Flat')}${detail('Pending order',s.pending?s.pending.side+' 100 at limit '+money(s.pending.limit):'None')}
+ ${detail('Estimated open net',s.stale&&s.pos?'Unknown':money(exposure(s),true))}
+ <p>Cancel removes a pending order and leaves holdings unchanged. Flatten models a separate sale at the displayed synthetic bid. It pauses playback.</p></section>`;
+}
+function orders(s){
+ return `<div class="stack">${position(s)}<section class="panel"><div class="between wrap"><h2>Paper order history</h2><small>Latest status first · ${s.orders.length} orders</small></div>${orderTable(s,true)}
+ <p>Times show the fill or original submission. This fixture tries each limit on the next quote, cancels a missed limit and assumes all or none. The simulator rechecks the buy signal and the target price at execution. It omits queue priority and partial fills.</p></section></div>`;
+}
+function reports(s){
+ const gross=s.closed.reduce((a,o)=>a+100*(o.exit-o.entry),0),wins=s.closed.filter(x=>x.net>0).length;
+ return `<div class="metrics">${metric('Gross P&L',money(gross,true),'Before costs',tone(gross))}${metric('Estimated costs',money(gross-s.net),'Both legs')}${metric('Realised net',money(s.net,true),'Closed positions only',tone(s.net))}${metric('Profitable trades',wins+' / '+s.closed.length,'Synthetic outcomes')}</div>
+ <section class="panel"><div class="between wrap"><h2>Closed trades</h2>${btn('csv','Download CSV','download','',!s.closed.length)}</div>
+ ${s.closed.length?`<div class="scroll" tabindex="0" aria-label="Closed trades"><table><thead><tr><th>Exit IST</th><th>Buy ₹</th><th>Sell ₹</th><th>Qty</th><th>Fees ₹</th><th>Net</th><th>Trigger</th></tr></thead><tbody>${s.closed.slice().reverse().map(o=>`<tr><td class="mono">${stamp(o.t)}</td><td>${px(o.entry)}</td><td>${px(o.exit)}</td><td>100</td><td>${px(o.fee)}</td><td class="${tone(o.net)}">${money(o.net,true)}</td><td>${o.reason}</td></tr>`).join('')}</tbody></table></div>`:'<p>No closed positions in this session.</p>'}
+ <p>The repeating tape is designed to show wins and losses. These figures cannot measure strategy performance. The export contains synthetic closed trades only.</p></section>`;
+}
+function risk(s){
+ const lock=s.locked;
+ return `<div class="stack">${position(s)}<div class="row equal"><section class="panel"><h2>Session limits</h2>${detail('Starting cash','₹50,000')}${detail('Maximum exposure','₹12,000')}${detail('Maximum quantity','100 shares')}${detail('Daily loss limit','₹100')}${detail('Current loss',s.stale&&s.pos?'Unknown':money(Math.max(0,-s.net-exposure(s))))}
+ <p>One long position at a time. Wait 3 seconds after each exit. Stop after 20 purchases. Reaching the daily loss limit blocks new entries. A loss limit cannot guarantee the exit price.</p></section>
+ <section class="panel"><h2>${lock?'Emergency stop active':'Emergency recovery'}</h2>
+ ${detail('New entries',lock||s.stale||s.certainty||breached(s)?'Blocked':'Subject to checks')}
+ ${detail('Pending orders',s.pending?'1':'0')}${detail('Exposure',s.pos?'100 shares remain':'Flat')}${detail('Feed',s.stale?'Stale':'Synthetic · current')}
+ <p>Emergency stop immediately pauses the fixture, locks new entries and cancels the pending paper order. It leaves held shares open. Restore quotes and flatten before recovery.</p>
+ <div class="flex wrap subtitle">${btn('recover','Review recovery','lock','',!lock||s.stale||!!s.pos||!!s.pending)}${btn('connect','Feed controls','connect','link')}</div></section></div></div>`;
+}
+function connect(s){
+ return `<div class="row equal"><section class="panel"><h2>Quote source</h2>
+ ${detail('Current mode',feed)}${detail('Market data',s.stale?'Stale':'Synthetic only',s.stale?'warm':'blue')}${detail('Broker session','Disconnected')}${detail('Order destination','Paper ledger')}
+ <p>Replay allows fast playback. Paper stream imitates a real-time feed with the same synthetic quotes. Neither makes a network request. Switch modes while paused, flat, unlocked and clear of pending orders. The ledger stays intact.</p>
+ <div class="flex wrap subtitle">${btn('mode','Switch mode','clock','',s.locked||s.run||!!s.pos||!!s.pending||s.stale||breached(s))}${btn('fault',s.stale?'Restore fixture':'Simulate outage','','primary')}</div>
+ <p>Outage freezes the fixture and cancels pending paper orders. Restoring it leaves playback paused. Open shares remain.</p></section>
+ <section class="panel"><div class="between wrap"><h2>Upstox V3</h2><span class="tag">UNAVAILABLE</span></div>
+ <p>Private paper trading with live quotes requires verified access. This preview accepts no credentials and cannot contact a broker.</p>
+ ${detail('Account and data rights','Unverified')}${detail('Broker sign in','Unavailable')}${detail('Instrument and session','Unverified')}${detail('Live feed health','Unknown')}${detail('Real order routing','Disabled')}
+ <p>The application must confirm permission for the intended data use, complete broker-hosted sign in, then validate fresh quotes before allowing a paper run.</p></section></div>`;
+}
+function render(){
+ const s=session;
+ const active=document.activeElement?.dataset.a;
+ if(!guest){
+ el('app').innerHTML=`<main class="panel login">${logo}<div class="caps subtitle">Offline workspace</div><h1>Sign in to Tide</h1>
+ <p>Explore an isolated paper trading desk with fictional quotes and a local sample account. No password, broker login or real funds are used.</p>
+ <div class="rule"></div><div class="flex"><div class="avatar">DT</div><div><strong>Demo trader</strong><br><small>Personal workspace · Simulation</small></div></div>
+ ${btn('login','Sign in to demo','arrow','primary')}<p>Preview only. Refreshing the page resets the fixture.</p></main>`;
+ return;
+ }
+ const title={desk:'NSE cash · '+feed+' · '+operation(s),orders:'Synthetic fills and outstanding orders',strategy:'Long only · Single instrument · Paper execution',reports:'Synthetic trades from this session',risk:'Order limits, emergency lock and recovery',connect:'Market data and broker access'};
+ el('app').innerHTML=`
+ <button id="shade" data-a="menu" aria-label="Close navigation"></button>
+ <aside>${logo}<nav aria-label="Workspace"><span class="group caps">Workspace</span>${['desk','orders','strategy','reports'].map(nav).join('')}<span class="group caps">System</span>${['risk','connect'].map(nav).join('')}</nav>
+ ${btn('theme',light?'Dark theme':'Light theme','sun','nav')}
+ <div class="flex user"><div class="avatar">DT</div><div class="grow"><h3>Demo trader</h3><small>Local account</small></div>
+ <button class="plain" title="Sign out" aria-label="Sign out" data-a="logout">${icon('exit')}</button></div></aside>
+ <header><button class="plain menu" aria-label="Toggle navigation" data-a="menu">${icon('menu',20)}</button><span class="tag">PAPER</span><span class="flex ${s.stale?'warm':'muted'}"><span class="dot"></span>${s.stale?'Stale':'Synthetic'}</span>
+ <span class="sep tablet"></span><span class="muted tablet">Broker offline</span><span class="grow"></span>
+ <time class="mobile-hide">${stamp(s.t)} IST</time><span class="sep mobile-hide"></span>
+ ${btn('stop',s.locked?'Stopped':'Emergency stop','stop','danger')}</header>
+ <div id="main"><main><div class="between head wrap"><div><h1>${pages[page]}</h1><p class="muted">${title[page]}</p></div>${page==='desk'?controls(s):btn('desk',operation(s)+' · Open desk','desk')}</div>
+ ${s.locked?`<div class="between notice stop wrap"><strong>Emergency lock active. ${s.pos?'100 shares remain open.':'No shares held.'}</strong>${btn('risk','Review risk','arrow','plain')}</div>`:''}
+ ${s.stale?`<div class="between notice wrap"><strong>Quotes are stale. Playback is blocked.</strong>${btn('connect','Connection settings','arrow','plain')}</div>`:''}
+ ${!s.stale&&breached(s)?'<div class="notice">Daily loss limit reached. New entries are blocked.</div>':''}
+ ${s.certainty?'<div class="notice">Certainty required. No trade can meet this condition.</div>':''}
+ ${({desk,strategy,orders,reports,risk,connect})[page](s)}
+ <div class="page-end">Design preview · Synthetic quotes and simulated fills only · All amounts in INR · No real orders</div></main></div>`;
+ draw();
+ if(active)document.querySelector(`[data-a="${active}"]:not(#shade)`)?.focus({preventScroll:true});
+}
+function ask(title,copy,label,action,ack=false){
+ const d=el('confirm');
+ d.innerHTML=`<h2 id="dialogTitle">${title}</h2><p>${copy}</p>
+ ${ack?['The feed has recovered.','No pending orders or open shares remain.','I will restart playback manually.'].map(x=>`<label class="toggle"><input type="checkbox">${x}</label>`).join(''):''}
+ <div class="end wrap">${btn('dismiss','Cancel')}<button id="accept" class="primary" ${ack?'disabled':''}>${label}</button></div>`;
+ d.onchange=()=>el('accept').disabled=!!d.querySelector('input:not(:checked)');
+ el('accept').onclick=()=>{if(ack&&d.querySelector('input:not(:checked)'))return;d.close();action();render()};
+ d.showModal();
+}
+function exportCSV(s){
+ const data=['source,exit_IST,symbol,quantity,buy_INR,sell_INR,fees_INR,net_INR,trigger',...s.closed.map(o=>['SYNTHETIC',stamp(o.t),'TIDE-EQ',100,px(o.entry),px(o.exit),px(o.fee),px(o.net),o.reason].join(','))];
+ const a=document.createElement('a');a.download='Tide-synthetic-trades.csv';a.href=URL.createObjectURL(new Blob([data.join('\r\n')],{type:'text/csv'}));a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+}
+let timer;
+function schedule(){
+ clearTimeout(timer);
+ if(session.run&&guest)timer=setTimeout(()=>{advance(session);render();schedule()},feed==='Replay'?100:200);
+}
+document.addEventListener('click',e=>{
+ const b=e.target.closest('[data-a]');if(!b)return;
+ const a=b.dataset.a,s=session;
+ if(a==='menu'){document.body.classList.toggle('open');return}
+ document.body.classList.remove('open');
+ if(a==='dismiss'){el('confirm').close();return}
+ if(Object.hasOwn(pages,a)){page=a;window.scrollTo(0,0)}
+ if(a==='theme'){light=!light;document.documentElement.classList.toggle('light',light)}
+ if(a==='logout'){s.run=false;guest=false}
+ if(a==='login'){guest=true;page='desk'}
+ if(a.startsWith('range'))range=Number(a.slice(5));
+ if(a==='run'&&!blocked(s))s.run=!s.run;
+ if(a==='step'&&!s.run&&!blocked(s))advance(s);
+ if(a==='mode'&&!s.run&&!s.pending&&!s.pos&&!blocked(s)){feed=feed==='Replay'?'Paper stream':'Replay';notice(feed+' selected. Data remains synthetic.')}
+ if(a==='certainty'&&!s.run&&!s.pos&&!s.pending&&!s.locked){s.certainty=b.checked;s.reason=s.certainty?'No quote can guarantee a profit':'Research enabled'}
+ if(a==='cancel'&&s.pending){cancel(s);s.run=false;s.reason='Cancelled by operator';notice('Order cancelled. Playback paused.')}
+ if(a==='stop'){s.run=false;s.locked=true;cancel(s);page='risk';s.reason='Emergency stop active';notice('New entries locked. Review remaining exposure.');window.scrollTo(0,0)}
+ if(a==='fault'){s.run=false;s.stale=!s.stale;cancel(s);s.reason=s.stale?'No current quote':'Fixture restored. Playback paused';notice(s.reason)}
+ if(a==='flat'&&s.pos&&!s.pending&&!s.stale){
+  s.run=false;schedule();render();
+  const p=quote(s.t).bid;
+  ask('Flatten paper position?','Sell 100 simulated shares at '+money(p)+' for estimated net '+money(exposure(s),true)+'. Playback stays paused.','Simulate sale',()=>{if(s.pos&&!s.pending&&!s.stale){submit(s,false,p,'Manual');fill(s,p);notice('Simulated sale filled. No shares remain.')}});
+  return;
+ }
+ if(a==='recover'&&s.locked&&!s.pos&&!s.pending&&!s.stale){
+  ask('Review recovery','Verify this paper session before clearing the emergency lock.','Unlock to paused',()=>{if(!s.pos&&!s.pending&&!s.stale){s.locked=false;s.run=false;s.reason='Emergency lock cleared';notice('Recovered to paused. Other limits still apply.')}},true);return;
+ }
+ if(a==='csv'){exportCSV(s);return}
+ render();schedule();
+});
+window.addEventListener('resize',draw);
+document.addEventListener('keydown',e=>{if(e.key==='Escape')document.body.classList.remove('open')});
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&session.run){session.run=false;schedule();render()}});
+render();
+</script>
+</body>
+</html>

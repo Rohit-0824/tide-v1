@@ -1,0 +1,77 @@
+﻿COMMAND: oms harness --test-threads=1
+ARTIFACT: E:\Tide-Workspace\Tide\desktop\target\debug\build\oms/42278b30fb8e5347\out\oms-42278b30fb8e5347.exe
+ARTIFACT_SHA256: de2368db245cc4770a9124753d7b9b791fd24ce5e9b2b6e03c308254f532e5e0
+EXIT=0
+
+running 68 tests
+test ledger::tests::available_funds_projection_overflow_is_documented_not_trusted ... ok
+test ledger::tests::complete_coverage_aggregate_overflow_still_unknown_equity ... ok
+test ledger::tests::duplicate_marks_same_instrument_are_unknown ... ok
+test ledger::tests::flat_account_is_complete_without_marks ... ok
+test ledger::tests::fresh_usable_mark_completes_fifo_valuation ... ok
+test ledger::tests::future_source_time_is_unknown ... ok
+test ledger::tests::legacy_duplicate_marks_are_unknown ... ok
+test ledger::tests::legacy_mark_age_is_capped_at_hard_max ... ok
+test ledger::tests::net_pnl_mismatch_is_unknown_valued_and_legacy ... ok
+test ledger::tests::normalizer_bindings_require_exact_single_binding ... ok
+test ledger::tests::overflowing_market_value_is_unknown ... ok
+test ledger::tests::partial_coverage_is_unknown_no_singleton_alias ... ok
+test ledger::tests::reconciliation_buy_100_sell_101_nets_plus_600 ... ok
+test ledger::tests::risk_snapshot_path_rechecks_age_and_max_age ... ok
+test ledger::tests::stale_usable_mark_is_unknown_not_zero ... ok
+test ledger::tests::usable_and_legacy_summaries_agree_on_fresh_mark ... ok
+test tests::buy_accounting_deducts_cost_and_fee_and_tracks_reservation ... ok
+test tests::cancellation_failure_is_visible_and_preserves_reservation ... ok
+test tests::cancellation_releases_reservation ... ok
+test tests::corrupt_state_blocks_execution ... ok
+test tests::crash_after_commit_preserves_exactly_once_effects ... ok
+test tests::crash_recovery_process_termination_no_partial_fill ... ok
+test tests::different_account_same_database_rejected_and_new_account_distinct ... ok
+test tests::duplicate_submission_no_duplicate_effect ... ok
+test tests::emergency_and_admission_serialization_orders ... ok
+test tests::emergency_commit_during_admission_blocks_persisted_order ... ok
+test tests::emergency_stop_cancels_pending_preserves_positions ... ok
+test tests::emergency_with_partially_filled_order_preserves_fills ... ok
+test tests::equity_unknown_without_reliable_mark ... ok
+test tests::fifo_cost_basis_multiple_lots ... ok
+test tests::identity_boundaries_reject_account_above_i64_domain ... ok
+test tests::identity_boundaries_reject_clamp_collision_sessions ... ok
+test tests::identity_boundaries_reject_session_above_i64_domain ... ok
+test tests::identity_boundaries_reject_zero_account_id ... ok
+test tests::identity_boundaries_reject_zero_session_id ... ok
+test tests::identity_boundaries_valid_derivation_preserved ... ok
+test tests::identity_ingress_rejected_before_journal_mutation ... ok
+test tests::identity_recover_rejects_before_journal_open ... ok
+test tests::invalid_lifecycle_transition_is_rejected ... ok
+test tests::invalid_risk_state_at_recovery_blocks_admission ... ok
+test tests::journal_records_fill_and_ledger ... ok
+test tests::mismatched_instrument_mark_cannot_authorize_admission ... ok
+test tests::observe_breach_persists_peak_and_lock_before_cancellation ... ok
+test tests::observe_breach_trips_breaker_and_cancels_pending ... ok
+test tests::observe_complete_ratchets_peak_with_strict_drawdowns ... ok
+test tests::observe_timestamp_overflow_blocks_before_mutation ... ok
+test tests::observe_unknown_never_ratchets_or_latches ... ok
+test tests::order_accepted_and_filled ... ok
+test tests::overfill_cannot_post_financial_results ... ok
+test tests::partial_fill_accounting_no_double_count_and_fees_once ... ok
+test tests::partial_fill_updates_remaining_quantity ... ok
+test tests::persisted_recovery_positions_reservations_and_duplicate_fill ... ok
+test tests::post_commit_mirror_failure_blocks_further_admission ... ok
+test tests::reduce_only_exit_is_durable_while_locked ... ok
+test tests::reduce_only_exits_are_bounded_by_inventory_and_keep_lock ... ok
+test tests::reduce_only_journal_failure_fails_closed_without_dispatch ... ok
+test tests::rejected_and_cached_approvals_are_not_redispatched ... ok
+test tests::rejected_order_does_not_create_fill ... ok
+test tests::risk_state_recovery_restores_lock_and_realized ... ok
+test tests::second_sell_cannot_claim_reserved_inventory ... ok
+test tests::sell_accounting_realizes_pnl_and_updates_cash ... ok
+test tests::sell_exceeding_holdings_rejected_no_short_selling ... ok
+test tests::session_gate_enforced_on_production_and_configured_paths ... ok
+test tests::terminal_order_cannot_return_to_active ... ok
+test tests::transaction_failure_no_partial_persist_and_retry_safe ... ok
+test tests::transaction_failure_order_submit_no_partial_persist ... ok
+test tests::unknown_status_remains_unknown_after_recovery ... ok
+test tests::unlock_requires_authorization_reconciliation_and_no_active_orders ... ok
+
+test result: ok. 68 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.73s
+

@@ -1,0 +1,124 @@
+﻿{
+    "source_changed_during_build":  false,
+    "toolchain":  "stable-x86_64-pc-windows-gnu (default)",
+    "target_dir_mb_after":  830.713,
+    "duration_seconds":  5.126,
+    "cargo_build_finished_success":  true,
+    "fingerprints_after":  {
+                               "desktop\\Cargo.lock":  "44f060f7776141a04e3b407016de4be4b36c6161e0f5fabcd07a06f50a94f41f",
+                               "desktop\\Cargo.toml":  "dfcd0e3305e839649b8f2c1e8113a395e21f7b8e807224c2b36407f48a279f37",
+                               "desktop\\src\\core-types\\Cargo.toml":  "592618db8201a8f32afef635bc893f981d03761aa22583aae8b6715751b09eae",
+                               "desktop\\src\\core-types\\src\\lib.rs":  "1339ce93e0ff62c0d6ba60b6ff36427abfafb80f9155ad7c98c9aa4d08642781",
+                               "desktop\\src\\event-journal\\Cargo.toml":  "9cd4f57cce998920dc3b81a14e8ea577d83e99c82dd742c3b649b0007dbbf5e3",
+                               "desktop\\src\\event-journal\\src\\lib.rs":  "0e325d58c636bc0b69d7b4ec30f38dc36e2b2c62da92826a1795aca480cd8a31",
+                               "desktop\\src\\event-journal\\src\\ownership.rs":  "48fad1b7931672f724a1bce121edc255f0c5eb577e1e73f3bbd175f006e35d7d"
+                           },
+    "cargo_json":  "E:\\Tide-Workspace\\Tide\\reports\\m04e\\event-journal-cargo.jsonl",
+    "created_at":  "2026-12-18T17:17:27.8504663+05:30",
+    "rustc":  "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+    "fingerprints_before":  {
+                                "desktop\\Cargo.lock":  "44f060f7776141a04e3b407016de4be4b36c6161e0f5fabcd07a06f50a94f41f",
+                                "desktop\\Cargo.toml":  "dfcd0e3305e839649b8f2c1e8113a395e21f7b8e807224c2b36407f48a279f37",
+                                "desktop\\src\\core-types\\Cargo.toml":  "592618db8201a8f32afef635bc893f981d03761aa22583aae8b6715751b09eae",
+                                "desktop\\src\\core-types\\src\\lib.rs":  "1339ce93e0ff62c0d6ba60b6ff36427abfafb80f9155ad7c98c9aa4d08642781",
+                                "desktop\\src\\event-journal\\Cargo.toml":  "9cd4f57cce998920dc3b81a14e8ea577d83e99c82dd742c3b649b0007dbbf5e3",
+                                "desktop\\src\\event-journal\\src\\lib.rs":  "0e325d58c636bc0b69d7b4ec30f38dc36e2b2c62da92826a1795aca480cd8a31",
+                                "desktop\\src\\event-journal\\src\\ownership.rs":  "48fad1b7931672f724a1bce121edc255f0c5eb577e1e73f3bbd175f006e35d7d"
+                            },
+    "resources_before":  {
+                             "FreePhysicalGB":  1.1,
+                             "FreeVirtualGB":  1.782,
+                             "TotalPhysicalGB":  7.346,
+                             "TotalVirtualGB":  19.59,
+                             "DiskFreeGB":  {
+                                                "C":  10.651,
+                                                "E":  5.58
+                                            },
+                             "TempDrive":  "C",
+                             "ActiveCompilerProcesses":  [
+
+                                                         ],
+                             "SimulatedFields":  [
+
+                                                 ]
+                         },
+    "kill_verified":  false,
+    "command":  "cargo test --locked --offline -j 1 -p event-journal --lib --no-run --message-format=json",
+    "sampled_peak_process_tree_mb":  208,
+    "admission":  {
+                      "min_free_physical_gb":  0.25,
+                      "min_free_virtual_gb":  1,
+                      "min_disk_free_gb":  2
+                  },
+    "stderr_tail":  "   Compiling event-journal v0.1.0 (E:\\Tide-Workspace\\Tide\\desktop\\src\\event-journal)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.68s\n",
+    "artifacts":  [
+                      "E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\event-journal/a219e969053659c4\\out\\event_journal-a219e969053659c4.exe"
+                  ],
+    "resources_after":  {
+                            "FreePhysicalGB":  0.988,
+                            "FreeVirtualGB":  1.509,
+                            "TotalPhysicalGB":  7.346,
+                            "TotalVirtualGB":  19.59,
+                            "DiskFreeGB":  {
+                                               "C":  10.649,
+                                               "E":  5.579
+                                           },
+                            "TempDrive":  "C",
+                            "ActiveCompilerProcesses":  [
+
+                                                        ],
+                            "SimulatedFields":  [
+
+                                                ]
+                        },
+    "cargo_exit_code":  null,
+    "built_targets":  [
+                          "registry+https://github.com/rust-lang/crates.io-index#proc-macro2@1.0.107 target=build-script-build test=False exe=",
+                          "registry+https://github.com/rust-lang/crates.io-index#unicode-ident@1.0.27 target=unicode_ident test=True exe=",
+                          "registry+https://github.com/rust-lang/crates.io-index#quote@1.0.47 target=build-script-build test=False exe=",
+                          "registry+https://github.com/rust-lang/crates.io-index#proc-macro2@1.0.107 target=proc_macro2 test=True exe=",
+                          "registry+https://github.com/rust-lang/crates.io-index#quote@1.0.47 target=quote test=True exe=",
+                          "registry+https://github.com/rust-lang/crates.io-index#serde_core@1.0.230 target=build-script-build test=False exe=",
+                          "registry+https://github.com/rust-lang/crates.io-index#find-msvc-tools@0.1.17 target=find_msvc_tools test=True exe=",
+                          "registry+https://github.com/rust-lang/crates.io-index#shlex@2.0.1 target=shlex test=True exe=",
+                          "registry+https://github.com/rust-lang/crates.io-index#cc@1.13.0 target=cc test=True exe=",
+                          "registry+https://github.com/rust-lang/crates.io-index#pkg-config@0.3.34 target=pkg_config test=True exe=",
+                          "registry+https://github.com/rust-lang/crates.io-index#vcpkg@0.2.15 target=vcpkg test=True exe=",
+                          "registry+https://github.com/rust-lang/crates.io-index#libsqlite3-sys@0.37.0 target=build-script-build test=False exe=",
+                          "registry+https://github.com/rust-lang/crates.io-index#serde_core@1.0.230 target=serde_core test=True exe=",
+                          "registry+https://github.com/rust-lang/crates.io-index#syn@2.0.119 target=syn test=True exe=",
+                          "registry+https://github.com/rust-lang/crates.io-index#syn@3.0.10 target=syn test=True exe=",
+                          "registry+https://github.com/rust-lang/crates.io-index#thiserror@1.0.69 target=build-script-build test=False exe=",
+                          "registry+https://github.com/rust-lang/crates.io-index#serde@1.0.230 target=build-script-build test=False exe=",
+                          "registry+https://github.com/rust-lang/crates.io-index#zmij@1.0.23 target=build-script-build test=False exe=",
+                          "registry+https://github.com/rust-lang/crates.io-index#foldhash@0.2.0 target=foldhash test=True exe=",
+                          "registry+https://github.com/rust-lang/crates.io-index#hashbrown@0.16.1 target=hashbrown test=True exe=",
+                          "registry+https://github.com/rust-lang/crates.io-index#serde_derive@1.0.230 target=serde_derive test=True exe=",
+                          "registry+https://github.com/rust-lang/crates.io-index#thiserror-impl@1.0.69 target=thiserror_impl test=True exe=",
+                          "registry+https://github.com/rust-lang/crates.io-index#windows-link@0.2.1 target=windows_link test=True exe=",
+                          "registry+https://github.com/rust-lang/crates.io-index#serde_json@1.0.157 target=build-script-build test=False exe=",
+                          "registry+https://github.com/rust-lang/crates.io-index#windows-sys@0.61.2 target=windows_sys test=False exe=",
+                          "registry+https://github.com/rust-lang/crates.io-index#libsqlite3-sys@0.37.0 target=libsqlite3_sys test=True exe=",
+                          "registry+https://github.com/rust-lang/crates.io-index#thiserror@1.0.69 target=thiserror test=True exe=",
+                          "registry+https://github.com/rust-lang/crates.io-index#serde@1.0.230 target=serde test=True exe=",
+                          "registry+https://github.com/rust-lang/crates.io-index#zmij@1.0.23 target=zmij test=True exe=",
+                          "registry+https://github.com/rust-lang/crates.io-index#hashlink@0.11.1 target=hashlink test=True exe=",
+                          "registry+https://github.com/rust-lang/crates.io-index#fallible-streaming-iterator@0.1.9 target=fallible_streaming_iterator test=True exe=",
+                          "registry+https://github.com/rust-lang/crates.io-index#bitflags@2.13.2 target=bitflags test=True exe=",
+                          "registry+https://github.com/rust-lang/crates.io-index#memchr@2.8.4 target=memchr test=True exe=",
+                          "registry+https://github.com/rust-lang/crates.io-index#itoa@1.0.19 target=itoa test=True exe=",
+                          "registry+https://github.com/rust-lang/crates.io-index#smallvec@1.16.6 target=smallvec test=True exe=",
+                          "registry+https://github.com/rust-lang/crates.io-index#fallible-iterator@0.3.0 target=fallible_iterator test=True exe=",
+                          "registry+https://github.com/rust-lang/crates.io-index#rusqlite@0.39.0 target=rusqlite test=True exe=",
+                          "registry+https://github.com/rust-lang/crates.io-index#serde_json@1.0.157 target=serde_json test=True exe=",
+                          "path+file:///E:/Tide-Workspace/Tide/desktop/src/core-types#0.1.0 target=core_types test=True exe=",
+                          "registry+https://github.com/rust-lang/crates.io-index#winapi-util@0.1.11 target=winapi_util test=True exe=",
+                          "path+file:///E:/Tide-Workspace/Tide/desktop/src/event-journal#0.1.0 target=event_journal test=True exe=E:\\Tide-Workspace\\Tide\\desktop\\target\\debug\\build\\event-journal/a219e969053659c4\\out\\event_journal-a219e969053659c4.exe"
+                      ],
+    "status":  "BUILD_PASSED",
+    "target_dir_mb_before":  829.952,
+    "exit_code":  0,
+    "cargo_started":  true,
+    "working_directory":  "E:\\Tide-Workspace\\Tide\\desktop",
+    "timed_out":  false
+}

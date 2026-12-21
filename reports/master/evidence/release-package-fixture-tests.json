@@ -1,0 +1,42 @@
+{
+    "total":  7,
+    "passed":  7,
+    "failed":  0,
+    "results":  [
+                    {
+                        "name":  "clean_install_and_shortcut",
+                        "passed":  true,
+                        "detail":  "dest=C:\\Users\\syroh\\AppData\\Local\\Temp\\tide-release-pkg-test-9971567177e54665b72b10b177803f3c\\LocalAppData\\Programs\\Tide\\versions\\1.0.0 shortcut=C:\\Users\\syroh\\AppData\\Local\\Temp\\tide-release-pkg-test-9971567177e54665b72b10b177803f3c\\Programs\\Tide.lnk"
+                    },
+                    {
+                        "name":  "manifest_tamper_rejected",
+                        "passed":  true,
+                        "detail":  "Read-TidePayload rejected modified manifest"
+                    },
+                    {
+                        "name":  "artifact_tamper_rejected",
+                        "passed":  true,
+                        "detail":  "Read-TidePayload rejected modified binary"
+                    },
+                    {
+                        "name":  "existing_version_refused",
+                        "passed":  true,
+                        "detail":  "Install-TidePayload refused existing 1.0.0"
+                    },
+                    {
+                        "name":  "existing_install_refused",
+                        "passed":  true,
+                        "detail":  "Enable-TideFirstInstall refused existing shortcut"
+                    },
+                    {
+                        "name":  "staged_upgrade_preserves_rollback",
+                        "passed":  true,
+                        "detail":  "v1=C:\\Users\\syroh\\AppData\\Local\\Temp\\tide-release-pkg-test-9971567177e54665b72b10b177803f3c\\LocalAppData\\Programs\\Tide\\versions\\1.0.0 v2=C:\\Users\\syroh\\AppData\\Local\\Temp\\tide-release-pkg-test-9971567177e54665b72b10b177803f3c\\LocalAppData\\Programs\\Tide\\versions\\1.0.1"
+                    },
+                    {
+                        "name":  "authenticode_gate_present",
+                        "passed":  true,
+                        "detail":  "Install-Tide.ps1.in enforces Valid signature"
+                    }
+                ]
+}
