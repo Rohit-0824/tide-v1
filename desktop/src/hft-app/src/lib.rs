@@ -59,6 +59,11 @@ pub use event_journal::{checked_u128_to_u64, OwnershipError, OwnershipGuard};
 use event_journal::reject_reparse_components;
 mod replay_control;
 pub use replay_control::{ReplayCommand, ReplayRegistration, ReplayView};
+mod supervisor;
+pub use supervisor::{
+    FeedStepResult, PaperOrderIntent, SupervisorDrainReport, SupervisorReadiness,
+    SupervisorTickOutcome,
+};
 pub use market_data::replay::{ReplaySpeed, ReplayState};
 use risk_engine::{MarketDataSnapshot, RiskConfig};
 use serde::{Deserialize, Serialize};
@@ -1094,6 +1099,8 @@ pub struct ControlService {
     event_sink: Option<SyncSender<ControlEvent>>,
     replay: Option<replay_control::ActiveReplay>,
     replay_run_id: u64,
+    feed_supervisor: market_data::FeedSupervisor,
+    supervisor_pause_reason: Option<String>,
 }
 
 impl ControlService {
@@ -1147,6 +1154,8 @@ impl ControlService {
             event_sink: None,
             replay: None,
             replay_run_id,
+            feed_supervisor: market_data::FeedSupervisor::new(),
+            supervisor_pause_reason: None,
         };
 
         svc.reconcile_emergency(current_timestamp_ms())?;
