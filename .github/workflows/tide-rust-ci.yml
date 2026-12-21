@@ -127,7 +127,7 @@ jobs:
             & cargo build --locked --manifest-path desktop/Cargo.toml --target x86_64-pc-windows-gnu -j 2 -p oms --bin crash_test_helper --features test-barrier 2>&1 | Tee-Object -FilePath build-helper.log
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          $cargoArgs = @('test', '--locked', '--manifest-path', $manifest, '--target', 'x86_64-pc-windows-gnu', '-j', '2')
+          $cargoArgs = @('test', '--locked', '--no-fail-fast', '--manifest-path', $manifest, '--target', 'x86_64-pc-windows-gnu', '-j', '2')
           if (-not $isLab) {
             foreach ($p in $pkgs) { $cargoArgs += @('-p', $p) }
           }
