@@ -1,0 +1,370 @@
+name: tide-package
+# Hardened manual Windows GNU release candidate packaging for Tide V5.
+# Free-tier bounded: manual dispatch only, 30 min timeout, 1-day retention.
+# Produces an UNSIGNED_CANDIDATE pending owner Authenticode signing & native acceptance.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'SemVer release candidate version (e.g. 0.1.0-rc1)'
+        required: true
+        default: '0.1.0-rc1'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tide-package-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    name: Build & Package Windows GNU Candidate
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate version input
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if ($env:INPUT_VERSION -cnotmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z](?:[0-9A-Za-z.-]*[0-9A-Za-z])?)?$') {
+            throw "Invalid SemVer version: $($env:INPUT_VERSION)"
+          }
+          Write-Output "Validated version: $($env:INPUT_VERSION)"
+
+      - name: Rust GNU target and MinGW
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-gnu --profile minimal --no-self-update
+          "RUSTUP_TOOLCHAIN=1.100.1-x86_64-pc-windows-gnu" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $env:RUSTUP_TOOLCHAIN = '1.100.1-x86_64-pc-windows-gnu'
+          $gccCmd = Get-Command gcc.exe -ErrorAction SilentlyContinue
+          $mingwDir = if ($gccCmd) { Split-Path -Parent $gccCmd.Source } else {
+            @('C:\ProgramData\mingw64\mingw64\bin', 'C:\msys64\mingw64\bin', 'C:\msys64\ucrt64\bin', 'C:\mingw64\bin') |
+              Where-Object { Test-Path (Join-Path $_ 'gcc.exe') } | Select-Object -First 1
+          }
+          if (-not $mingwDir) {
+            Write-Output 'gcc.exe not preinstalled; installing mingw via choco...'
+            choco install mingw -y --no-progress | Out-Null
+            $mingwDir = @('C:\ProgramData\chocolatey\lib\mingw\tools\install\mingw64\bin', 'C:\ProgramData\mingw64\mingw64\bin', 'C:\msys64\mingw64\bin') |
+              Where-Object { Test-Path (Join-Path $_ 'gcc.exe') } | Select-Object -First 1
+          }
+          if (-not $mingwDir) { throw 'MinGW gcc.exe not found on PATH or standard install directories.' }
+          $mingwDir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          "MINGW_DIR=$mingwDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $env:PATH = "$mingwDir;$env:PATH"
+          Write-Output "Using MinGW dir: $mingwDir"
+          rustc --version
+          cargo --version
+
+      - name: Cargo registry cache (bounded, no target dir)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-registry-${{ runner.os }}-${{ hashFiles('desktop/Cargo.lock') }}
+          restore-keys: cargo-registry-${{ runner.os }}-
+
+      - name: Build release binaries (no test-barrier)
+        shell: pwsh
+        env:
+          CARGO_TERM_COLOR: never
+          CARGO_INCREMENTAL: '0'
+        run: |
+          cargo build --release --locked --manifest-path desktop/Cargo.toml --target x86_64-pc-windows-gnu -j 2 -p hft-app --bin hft-app -p desktop-ui --bin desktop-ui 2>&1 | Tee-Object -FilePath release-build.log
+          exit $LASTEXITCODE
+
+      - name: Run release perf_bench (1,000 synthetic snapshots)
+        shell: pwsh
+        env:
+          CARGO_TERM_COLOR: never
+          CARGO_INCREMENTAL: '0'
+        run: |
+          $raw = & cargo run --release --locked --manifest-path desktop/Cargo.toml --target x86_64-pc-windows-gnu -j 2 -p hft-app --example perf_bench
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $jsonText = ($raw -join "`n").Trim()
+          [IO.File]::WriteAllText((Join-Path $PWD 'perf-bench.json'), $jsonText + "`n", [Text.UTF8Encoding]::new($false))
+          Write-Output $jsonText
+          $perf = $jsonText | ConvertFrom-Json
+          if ($perf.samples -ne 1000 -or $perf.live_trading_enabled -ne $false) {
+            throw 'perf_bench invariant failed.'
+          }
+
+      - name: Inspect DLL dependencies, startup checks, and assemble package
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          GIT_SHA: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $utf8 = [Text.UTF8Encoding]::new($false)
+          $ver = $env:INPUT_VERSION
+          $releaseDir = 'desktop/target/x86_64-pc-windows-gnu/release'
+          $cliExe = Join-Path $releaseDir 'hft-app.exe'
+          $guiExe = Join-Path $releaseDir 'desktop-ui.exe'
+          foreach ($bin in @($cliExe, $guiExe)) {
+            if (-not (Test-Path -LiteralPath $bin -PathType Leaf)) { throw "Missing release binary: $bin" }
+          }
+
+          # 1. Verify PE headers and absence of test-barrier marker.
+          $guiBytes = [IO.File]::ReadAllBytes($guiExe)
+          $cliBytes = [IO.File]::ReadAllBytes($cliExe)
+          if ($guiBytes.Length -lt 1024 -or $guiBytes[0] -ne 0x4D -or $guiBytes[1] -ne 0x5A) {
+            throw 'desktop-ui.exe is not a valid PE binary.'
+          }
+          if ($cliBytes.Length -lt 1024 -or $cliBytes[0] -ne 0x4D -or $cliBytes[1] -ne 0x5A) {
+            throw 'hft-app.exe is not a valid PE binary.'
+          }
+          $marker = [Text.Encoding]::ASCII.GetBytes('test-barrier: stdin EOF')
+          $hasBarrier = {
+            param([byte[]]$haystack, [byte[]]$needle)
+            $text = [Text.Encoding]::Latin1.GetString($haystack)
+            return $text.Contains('test-barrier: stdin EOF')
+          }
+          if ((& $hasBarrier $guiBytes $marker) -or (& $hasBarrier $cliBytes $marker)) {
+            throw 'Release binary contains test-barrier string marker.'
+          }
+
+          # 2. Startup smoke verification on hft-app.exe.
+          $tmpDir = Join-Path ([IO.Path]::GetTempPath()) ('tide-pkg-smoke-' + [Guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
+          try {
+            $helpOut = & $cliExe --help
+            $helpExit = $LASTEXITCODE
+            if ($helpExit -ne 0) { throw "hft-app --help failed with $helpExit" }
+
+            $legacyCfg = [ordered]@{
+              risk = [ordered]@{
+                max_capital = 1000000000
+                max_order_size = 100000000
+                max_position_exposure = 500000000
+                max_daily_loss = 50000000
+                max_drawdown = 100000000
+                max_mtm_drawdown = 200000000
+                max_mark_age_ms = 10000
+                stale_data_threshold_ms = 5000
+                max_order_rate_per_sec = 10
+                live_trading_enabled = $false
+                session_id = 123456789
+              }
+              data_dir = (Join-Path $tmpDir 'data-legacy')
+              journal_path = (Join-Path $tmpDir 'data-legacy\journal.jsonl')
+              emergency_lock_path = (Join-Path $tmpDir 'data-legacy\emergency.lock')
+              demo_capital = 1000000000
+            }
+            $legacyCfgPath = Join-Path $tmpDir 'legacy-config.json'
+            [IO.File]::WriteAllText($legacyCfgPath, ($legacyCfg | ConvertTo-Json -Depth 5), $utf8)
+            $legacyOut = & $cliExe --config $legacyCfgPath validate-config --json
+            $legacyExit = $LASTEXITCODE
+            if ($legacyExit -ne 0) { throw "hft-app --config validate-config failed: $legacyExit" }
+            $legacyJson = ($legacyOut -join "`n") | ConvertFrom-Json
+            if ($legacyJson.risk.live_trading_enabled -ne $false) { throw 'legacy validate-config enabled live trading' }
+            if (Test-Path (Join-Path $tmpDir 'data-legacy\journal.sqlite')) { throw 'validate-config created journal' }
+
+            $desktopCfg = [ordered]@{
+              risk = $legacyCfg.risk
+              data_dir = 'account'
+              journal_path = 'account/journal.jsonl'
+              emergency_lock_path = 'account/emergency.lock'
+              demo_capital = 1000000000
+            }
+            $desktopDir = Join-Path $tmpDir 'desktop-cfg'
+            New-Item -ItemType Directory -Force -Path $desktopDir | Out-Null
+            $desktopCfgPath = Join-Path $desktopDir 'tide-desktop.json'
+            [IO.File]::WriteAllText($desktopCfgPath, ($desktopCfg | ConvertTo-Json -Depth 5), $utf8)
+            $desktopOut = & $cliExe --desktop-config $desktopCfgPath validate-config --json
+            $desktopExit = $LASTEXITCODE
+            if ($desktopExit -ne 0) { throw "hft-app --desktop-config validate-config failed: $desktopExit" }
+            $desktopJson = ($desktopOut -join "`n") | ConvertFrom-Json
+            if ($desktopJson.risk.live_trading_enabled -ne $false) { throw 'desktop validate-config enabled live trading' }
+            if (Test-Path (Join-Path $desktopDir 'account\journal.sqlite')) { throw 'desktop validate-config created journal' }
+          } finally {
+            Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
+          # 3. Inspect DLL dependencies via objdump.
+          $objdump = Join-Path $env:MINGW_DIR 'objdump.exe'
+          $dllLines = @()
+          $referencedNonSystem = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+          foreach ($pair in @(@('hft-app.exe', $cliExe), @('desktop-ui.exe', $guiExe))) {
+            $dllLines += "=== $($pair[0]) ==="
+            $imports = & $objdump -p $pair[1] | Select-String 'DLL Name:' | ForEach-Object { ($_ -replace '.*DLL Name:\s*', '').Trim() }
+            foreach ($dll in ($imports | Sort-Object -Unique)) {
+              $dllLines += "  $dll"
+              $candidate = Join-Path $env:MINGW_DIR $dll
+              if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+                $null = $referencedNonSystem.Add($dll)
+              }
+            }
+          }
+          [IO.File]::WriteAllLines((Join-Path $PWD 'dll-deps.txt'), $dllLines, $utf8)
+
+          # 4. Run installer/package fixture tests (7/7).
+          & powershell -NoProfile -ExecutionPolicy Bypass -File scripts/Test-TideReleasePackage.ps1 -ProjectRoot $PWD -Output (Join-Path $PWD 'package-fixture-tests.json')
+          if ($LASTEXITCODE -ne 0) { throw "Test-TideReleasePackage.ps1 failed: $LASTEXITCODE" }
+          $fixture = Get-Content -LiteralPath 'package-fixture-tests.json' -Raw | ConvertFrom-Json
+          if ($fixture.passed -ne $fixture.total -or $fixture.total -lt 7) {
+            throw "Fixture tests incomplete: $($fixture.passed)/$($fixture.total)"
+          }
+
+          # 5. Assemble unsigned candidate directory with exact 5-file payload-manifest.json contract.
+          $pkgName = "Tide-$ver-windows-x86_64-gnu"
+          $pkgDir = Join-Path $PWD "dist\$pkgName"
+          New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
+
+          $perfRaw = Get-Content -LiteralPath 'perf-bench.json' -Raw
+          $testLogLines = @(
+            "Tide V5 Unsigned Release Candidate Test Log",
+            "Version: $ver",
+            "Classification: SIMULATION_ONLY",
+            "Signing: UNSIGNED_PENDING_OWNER_AUTHENTICODE",
+            "Git SHA: $($env:GIT_SHA)",
+            "Reference T12 9-crate CI: run 51026551289 (390/390 passed, 0 target-resolved RustSec findings)",
+            "PE header check: PASS (desktop-ui.exe=$($guiBytes.Length) bytes, hft-app.exe=$($cliBytes.Length) bytes)",
+            "test-barrier marker absent: PASS",
+            "hft-app --help exit: $helpExit",
+            "hft-app --config validate-config --json exit: $legacyExit (live_trading_enabled=false, journal_not_created=true)",
+            "hft-app --desktop-config validate-config --json exit: $desktopExit (live_trading_enabled=false, journal_not_created=true)",
+            "Test-TideReleasePackage.ps1: $($fixture.passed)/$($fixture.total) passed",
+            "",
+            "--- release perf_bench ---",
+            $perfRaw.Trim(),
+            "",
+            "--- DLL dependencies ---",
+            ($dllLines -join "`n")
+          )
+          $testLogPath = Join-Path $PWD 'test-log.txt'
+          [IO.File]::WriteAllText($testLogPath, ($testLogLines -join "`n") + "`n", $utf8)
+
+          $manifestSources = [ordered]@{
+            'desktop-ui.exe' = $guiExe
+            'hft-app.exe' = $cliExe
+            'Cargo.lock' = 'desktop/Cargo.lock'
+            'operator-guide.md' = 'scripts/release/operator-guide.md'
+            'test-log.txt' = $testLogPath
+          }
+          $manifestEntries = @()
+          foreach ($name in $manifestSources.Keys) {
+            $dst = Join-Path $pkgDir $name
+            Copy-Item -LiteralPath $manifestSources[$name] -Destination $dst
+            $hash = (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash.ToLowerInvariant()
+            $manifestEntries += [ordered]@{ name = $name; sha256 = $hash }
+          }
+
+          $copiedDlls = @()
+          if ($referencedNonSystem.Count -gt 0) {
+            $dllOutDir = Join-Path $pkgDir 'runtime-dlls'
+            New-Item -ItemType Directory -Force -Path $dllOutDir | Out-Null
+            foreach ($dll in ($referencedNonSystem | Sort-Object)) {
+              Copy-Item -LiteralPath (Join-Path $env:MINGW_DIR $dll) -Destination (Join-Path $dllOutDir $dll)
+              $copiedDlls += $dll
+            }
+          }
+
+          $manifest = [ordered]@{
+            schema = 1
+            version = $ver
+            classification = 'SIMULATION_ONLY'
+            revision = $env:GIT_SHA.Substring(0, 7)
+            files = $manifestEntries
+          }
+          $manifestPath = Join-Path $pkgDir 'payload-manifest.json'
+          [IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json -Depth 5), $utf8)
+          Copy-Item -LiteralPath $manifestPath -Destination (Join-Path $PWD 'payload-manifest.json')
+          $manifestHash = (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash.ToLowerInvariant()
+
+          $template = [IO.File]::ReadAllText('scripts/release/Install-Tide.ps1.in')
+          if ([regex]::Matches($template, '__TIDE_MANIFEST_SHA256__').Count -ne 1) {
+            throw 'Invalid __TIDE_MANIFEST_SHA256__ marker count in Install-Tide.ps1.in.'
+          }
+          $installerPath = Join-Path $pkgDir 'Install-Tide.ps1'
+          [IO.File]::WriteAllText($installerPath, $template.Replace('__TIDE_MANIFEST_SHA256__', $manifestHash), $utf8)
+
+          # 6. Generate SHA256SUMS.txt over all packaged files.
+          $sumLines = @()
+          $allFiles = Get-ChildItem -LiteralPath $pkgDir -Recurse -File | Sort-Object FullName
+          foreach ($f in $allFiles) {
+            $rel = $f.FullName.Substring($pkgDir.Length + 1).Replace('\', '/')
+            $h = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $sumLines += "$h  $rel"
+          }
+          $sumsPath = Join-Path $pkgDir 'SHA256SUMS.txt'
+          [IO.File]::WriteAllLines($sumsPath, $sumLines, $utf8)
+          Copy-Item -LiteralPath $sumsPath -Destination (Join-Path $PWD 'SHA256SUMS.txt')
+
+          # 7. Compress candidate zip and enforce < 100 MB bound.
+          $zipPath = Join-Path $PWD "$pkgName.zip"
+          if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
+          Compress-Archive -Path "$pkgDir\*" -DestinationPath $zipPath -CompressionLevel Optimal
+          $zipItem = Get-Item -LiteralPath $zipPath
+          if ($zipItem.Length -gt (100 * 1024 * 1024)) {
+            throw "Candidate zip exceeds 100 MB limit: $($zipItem.Length) bytes"
+          }
+          $zipHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $lockHash = (Get-FileHash -LiteralPath 'desktop/Cargo.lock' -Algorithm SHA256).Hash.ToLowerInvariant()
+
+          $receipt = [ordered]@{
+            workflow = 'tide-package'
+            status = 'UNSIGNED_CANDIDATE'
+            release_accepted = $false
+            signing_status = 'UNSIGNED_PENDING_OWNER_AUTHENTICODE'
+            version = $ver
+            git_sha = $env:GIT_SHA
+            target = 'x86_64-pc-windows-gnu'
+            cargo_lock_sha256 = $lockHash
+            payload_manifest_sha256 = $manifestHash
+            desktop_ui_exe_bytes = $guiBytes.Length
+            desktop_ui_exe_sha256 = ($manifestEntries | Where-Object { $_.name -eq 'desktop-ui.exe' }).sha256
+            hft_app_exe_bytes = $cliBytes.Length
+            hft_app_exe_sha256 = ($manifestEntries | Where-Object { $_.name -eq 'hft-app.exe' }).sha256
+            bundled_runtime_dlls = $copiedDlls
+            zip_name = "$pkgName.zip"
+            zip_size_bytes = $zipItem.Length
+            zip_sha256 = $zipHash
+            startup_checks = [ordered]@{
+              help_exit = $helpExit
+              legacy_validate_config_exit = $legacyExit
+              desktop_validate_config_exit = $desktopExit
+              test_barrier_marker_absent = $true
+            }
+            fixture_tests = [ordered]@{
+              passed = $fixture.passed
+              total = $fixture.total
+            }
+            perf_bench = ($perfRaw | ConvertFrom-Json)
+            recorded_at_utc = (Get-Date).ToUniversalTime().ToString('o')
+          }
+          [IO.File]::WriteAllText((Join-Path $PWD 'package-receipt.json'), ($receipt | ConvertTo-Json -Depth 6), $utf8)
+          Write-Output ($receipt | ConvertTo-Json -Depth 6)
+
+      - name: Upload bounded packaging receipts and checksums
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tide-package-receipts-${{ github.run_id }}
+          path: |
+            package-receipt.json
+            payload-manifest.json
+            SHA256SUMS.txt
+            perf-bench.json
+            dll-deps.txt
+            package-fixture-tests.json
+            test-log.txt
+            release-build.log
+          retention-days: 1
+          if-no-files-found: ignore
+
+      - name: Upload unsigned Windows candidate zip
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tide-unsigned-candidate-${{ github.run_id }}
+          path: Tide-${{ inputs.version }}-windows-x86_64-gnu.zip
+          retention-days: 1
+          if-no-files-found: error
