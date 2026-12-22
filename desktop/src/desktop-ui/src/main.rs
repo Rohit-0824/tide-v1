@@ -837,7 +837,7 @@ impl eframe::App for DemoApp {
                     View::FirstTimeSetup => render_first_time_setup(ui, tokens),
                     View::LiveTradingAuthorization => render_live_trading_authorization(ui, tokens),
                     View::EmergencyRecovery => {
-                        render_emergency_recovery(ui, tokens, risk);
+                        render_emergency_recovery(ui, tokens, risk, Some(&snapshot), self.history.as_ref());
                         if risk.emergency_lock {
                             ui.add_space(8.0);
                             ui.checkbox(
@@ -879,7 +879,7 @@ impl eframe::App for DemoApp {
                             }
                         }
                     }
-                    View::AdvancedMode => render_advanced_mode(ui, tokens, risk, market),
+                    View::AdvancedMode => render_advanced_mode(ui, tokens, risk, &snapshot, market, self.history.as_ref(), self.activity.len()),
                     View::Primary(i) => match *i {
                         0 => {
                             run_offline_demo = render_home(
