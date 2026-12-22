@@ -152,7 +152,7 @@ jobs:
                 stale_data_threshold_ms = 5000
                 max_order_rate_per_sec = 10
                 live_trading_enabled = $false
-                session_id = 123456789
+                session_id = 777
               }
               data_dir = (Join-Path $tmpDir 'data-legacy')
               journal_path = (Join-Path $tmpDir 'data-legacy\journal.jsonl')
