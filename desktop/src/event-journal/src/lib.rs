@@ -2444,7 +2444,7 @@ mod tests {
             j.record_session(SessionRecord {
                 id: 7,
                 name: "vac".into(),
-                account_id: Some(70),
+                account_id: None,
             })
             .unwrap();
             j.vacuum_into_backup(&backup).unwrap();
@@ -2536,6 +2536,7 @@ mod tests {
         let p = tmpdb();
         let db_path = p.with_extension("sqlite");
         let restored = p.with_file_name("corrupt-restored.sqlite");
+        std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
         std::fs::write(&db_path, b"not a valid sqlite database header!!").unwrap();
         assert!(EventJournal::open(&p).is_err());
         assert!(EventJournal::restore_to_new(&db_path, &restored).is_err());
