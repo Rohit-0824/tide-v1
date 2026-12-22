@@ -39,6 +39,53 @@ jobs:
         shell: pwsh
         run: 'python -m pip install --only-binary=:all: -r feed/requirements.txt'
 
+      - name: Rust GNU target and MinGW (agents suite)
+        if: ${{ inputs.suite == 'agents' }}
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-gnu --profile minimal --no-self-update
+          "RUSTUP_TOOLCHAIN=1.100.1-x86_64-pc-windows-gnu" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $env:RUSTUP_TOOLCHAIN = '1.100.1-x86_64-pc-windows-gnu'
+          $gccCmd = Get-Command gcc.exe -ErrorAction SilentlyContinue
+          $mingwDir = if ($gccCmd) { Split-Path -Parent $gccCmd.Source } else {
+            @('C:\ProgramData\mingw64\mingw64\bin', 'C:\msys64\mingw64\bin', 'C:\msys64\ucrt64\bin', 'C:\mingw64\bin') |
+              Where-Object { Test-Path (Join-Path $_ 'gcc.exe') } | Select-Object -First 1
+          }
+          if (-not $mingwDir) {
+            Write-Output 'gcc.exe not preinstalled; installing mingw via choco...'
+            choco install mingw -y --no-progress | Out-Null
+            $mingwDir = @('C:\ProgramData\chocolatey\lib\mingw\tools\install\mingw64\bin', 'C:\ProgramData\mingw64\mingw64\bin', 'C:\msys64\mingw64\bin') |
+              Where-Object { Test-Path (Join-Path $_ 'gcc.exe') } | Select-Object -First 1
+          }
+          if (-not $mingwDir) { throw 'MinGW gcc.exe not found on PATH or standard install directories.' }
+          $mingwDir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          $env:PATH = "$mingwDir;$env:PATH"
+          Write-Output "Using MinGW dir: $mingwDir"
+          rustc --version
+          cargo --version
+
+      - name: Cargo registry cache for lab (agents suite)
+        if: ${{ inputs.suite == 'agents' }}
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-lab-registry-${{ runner.os }}-${{ hashFiles('lab/Cargo.lock') }}
+          restore-keys: cargo-lab-registry-${{ runner.os }}-
+
+      - name: Test and build lab agents binary
+        if: ${{ inputs.suite == 'agents' }}
+        shell: pwsh
+        env:
+          CARGO_TERM_COLOR: never
+          CARGO_INCREMENTAL: '0'
+        run: |
+          & cargo test --locked --manifest-path lab/Cargo.toml --target x86_64-pc-windows-gnu -j 2 -- --test-threads=1 2>&1 | Tee-Object -FilePath lab-test.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & cargo build --locked --manifest-path lab/Cargo.toml --target x86_64-pc-windows-gnu -j 2 --bin agents 2>&1 | Tee-Object -FilePath lab-build.log
+          exit $LASTEXITCODE
+
       - name: Run selected suite
         shell: pwsh
         env:
@@ -57,13 +104,23 @@ jobs:
             python -m unittest discover -s $suite -v 2>&1 | Tee-Object -FilePath python-test.log
           }
           $code = $LASTEXITCODE
-          [ordered]@{
+          $receipt = [ordered]@{
             workflow = 'tide-python-tests'
             git_sha = $env:GIT_SHA
             suite = $suite
             exit_code = $code
             recorded_at_utc = (Get-Date).ToUniversalTime().ToString('o')
-          } | ConvertTo-Json | Set-Content -LiteralPath 'python-receipt.json' -Encoding utf8
+          }
+          if ($suite -eq 'agents') {
+            $agentsExe = 'lab/target/x86_64-pc-windows-gnu/debug/agents.exe'
+            if (Test-Path -LiteralPath $agentsExe) {
+              $receipt['agents_exe_sha256'] = (Get-FileHash -LiteralPath $agentsExe -Algorithm SHA256).Hash.ToLowerInvariant()
+            }
+            if (Test-Path -LiteralPath 'lab/Cargo.lock') {
+              $receipt['lab_cargo_lock_sha256'] = (Get-FileHash -LiteralPath 'lab/Cargo.lock' -Algorithm SHA256).Hash.ToLowerInvariant()
+            }
+          }
+          $receipt | ConvertTo-Json | Set-Content -LiteralPath 'python-receipt.json' -Encoding utf8
           exit $code
 
       - name: Upload bounded logs and receipt
@@ -74,5 +131,7 @@ jobs:
           path: |
             python-test.log
             python-receipt.json
+            lab-test.log
+            lab-build.log
           retention-days: 1
           if-no-files-found: ignore

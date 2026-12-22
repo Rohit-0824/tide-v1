@@ -66,10 +66,15 @@ def aggregate(days):
                 locked_days=sum(r['locked'] for r in days))
 
 def prebuilt_agent():
-    executable=LAB/'target'/'debug'/'agents.exe'
-    require(executable.is_file() and not executable.is_symlink(),
+    candidates=(
+        LAB/'target'/'x86_64-pc-windows-gnu'/'debug'/'agents.exe',
+        LAB/'target'/'debug'/'agents.exe',
+    )
+    for executable in candidates:
+        if executable.is_file() and not executable.is_symlink():
+            return executable.resolve()
+    require(False,
             'prebuilt lab agents executable unavailable; build it with the guarded offline build first')
-    return executable.resolve()
 
 
 def bounded_file_sha256(stream,limit):

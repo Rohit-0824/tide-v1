@@ -42,5 +42,13 @@ class TestPeriods(unittest.TestCase):
             self.assertEqual(result['uncertainty']['paired_difference']['mean_daily_net_interval_p'],[0,0])
             self.assertEqual(len(result['engine_sha256']),64)
             self.assertEqual(result['strategy_qualification'],'UNQUALIFIED')
+            self.assertEqual(result['mode'],'SIMULATION_ONLY')
+            # Deterministic reproducibility: repeated evaluation matches exactly.
+            repeated=evaluate(h,t,1)
+            self.assertEqual(result['totals'],repeated['totals'])
+            self.assertEqual(result['uncertainty'],repeated['uncertainty'])
+            self.assertEqual(result['engine_sha256'],repeated['engine_sha256'])
+            self.assertEqual(result['evaluator_sha256'],repeated['evaluator_sha256'])
+            # Look-ahead / leakage rejection: test date <= history date fails closed.
             (t/'a.csv').write_text(quotes(4,[('strong',38)]),encoding='ascii')
             with self.assertRaisesRegex(ValueError,'overlap'):evaluate(h,t,1)
