@@ -23,6 +23,15 @@ Sanitized historical receipts live under `reports/master/evidence/`. **Historica
 
 *Note: Remote CI passes certify cloud compilation/tests only; native Windows GUI, `Win+L` session-lock, Authenticode signing, and clean-machine install acceptance remain owner-side gates.*
 
+## Local Cloud Artifact Archive (V6-00, 2026-12-22)
+- **Archive root:** `E:\Tide-Workspace\Cloud-Artifacts\` (`manifests\artifact-archive-index.json`)
+- **Live artifacts archived:** **17/17** non-expired GitHub Actions artifacts downloaded from `Rohit-0824/tide-v1` across runs `51053876210`, `51040657690`, `51034627469`, and prior Wave 4–5 runs.
+- **Preserved candidate:** `E:\Tide-Workspace\Cloud-Artifacts\releases\0.1.0-rc1-1de6ee22-run51053876210\`
+  - Outer ZIP: `Tide-0.1.0-rc1-windows-x86_64-gnu.zip` (`16,362,289` B, SHA-256 `05f54c4eeb8379916ddcf198cdfe9b10b1e8706ebfdccbb7ddbe77ba6d67f218`)
+  - Inner `SHA256SUMS.txt`: **7/7** files verified (`Cargo.lock`, `desktop-ui.exe`, `hft-app.exe`, `Install-Tide.ps1`, `operator-guide.md`, `payload-manifest.json`, `test-log.txt`)
+  - `Install-Tide.ps1` binds `payload-manifest.json` SHA-256 `9bf3812e9410f874dfa818b7ba3f5b07d1f5f6957a2710e62da76856f54cf32d` (`UNSIGNED_CANDIDATE`).
+- **UI design archive preserved:** `stitch_autonomous_trading_ui_system (4).zip` (`196,568` B, SHA-256 `19f2d48e09cd271dcaa478e95ce04497c883b74b949ec4ab51402a9d6a54fa2d`, `21` entries).
+
 ## Key sanitized historical receipts retained (`reports/master/evidence/`)
 | Receipt | Scope / Result | Classification |
 |---|---|---|

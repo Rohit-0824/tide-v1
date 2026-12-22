@@ -1,8 +1,8 @@
 {
-  "mission": "TIDE_MASTER_V5",
+  "mission": "TIDE_MASTER_V6",
   "updated": "2026-12-22",
-  "revision": "1de6ee22d4076195d74328fc417f86887ed16a01",
-  "working_tree": "WAVE5_CLOUD_COMPLETE_PENDING_OWNER_GATES (T10-T14 reconciled; unsigned candidate 0.1.0-rc1 built at run 51053876210)",
+  "revision": "4ca159a9d071087127ec98f6f673ef4cbd9090a1",
+  "working_tree": "V6_00_04_FOUNDATION_IMPLEMENTED_PENDING_PR16_REVIEW (17 cloud artifacts archived; 0.1.0-rc1 7/7 SHA256SUMS verified; DR01-DR36 & Stitch UI docs complete)",
   "commander_model": "Antigravity Commander (Gemini Neon High)",
   "worker_receipts": [
     {"task": "W-FEE-CONTRACT", "model": "opencode/deepseek-v4.1-flash-free", "status": "BLOCKED_QUOTA", "session": "ses_d715aedaeffeNyJpipBluCAwIq"},
@@ -286,8 +286,33 @@
       "focused_tests_verified": "16/16",
       "evidence": "reports/master/evidence/cloud-wave2-verification.json",
       "runs": [50760104555, 50762458755, 50765037642, 50765041910, 50766247026, 50766252785]
+    },
+    "V6_00_CLOUD_ARTIFACT_ARCHIVE": {
+      "status": "CLOUD_VERIFIED",
+      "archive_root": "E:\\Tide-Workspace\\Cloud-Artifacts",
+      "live_artifacts_archived": 17,
+      "candidate_zip_sha256": "05f54c4eeb8379916ddcf198cdfe9b10b1e8706ebfdccbb7ddbe77ba6d67f218",
+      "inner_checksums_verified": "7/7",
+      "release_state": "UNSIGNED_CANDIDATE",
+      "index_path": "E:\\Tide-Workspace\\Cloud-Artifacts\\manifests\\artifact-archive-index.json"
+    },
+    "V6_01_04_AND_UI_FOUNDATION": {
+      "status": "IMPLEMENTED",
+      "branch": "feat/v6-00-04-foundation",
+      "base_main": "4ca159a9d071087127ec98f6f673ef4cbd9090a1",
+      "deliverables": [
+        "scripts/Sync-TideWorkspace.ps1",
+        "scripts/Get-TideCloudArtifacts.ps1",
+        "scripts/Verify-TideArtifact.ps1",
+        "scripts/Get-TideMissionStatus.ps1",
+        "scripts/check-arch-dag.py",
+        "docs/v6/* (12 files)",
+        "docs/ui/* (8 files)"
+      ],
+      "design_archive_sha256": "19f2d48e09cd271dcaa478e95ce04497c883b74b949ec4ab51402a9d6a54fa2d",
+      "note": "Docs/scripts PR #16 opened for owner review; do not merge without owner approval. 0 CI minutes consumed."
     }
   },
   "owner_pause_handover": {"status":"RESUMED","report":"reports/master/CODEX_WORK_HANDOVER.md","interrupted_drafts":["desktop/Cargo.toml release profile","scripts/New-TideReleasePackage.ps1","scripts/release/Install-Tide.ps1.in","desktop/src/market-data/src/feed_supervisor.rs"],"verification":"scripts/release/operator-guide.md created; scripts/Test-TideReleasePackage.ps1 7/7 passed; W11 reviewed feed_supervisor.rs (unregistered in lib.rs). Cargo builds blocked at 0.997 GiB free physical RAM (<1.0 GiB guard)."},
-  "next_actionable": "Owner completes mandatory native Windows gates listed in reports/master/FINAL_ACCEPTANCE_REPORT.md: verify tide-unsigned-candidate-51053876210 SHA256SUMS.txt, run native GUI + synthetic replay walkthrough, test Win+L revocation/reauth, Authenticode-sign installer/binaries, and test clean-machine install/upgrade/rollback. Live trading remains permanently disabled."
+  "next_actionable": "Owner reviews and approves PR #16 (feat/v6-00-04-foundation -> main), chooses next implementation slice (V6-05..V6-09 backend hardening vs V6-22..V6-28 UI parity), and runs native Windows acceptance (GUI, replay, Win+L, signing, clean install/rollback) on archived 0.1.0-rc1. Live trading remains permanently disabled."
 }
