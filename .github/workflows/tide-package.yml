@@ -112,7 +112,7 @@ jobs:
             if (-not (Test-Path -LiteralPath $bin -PathType Leaf)) { throw "Missing release binary: $bin" }
           }
 
-          # 1. Verify PE headers and absence of test-barrier marker.
+          # 1. Verify PE headers, feature graph, and absence of compiled test-barrier hook.
           $guiBytes = [IO.File]::ReadAllBytes($guiExe)
           $cliBytes = [IO.File]::ReadAllBytes($cliExe)
           if ($guiBytes.Length -lt 1024 -or $guiBytes[0] -ne 0x4D -or $guiBytes[1] -ne 0x5A) {
@@ -121,14 +121,15 @@ jobs:
           if ($cliBytes.Length -lt 1024 -or $cliBytes[0] -ne 0x4D -or $cliBytes[1] -ne 0x5A) {
             throw 'hft-app.exe is not a valid PE binary.'
           }
-          $marker = [Text.Encoding]::ASCII.GetBytes('test-barrier: stdin EOF')
-          $hasBarrier = {
-            param([byte[]]$haystack, [byte[]]$needle)
-            $text = [Text.Encoding]::Latin1.GetString($haystack)
-            return $text.Contains('test-barrier: stdin EOF')
+          $treeOut = & cargo tree --locked --manifest-path desktop/Cargo.toml --target x86_64-pc-windows-gnu --edges features -p hft-app -p desktop-ui
+          if ($LASTEXITCODE -ne 0) { throw "cargo tree failed: $LASTEXITCODE" }
+          if (($treeOut -join "`n") -match 'feature "test-barrier"') {
+            throw 'Cargo feature graph unexpectedly enables test-barrier for release binaries.'
           }
-          if ((& $hasBarrier $guiBytes $marker) -or (& $hasBarrier $cliBytes $marker)) {
-            throw 'Release binary contains test-barrier string marker.'
+          $guiText = [Text.Encoding]::Latin1.GetString($guiBytes)
+          $cliText = [Text.Encoding]::Latin1.GetString($cliBytes)
+          if ($guiText.Contains('BARRIER_READY') -or $cliText.Contains('BARRIER_READY')) {
+            throw 'Release binary contains BARRIER_READY hook from test-barrier module.'
           }
 
           # 2. Startup smoke verification on hft-app.exe.
