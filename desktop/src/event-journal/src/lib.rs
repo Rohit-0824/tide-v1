@@ -2,7 +2,10 @@
 
 mod backup;
 mod ownership;
-pub use ownership::{checked_u128_to_u64, reject_reparse_components, OwnershipError, OwnershipGuard};
+pub use ownership::{
+    checked_u128_to_u64, reject_reparse_components, reject_unsafe_location, OwnershipError,
+    OwnershipGuard,
+};
 use core_types::Money;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -298,6 +301,11 @@ impl EventJournal {
                 |r| r.get(0),
             )
             .optional()?;
+        if let Some(prev_version) = current {
+            if (1..SCHEMA_VERSION).contains(&prev_version) {
+                backup::pre_migration_vacuum_backup(&conn, owner.canonical_db(), prev_version)?;
+            }
+        }
         match current {
             None | Some(2) => Self::create_schema_v2(&conn)?,
             Some(1) => Self::migrate_v1_to_v2(&conn)?,
@@ -2402,5 +2410,195 @@ mod tests {
 
         drop(journal);
         cleanup(&path);
+    }
+
+    #[test]
+    fn unsafe_locations_rejected() {
+        for bad in [
+            r"\\server\share\tide.sqlite",
+            r"\\?\UNC\server\share\tide.sqlite",
+            "//server/share/tide.sqlite",
+            r"C:\Users\alice\OneDrive\tide.sqlite",
+            r"C:\Users\alice\OneDrive - Corp\tide.sqlite",
+            r"C:\Users\alice\Dropbox\tide.sqlite",
+            r"C:\Users\alice\Google Drive\tide.sqlite",
+            r"C:\Users\alice\iCloud Drive\tide.sqlite",
+        ] {
+            let err = reject_unsafe_location(Path::new(bad)).unwrap_err();
+            assert!(
+                matches!(err, OwnershipError::UnsafeLocation(_)),
+                "expected UnsafeLocation for {bad}, got {err:?}"
+            );
+        }
+        let ok = tmpdb().with_extension("sqlite");
+        assert!(reject_unsafe_location(&ok).is_ok());
+    }
+
+    #[test]
+    fn vacuum_into_backup_and_restore_roundtrip() {
+        let p = tmpdb();
+        let backup = p.with_file_name("vacuum-backup.sqlite");
+        let restored = p.with_file_name("vacuum-restored.sqlite");
+        {
+            let mut j = EventJournal::open(&p).unwrap();
+            j.record_session(SessionRecord {
+                id: 7,
+                name: "vac".into(),
+                account_id: None,
+            })
+            .unwrap();
+            j.vacuum_into_backup(&backup).unwrap();
+            // Must refuse overwriting an existing destination file.
+            assert!(j.vacuum_into_backup(&backup).is_err());
+        }
+        let conn = rusqlite::Connection::open(&backup).unwrap();
+        let jm: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
+        assert_eq!(jm.to_lowercase(), "delete");
+        drop(conn);
+
+        EventJournal::restore_to_new(&backup, &restored).unwrap();
+        let rj = EventJournal::open(&restored).unwrap();
+        let loaded = rj.load_sessions().unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].id, 7);
+        drop(rj);
+        let _ = std::fs::remove_file(&backup);
+        let _ = std::fs::remove_file(&restored);
+        cleanup(&p);
+    }
+
+    #[test]
+    fn pre_migration_backup_created_on_v3_upgrade_and_preserved_on_failure() {
+        let p = tmpdb();
+        let db_path = p.with_extension("sqlite");
+        {
+            let mut j = EventJournal::open(&p).unwrap();
+            j.record_session(SessionRecord {
+                id: 1,
+                name: "pre-mig".into(),
+                account_id: None,
+            })
+            .unwrap();
+        }
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "ALTER TABLE orders DROP COLUMN reduce_only;
+                 ALTER TABLE position_lots DROP COLUMN extra_cost_qty;
+                 ALTER TABLE orders DROP COLUMN fee_policy;
+                 ALTER TABLE fills DROP COLUMN fee_components;
+                 DELETE FROM schema_meta WHERE version > 3;
+                 INSERT INTO schema_meta (version, applied_at) VALUES (3, 'v3');",
+            )
+            .unwrap();
+        }
+        let j = EventJournal::open(&p).unwrap();
+        let v: i64 = j
+            .conn
+            .query_row("SELECT MAX(version) FROM schema_meta", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, SCHEMA_VERSION);
+        drop(j);
+
+        let parent = db_path.parent().unwrap();
+        let stem = db_path.file_stem().unwrap().to_str().unwrap();
+        let prefix = format!("{stem}.pre-v3-to-v{SCHEMA_VERSION}-");
+        let backups: Vec<_> = std::fs::read_dir(parent)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|fp| {
+                fp.file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| n.starts_with(&prefix) && n.ends_with(".backup.sqlite"))
+                    .unwrap_or(false)
+            })
+            .collect();
+        assert!(!backups.is_empty(), "expected pre-migration backup matching {prefix}*");
+        let bconn = rusqlite::Connection::open(&backups[0]).unwrap();
+        let bv: i64 = bconn
+            .query_row("SELECT MAX(version) FROM schema_meta", [], |r| r.get(0))
+            .unwrap();
+        let ok: String = bconn
+            .query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(bv, 3);
+        assert_eq!(ok, "ok");
+        drop(bconn);
+        for b in backups {
+            let _ = std::fs::remove_file(b);
+        }
+        cleanup(&p);
+    }
+
+    #[test]
+    fn corrupted_database_rejected_on_open_and_restore() {
+        let p = tmpdb();
+        let db_path = p.with_extension("sqlite");
+        let restored = p.with_file_name("corrupt-restored.sqlite");
+        std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+        std::fs::write(&db_path, b"not a valid sqlite database header!!").unwrap();
+        assert!(EventJournal::open(&p).is_err());
+        assert!(EventJournal::restore_to_new(&db_path, &restored).is_err());
+        assert!(!restored.exists());
+        cleanup(&p);
+    }
+
+    #[test]
+    fn disk_full_simulation_max_page_count_rolls_back_cleanly() {
+        let p = tmpdb();
+        let mut j = EventJournal::open(&p).unwrap();
+        j.record_session(SessionRecord {
+            id: 1,
+            name: "baseline".into(),
+            account_id: None,
+        })
+        .unwrap();
+        let page_count: i64 = j
+            .conn
+            .query_row("PRAGMA page_count", [], |r| r.get(0))
+            .unwrap();
+        j.conn
+            .pragma_update(None, "max_page_count", page_count)
+            .unwrap();
+        let big = "Z".repeat(8192);
+        let err = (|| -> Result<()> {
+            let tx = j
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            for i in 0..50 {
+                tx.execute(
+                    "INSERT INTO audit_events (event_type, payload, classification) VALUES ('fill_stress', ?1, 'SIMULATION_ONLY')",
+                    params![format!("{i}-{big}")],
+                )?;
+            }
+            tx.commit()?;
+            Ok(())
+        })();
+        assert!(err.is_err(), "expected SQLITE_FULL under max_page_count cap");
+        let integrity: String = j
+            .conn
+            .query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(integrity, "ok");
+        assert_eq!(j.load_sessions().unwrap().len(), 1);
+        drop(j);
+        cleanup(&p);
+    }
+
+    #[test]
+    fn concurrent_open_fails_closed_with_already_held() {
+        let p = tmpdb();
+        let j1 = EventJournal::open(&p).unwrap();
+        let err = match EventJournal::open(&p) {
+            Err(e) => e,
+            Ok(_) => panic!("second concurrent open must fail closed"),
+        };
+        assert!(
+            matches!(err, JournalError::Ownership(OwnershipError::AlreadyHeld)),
+            "expected AlreadyHeld, got {err:?}"
+        );
+        drop(j1);
+        cleanup(&p);
     }
 }

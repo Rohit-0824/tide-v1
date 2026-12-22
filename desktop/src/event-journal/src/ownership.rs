@@ -27,6 +27,8 @@ pub struct OwnershipGuard {
 pub enum OwnershipError {
     #[error("path is not canonical or contains reparse/hardlink alias")]
     AliasRejected,
+    #[error("unsafe database location rejected: {0}")]
+    UnsafeLocation(String),
     #[error("database ownership already held by another live guard")]
     AlreadyHeld,
     #[error("io error: {0}")]
@@ -87,8 +89,65 @@ impl OwnershipGuard {
     }
 }
 
+/// Reject network/UNC shares and cloud-synchronized directories (OneDrive,
+/// Dropbox, Google Drive, iCloud Drive) that can corrupt SQLite WAL databases.
+pub fn reject_unsafe_location(path: &Path) -> Result<(), OwnershipError> {
+    let raw = path.to_string_lossy();
+    let is_verbatim_unc = raw.len() >= 8 && raw[..8].eq_ignore_ascii_case(r"\\?\UNC\");
+    let is_plain_unc = raw.starts_with(r"\\") && !raw.starts_with(r"\\?\");
+    let is_slash_unc = raw.starts_with("//");
+    if is_verbatim_unc || is_plain_unc || is_slash_unc {
+        return Err(OwnershipError::UnsafeLocation(
+            "network/UNC path not permitted for SQLite WAL journal".into(),
+        ));
+    }
+    for comp in path.components() {
+        if let std::path::Component::Prefix(prefix) = comp {
+            match prefix.kind() {
+                std::path::Prefix::UNC(_, _) | std::path::Prefix::VerbatimUNC(_, _) => {
+                    return Err(OwnershipError::UnsafeLocation(
+                        "UNC prefix not permitted for SQLite WAL journal".into(),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        let lower = comp.as_os_str().to_string_lossy().to_ascii_lowercase();
+        if lower == "onedrive"
+            || lower.starts_with("onedrive - ")
+            || lower == "dropbox"
+            || lower == "google drive"
+            || lower == "icloud drive"
+            || lower == "iclouddrive"
+        {
+            return Err(OwnershipError::UnsafeLocation(format!(
+                "cloud-synchronized directory '{lower}' not permitted"
+            )));
+        }
+    }
+    let normalized = raw.replace('\\', "/").to_ascii_lowercase();
+    for env_key in ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"] {
+        if let Ok(val) = std::env::var(env_key) {
+            let trimmed = val.trim().replace('\\', "/").trim_end_matches('/').to_ascii_lowercase();
+            if !trimmed.is_empty()
+                && (normalized == trimmed
+                    || normalized
+                        .strip_prefix(&trimmed)
+                        .map(|rest| rest.starts_with('/'))
+                        .unwrap_or(false))
+            {
+                return Err(OwnershipError::UnsafeLocation(format!(
+                    "path resides under {env_key} sync root"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Validate the caller's path before canonicalization erases alias components.
 pub fn reject_reparse_components(path: &Path) -> Result<(), OwnershipError> {
+    reject_unsafe_location(path)?;
     if path.components().any(|part| part == std::path::Component::ParentDir) {
         return Err(OwnershipError::AliasRejected);
     }
@@ -137,7 +196,7 @@ pub(crate) fn require_single_link(file: &fs::File) -> Result<(), OwnershipError>
     Ok(())
 }
 
-fn without_verbatim_prefix(canonical: &Path) -> PathBuf {
+pub(crate) fn without_verbatim_prefix(canonical: &Path) -> PathBuf {
     #[cfg(windows)]
     {
         if let Some(s) = canonical.to_str() {
