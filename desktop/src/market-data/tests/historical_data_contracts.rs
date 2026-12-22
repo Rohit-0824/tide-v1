@@ -1,10 +1,11 @@
 //! Contract tests for V6-11 historical market-data ingestion, manifests,
 //! deduplication, gap reporting, quotas, and replay compatibility.
 
+use market_data::replay::ReplaySessionWindow;
 use market_data::{
     sha256_hex, DatasetProvenance, GapKind, HistoricalError, HistoricalIngestor, HistoricalStore,
-    IngestOptions, InstrumentId, MarketDataConfig, Normalizer, OutOfOrderPolicy,
-    ReplaySessionWindow, SourceClass, StorageQuota, StreamId, TimestampDomain,
+    IngestOptions, InstrumentId, MarketDataConfig, Normalizer, OutOfOrderPolicy, SourceClass,
+    StorageQuota, StreamId, TimestampDomain,
 };
 use std::path::Path;
 
