@@ -280,7 +280,7 @@ fn assert_all_invariants(oms: &OrderManager, ref_l: &NaiveReferenceLedger, symbo
     let expected_buy_reserve: i64 = all_orders
         .iter()
         .filter(|o| o.side == Side::Buy && o.state.is_active())
-        .map(|o| o.reserved_amount.0)
+        .map(|o| o.reserved_capital.0)
         .sum();
     assert_eq!(oms.total_reserved().0, expected_buy_reserve, "total_reserved mismatch");
     assert!(oms.total_reserved().0 >= 0 && oms.total_reserved().0 <= oms.ledger().cash_balance.0);
@@ -460,7 +460,7 @@ fn partial_fill_cumulative_fees_match_single_fill_and_legacy_oracle() {
     oms.set_validated_fee_policy(FeePolicyVersion::LegacyShare20V1);
     oms.set_session_status(SessionStatus::Open);
 
-    let (normalizer, bindings) = make_normalizer(&[("RELIANCE", 100_00, 100_00)], 1_000);
+    let (normalizer, bindings) = make_normalizer(&[("RELIANCE", 99_99, 100_01)], 1_000);
     let buy = oms
         .submit_order_validated("o-b", "RELIANCE".into(), Side::Buy, Price(100_00), Qty(10), 1, &normalizer, &bindings, 1_000)
         .unwrap();
@@ -546,7 +546,7 @@ fn mtm_unrealized_pnl_fresh_and_stale_mark_rejection() {
     let mut oms = OrderManager::new_with_account(permissive_risk_config(start), None, 104, 5053, start, 1).unwrap();
     oms.set_validated_fee_policy(FeePolicyVersion::LegacyShare20V1);
     oms.set_session_status(SessionStatus::Open);
-    let (norm_buy, bindings) = make_normalizer(&[("INFY", 100_00, 100_00)], 1_000);
+    let (norm_buy, bindings) = make_normalizer(&[("INFY", 99_99, 100_01)], 1_000);
     let oid = oms
         .submit_order_validated("mtm-b", "INFY".into(), Side::Buy, Price(100_00), Qty(10), 1, &norm_buy, &bindings, 1_000)
         .unwrap();
@@ -564,8 +564,8 @@ fn mtm_unrealized_pnl_fresh_and_stale_mark_rejection() {
         2,
     )
     .unwrap();
-    // Basis = 10 * 100_00 + 200 fee = 100_200. Mark @ 110_00 -> value 110_000 -> unrealized = +9_800.
-    let (norm_mtm, _) = make_normalizer(&[("INFY", 110_00, 110_00)], 2_000);
+    // Basis = 10 * 100_00 + 200 fee = 100_200. Mid mark @ 110_00 (bid 109_99, ask 110_01) -> unrealized = +9_800.
+    let (norm_mtm, _) = make_normalizer(&[("INFY", 109_99, 110_01)], 2_000);
     let fresh_mark = norm_mtm.usable_mark_at("stream-0", "INFY", 2_000).unwrap();
     let fresh = oms.valued_financial_summary(&[fresh_mark], 2_000);
     assert!(fresh.complete);
