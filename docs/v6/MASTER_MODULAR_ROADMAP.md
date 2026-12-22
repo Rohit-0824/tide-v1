@@ -24,11 +24,11 @@ Machine-readable copy: [`DEVELOPMENT_MISSION_BACKLOG.json`](DEVELOPMENT_MISSION_
 
 | Mission | Title | Depends On | Stage | Summary |
 |---|---|---|---|---|
-| **V6-05** | Financial domain types | V6-03 | `PARTIAL` | Add `PaperOnlyProof`; verify primary-source 2026 fee/tick rules (`DR02`). |
-| **V6-06** | Accounting & portfolio ledger | V6-05 | `CLOUD_VERIFIED` *(base)* | Add `NaiveReferenceLedger` + `proptest-state-machine` differential checks (`DR31`). |
-| **V6-07** | Order management | V6-06 | `CLOUD_VERIFIED` *(base)* | Expand partial-fill, reduce-only, cancel & idempotency property tests. |
-| **V6-08** | Risk & emergency controls | V6-07 | `PARTIAL` | Add `dwMemoryLoad` guard; owner native `Win+L` pending on `0.1.0-rc1`. |
-| **V6-09** | Persistence & recovery | V6-03 | `CLOUD_VERIFIED` *(base)* | OneDrive/UNC DB path guard, pre-migration `VACUUM INTO`, v1→v7 upgrade tests (`DR21`, `DR33`). |
+| **V6-05** | Financial domain types | V6-03 | `CLOUD_VERIFIED` *(PR #17 open)* | `OrderId`/`ExecutionId`, `PaperOnlyProof`, 6-variant `TradingMode`, NSE 6-tier `rules.rs`, simulator fill guards (`51112585266`, `38/38`) |
+| **V6-06** | Accounting & portfolio ledger | V6-05 | `CLOUD_VERIFIED` *(PR #18 open)* | Test-only `NaiveReferenceLedger` 500-op differential + recovery + oracle (`51114383212`, `82/82`) |
+| **V6-07** | Order management | V6-06 | `CLOUD_VERIFIED` *(PR #19 open)* | Cancel/fill races, contention, recovery/unlock blocking, reduce-only (`51115455522`, `82/82`) |
+| **V6-08** | Risk & emergency controls | V6-07 | `CLOUD_VERIFIED` *(PR #20 open; native `Win+L` pending)* | Stale feed auto-pause, emergency latch cancel/drain/persist (`51144669777`, `102/102`) |
+| **V6-09** | Persistence & recovery | V6-03 | `CLOUD_VERIFIED` *(PR #21 open)* | UNC/cloud DB path guard, `VACUUM INTO`, pre-migration backup, 6 resilience tests (`51144388561`, `34/34`) |
 
 ## Wave C — Market Data, Rules & Deterministic Replay Calibration
 

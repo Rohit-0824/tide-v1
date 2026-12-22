@@ -1,0 +1,19 @@
+{
+  "mission_id": "V6-08",
+  "pull_request": "https://github.com/Rohit-0824/tide-v1/pull/20",
+  "branch": "feat/v6-08-risk-emergency",
+  "git_sha": "e1df55d88120348c89bcd5678f1b26fb57de730a",
+  "workflow_run_id": 51144669777,
+  "workflow_url": "https://github.com/Rohit-0824/tide-v1/actions/runs/51144669777",
+  "target": "x86_64-pc-windows-gnu",
+  "cargo_lock_sha256": "03109acacdff569111fda805fbf79fedc15c8c0e7f72a76823f7886235471319",
+  "command": "cargo test --locked --no-fail-fast --manifest-path desktop/Cargo.toml --target x86_64-pc-windows-gnu -j 2 -p risk-engine -p hft-app --all-targets -- --test-threads=1",
+  "exit_code": 0,
+  "passed": 102,
+  "failed": 0,
+  "ignored": 0,
+  "breakdown": { "hft_app_lib": "53/53", "hft_app_bin": "2/2", "emergency_interlock": "1/1", "v6_risk_emergency_invariants": "2/2", "risk_engine_lib": "44/44" },
+  "local_archive_path": "E:\\Tide-Workspace\\Cloud-Artifacts\\ci-runs\\run-51144669777-e1df55d8",
+  "classification": "CLOUD_VERIFIED_V6_08",
+  "notes": "PR #20 open for owner merge review. Native Windows Win+L verification remains owner-side."
+}
