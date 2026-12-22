@@ -43,6 +43,7 @@ pub mod contracts;
 pub mod feed;
 pub mod feed_supervisor;
 pub mod instrument;
+pub mod port;
 pub mod replay;
 
 pub use analytics::{
@@ -66,4 +67,9 @@ pub use feed_supervisor::{
 };
 pub use instrument::{
     InstrumentError, InstrumentMetadata, InstrumentRegistry, RawInstrumentMetadata,
+};
+pub use port::{
+    FixtureMarketDataAdapter, MarketDataPort, MockMarketDataAdapter, PortConnectionState,
+    PortEnvelope, PortError, PortHealth, PortNormalizerBridge, ProviderIdentity,
+    MAX_PORT_QUEUE_CAPACITY, MAX_PROVIDER_ID_LEN,
 };
