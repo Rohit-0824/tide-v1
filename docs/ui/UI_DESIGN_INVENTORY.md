@@ -10,7 +10,7 @@
 | Property | Value |
 |---|---|
 | **Archive filename** | `stitch_autonomous_trading_ui_system (4).zip` *(referenced as `(4)(1).zip` in task prompt; identical file)* |
-| **Preserved locations** | `E:\Tide-Workspace\design refrencr\stitch_autonomous_trading_ui_system (4).zip` and `E:\Tide-Workspace\Tide\reference\ui-design\` |
+| **Preserved locations** | `E:\Tide-Workspace\design refrencr\stitch_autonomous_trading_ui_system (4).zip`, `E:\Tide-Workspace\Tide\reference\ui-design\`, and `C:\Users\syroh\Downloads\stitch_autonomous_trading_ui_system (4).zip` (all 3 byte-identical; no `(4)(1).zip` file exists locally) |
 | **Size** | `196,568` bytes |
 | **SHA-256** | `19f2d48e09cd271dcaa478e95ce04497c883b74b949ec4ab51402a9d6a54fa2d` |
 | **Zip entries** | `21` total (`10` directories, `9` HTML screens, `2` Markdown design specs) |

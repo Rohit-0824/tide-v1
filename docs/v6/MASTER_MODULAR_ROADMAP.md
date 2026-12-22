@@ -24,11 +24,11 @@ Machine-readable copy: [`DEVELOPMENT_MISSION_BACKLOG.json`](DEVELOPMENT_MISSION_
 
 | Mission | Title | Depends On | Stage | Summary |
 |---|---|---|---|---|
-| **V6-05** | Financial domain types | V6-03 | `PARTIAL` | Add `PaperOnlyProof`; verify primary-source 2026 fee/tick rules (`DR02`). |
-| **V6-06** | Accounting & portfolio ledger | V6-05 | `CLOUD_VERIFIED` *(base)* | Add `NaiveReferenceLedger` + `proptest-state-machine` differential checks (`DR31`). |
-| **V6-07** | Order management | V6-06 | `CLOUD_VERIFIED` *(base)* | Expand partial-fill, reduce-only, cancel & idempotency property tests. |
-| **V6-08** | Risk & emergency controls | V6-07 | `PARTIAL` | Add `dwMemoryLoad` guard; owner native `Win+L` pending on `0.1.0-rc1`. |
-| **V6-09** | Persistence & recovery | V6-03 | `CLOUD_VERIFIED` *(base)* | OneDrive/UNC DB path guard, pre-migration `VACUUM INTO`, v1→v7 upgrade tests (`DR21`, `DR33`). |
+| **V6-05** | Financial domain types | V6-03 | `CLOUD_VERIFIED` *(PR #17 open)* | `OrderId`/`ExecutionId`, `PaperOnlyProof`, 6-variant `TradingMode`, NSE 6-tier `rules.rs`, simulator fill guards (`51112585266`, `38/38`) |
+| **V6-06** | Accounting & portfolio ledger | V6-05 | `CLOUD_VERIFIED` *(PR #18 open)* | Test-only `NaiveReferenceLedger` 500-op differential + recovery + oracle (`51114383212`, `82/82`) |
+| **V6-07** | Order management | V6-06 | `CLOUD_VERIFIED` *(PR #19 open)* | Cancel/fill races, contention, recovery/unlock blocking, reduce-only (`51115455522`, `82/82`) |
+| **V6-08** | Risk & emergency controls | V6-07 | `CLOUD_VERIFIED` *(PR #20 open; native `Win+L` pending)* | Stale feed auto-pause, emergency latch cancel/drain/persist (`51144669777`, `102/102`) |
+| **V6-09** | Persistence & recovery | V6-03 | `CLOUD_VERIFIED` *(PR #21 open)* | UNC/cloud DB path guard, `VACUUM INTO`, pre-migration backup, 6 resilience tests (`51144388561`, `34/34`) |
 
 ## Wave C — Market Data, Rules & Deterministic Replay Calibration
 
@@ -74,3 +74,22 @@ Machine-readable copy: [`DEVELOPMENT_MISSION_BACKLOG.json`](DEVELOPMENT_MISSION_
 | **V6-32** | Windows distribution | V6-29, V6-31 | `PARTIAL` | Cloud-built candidate, installer, checksums; Authenticode signing pending owner cert. |
 | **V6-33** | Native acceptance | V6-32 | `NOT_RUN` | Owner native GUI, replay, `Win+L`, clean install & rollback on candidate. |
 | **V6-34** | Final release & handoff | V6-33 | `PARTIAL` | Reconcile all mandatory gates; issue `VERIFIED` only when zero blockers remain (`DR36`). |
+
+## Wave G — Advanced Expansion (`V6-35`–`V6-46`, Reconciled From `DR01–DR80` Archive)
+
+> Research-proposed crate paths (`crates/tide-*`) and workflow names (`ci-dag.yml`) are advisory; map every slice onto existing `desktop/src/*` crates and `.github/workflows/tide-rust-ci.yml`. Avoid duplicating `V6-05`–`V6-34`.
+
+| Mission | Priority | Title | Depends On | Overlap / Integration Note | Stage |
+|---|---|---|---|---|---|
+| **V6-35** | P0 | Indian Microstructure, Post-April 2026 Fee Engine & CAS 2.0 | V6-00 | Tick rules started in **V6-05** (PR #17); adds CAS 2.0 & delivery/F&O cost tariffs | `PLANNED` |
+| **V6-36** | P0 | Provider-Neutral Broker SPI, Binary Feeds & MockBrokerServer | V6-35 | Pairs with **V6-10** `MarketDataPort` (sandbox/mock only) | `PLANNED` |
+| **V6-37** | P0 | Compile-Time Dual Execution Isolation & Crash-Safe OMS | V6-35, V6-36 | Builds on **V6-05** `PaperOnlyProof`/`TradingMode` & **V6-06..09** | `PLANNED` |
+| **V6-38** | P0 | Production Capital Protection, Compliance Gates C1–C7 & Playbooks | V6-37 | Extends **V6-08** w/ SEBI `2025/0000013` Static IP/2FA/Algo ID/MPP gates | `PLANNED` |
+| **V6-39** | P1 | Hot/Cold Polyglot Storage (Parquet + DuckDB/Polars) & Feed Integrity | V6-36 | Extends **V6-11** without bloating transactional SQLite | `PLANNED` |
+| **V6-40** | P1 | Supervised 9-Actor Runtime, Windows Power/DPAPI & Optional Relay | V6-37, V6-38 | Extends `ControlService::feed` & `supervisor.rs` + DPAPI vault | `PLANNED` |
+| **V6-41** | P1 | Quarantined Financial News Intelligence (`RBI`/`BSE` RSS, Reg-30) | V6-35, V6-40 | Strictly read-only, untrusted input quarantine | `PLANNED` |
+| **V6-42** | P1 | Quarantined Multi-Model AI Provider (ONNX FinBERT + LightGBM + Cloud) | V6-41 | Extends **V6-20..21** w/ `dwMemoryLoad < 82%` RAM guard | `PLANNED` |
+| **V6-43** | P1 | Event-Driven Backtester, Live Paper Parity & Stage 1–2 Strategy Pack | V6-37, V6-39, V6-42 | Extends **V6-13..17** | `PLANNED` |
+| **V6-44** | P1 | Financial Math Engine, BARL Research Lab & 9-Stage Qualification | V6-43 | Extends **V6-16..19** (`DSR`/`PBO`/`CPCV`/`Holdout`) | `PLANNED` |
+| **V6-45** | P1 | Additive Stitch-Consistent 22-Screen Desktop UI & LTTB Charts | V6-40, V6-41, V6-42, V6-44 | Extends **V6-23..28** preserving `eframe/egui` tokens | `PLANNED` |
+| **V6-46** | P1 | Cloud CI, Local Sync, Gate C Soak & Live Readiness Review | V6-45 | Extends **V6-29..34**; live stays locked without all gates + owner approval | `PLANNED` |

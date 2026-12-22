@@ -1,0 +1,19 @@
+{
+  "mission_id": "V6-09",
+  "pull_request": "https://github.com/Rohit-0824/tide-v1/pull/21",
+  "branch": "feat/v6-09-sqlite-resilience",
+  "git_sha": "25b0ab40bbfc15648632c3569e11a9ca9f4edaae",
+  "workflow_run_id": 51144388561,
+  "workflow_url": "https://github.com/Rohit-0824/tide-v1/actions/runs/51144388561",
+  "target": "x86_64-pc-windows-gnu",
+  "cargo_lock_sha256": "03109acacdff569111fda805fbf79fedc15c8c0e7f72a76823f7886235471319",
+  "command": "cargo test --locked --no-fail-fast --manifest-path desktop/Cargo.toml --target x86_64-pc-windows-gnu -j 2 -p event-journal --all-targets -- --test-threads=1",
+  "exit_code": 0,
+  "passed": 34,
+  "failed": 0,
+  "ignored": 0,
+  "breakdown": { "event_journal_lib": "34/34" },
+  "local_archive_path": "E:\\Tide-Workspace\\Cloud-Artifacts\\ci-runs\\run-51144388561-25b0ab40",
+  "classification": "CLOUD_VERIFIED_V6_09",
+  "notes": "Includes unsafe UNC/cloud DB path guard, VACUUM INTO backup, pre-migration backup, and 6 new resilience tests. PR #21 open for owner merge review."
+}
