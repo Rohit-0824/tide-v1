@@ -78,7 +78,7 @@ fn cancel_after_partial_fill_releases_remaining_reserve_and_rejects_late_fill() 
     let mut oms = OrderManager::new_with_account(risk_config(start), None, 201, 6001, start, 1).unwrap();
     oms.set_validated_fee_policy(FeePolicyVersion::LegacyShare20V1);
     oms.set_session_status(SessionStatus::Open);
-    let (n, b) = norm("RELIANCE", 100_00, 100_00, 1_000);
+    let (n, b) = norm("RELIANCE", 99_99, 100_01, 1_000);
     let oid = oms
         .submit_order_validated("pf-cancel", "RELIANCE".into(), Side::Buy, Price(100_00), Qty(100), 1, &n, &b, 1_000)
         .unwrap();
@@ -138,7 +138,7 @@ fn cancel_after_full_fill_rejected_without_double_release() {
     let mut oms = OrderManager::new_with_account(risk_config(start), None, 202, 6002, start, 1).unwrap();
     oms.set_validated_fee_policy(FeePolicyVersion::LegacyShare20V1);
     oms.set_session_status(SessionStatus::Open);
-    let (n, b) = norm("TCS", 100_00, 100_00, 1_000);
+    let (n, b) = norm("TCS", 99_99, 100_01, 1_000);
     let oid = oms
         .submit_order_validated("ff-cancel", "TCS".into(), Side::Buy, Price(100_00), Qty(50), 1, &n, &b, 1_000)
         .unwrap();
@@ -169,7 +169,7 @@ fn duplicate_idempotency_and_capital_and_inventory_contention() {
     let mut oms = OrderManager::new_with_account(risk_config(start), None, 203, 6003, start, 1).unwrap();
     oms.set_validated_fee_policy(FeePolicyVersion::LegacyShare20V1);
     oms.set_session_status(SessionStatus::Open);
-    let (n, b) = norm("INFY", 100_00, 100_00, 1_000);
+    let (n, b) = norm("INFY", 99_99, 100_01, 1_000);
 
     // First buy reserves 801_600. Duplicate idempotency key must return same id and NOT double-reserve.
     let first = oms
@@ -229,7 +229,7 @@ fn unresolved_order_recovery_preserves_reservations_and_blocks_unlock() {
         let mut oms = OrderManager::new_with_account(cfg.clone(), Some(db.clone()), 204, 6004, start, 1).unwrap();
         oms.set_validated_fee_policy(FeePolicyVersion::LegacyShare20V1);
         oms.set_session_status(SessionStatus::Open);
-        let (n, b) = norm("RELIANCE", 100_00, 100_00, 1_000);
+        let (n, b) = norm("RELIANCE", 99_99, 100_01, 1_000);
         oid = oms
             .submit_order_validated("rec-b", "RELIANCE".into(), Side::Buy, Price(100_00), Qty(100), 1, &n, &b, 1_000)
             .unwrap();
@@ -288,7 +288,7 @@ fn reduce_only_under_emergency_lock_enforces_sellable_bounds_and_keeps_lock() {
     let mut oms = OrderManager::new_with_account(risk_config(start), None, 205, 6005, start, 1).unwrap();
     oms.set_validated_fee_policy(FeePolicyVersion::LegacyShare20V1);
     oms.set_session_status(SessionStatus::Open);
-    let (n, b) = norm("TCS", 100_00, 100_00, 1_000);
+    let (n, b) = norm("TCS", 99_99, 100_01, 1_000);
     let buy = oms
         .submit_order_validated("ro-seed", "TCS".into(), Side::Buy, Price(100_00), Qty(50), 1, &n, &b, 1_000)
         .unwrap();
@@ -315,8 +315,8 @@ fn reduce_only_under_emergency_lock_enforces_sellable_bounds_and_keeps_lock() {
 
     let md = MarketDataSnapshot {
         instrument_id: "TCS".into(),
-        bid: Price(100_00),
-        ask: Price(100_00),
+        bid: Price(99_99),
+        ask: Price(100_01),
         timestamp_ms: 1_000,
     };
     // Oversized reduce-only exit (> 50 sellable) rejected.
