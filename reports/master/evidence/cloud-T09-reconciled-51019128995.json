@@ -1,0 +1,42 @@
+{
+  "mission": "Wave 5 — PR #7B Reconciled Supervisor API (T09 / R10)",
+  "status": "VERIFIED_CLOUD",
+  "run_id": 51019128995,
+  "url": "https://github.com/Rohit-0824/tide-v1/actions/runs/51019128995",
+  "branch": "feat/t09-reconcile-supervisor-api",
+  "pr_number": 8,
+  "git_sha": "f3e531e78d5b20246523898face2611e11f53590",
+  "target": "x86_64-pc-windows-gnu",
+  "manifest": "desktop/Cargo.toml",
+  "cargo_lock_sha256": "03109acacdff569111fda805fbf79fedc15c8c0e7f72a76823f7886235471319",
+  "command": "cargo test --locked --no-fail-fast --manifest-path desktop/Cargo.toml --target x86_64-pc-windows-gnu -j 2 -p hft-app --all-targets -- --test-threads=1",
+  "exit_code": 0,
+  "total_passed": 56,
+  "total_failed": 0,
+  "total_ignored": 0,
+  "recorded_at_utc": "2026-12-22T09:14:31.1846872Z",
+  "crates": {
+    "hft-app": {
+      "lib_passed": 53,
+      "lib_failed": 0,
+      "lib_duration_seconds": 21.34,
+      "bin_passed": 2,
+      "bin_failed": 0,
+      "bin_duration_seconds": 0.19,
+      "integration_tests": {
+        "emergency_interlock": {
+          "passed": 1,
+          "failed": 0,
+          "duration_seconds": 0.08
+        }
+      },
+      "key_tests": [
+        "supervisor::tests::supervisor_auto_suspends_on_auth_revocation_and_requires_explicit_reauth",
+        "supervisor::tests::supervisor_emergency_lock_blocks_entries_and_permits_reduce_only_exit",
+        "supervisor::tests::supervisor_fake_transport_handles_disconnect_stale_backoff_and_recovery",
+        "supervisor::tests::supervisor_lifecycle_readiness_pause_resume_stop_drain_and_dedup"
+      ]
+    }
+  },
+  "notes": "Reconciled missing non-overlapping supervisor API from sibling branch feat/t09-supervisor-t07-feed onto PR #6's single ControlService::feed state machine. Sibling branch feat/t09-supervisor-t07-feed remains intact and unmerged."
+}
