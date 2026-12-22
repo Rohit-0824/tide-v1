@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod fees;
+pub mod market_rules;
 pub mod rules;
 
 use thiserror::Error;
