@@ -1,0 +1,38 @@
+{
+  "mission": "T10 / R11 (Wave 5 — Strategy Research Infrastructure)",
+  "status": "CLOUD_VERIFIED",
+  "run_id": 51020231964,
+  "url": "https://github.com/Rohit-0824/tide-v1/actions/runs/51020231964",
+  "branch": "feat/t10-strategy-research-ci",
+  "pr_number": 9,
+  "git_sha": "264be1c2fe8926c411d49931f1b02350bc3ee7d0",
+  "target": "x86_64-pc-windows-gnu",
+  "suite": "agents",
+  "lab_cargo_lock_sha256": "ada778668e43f171a587408e10ec20e7f4918105734bf76e43f4123ee91b2012",
+  "agents_exe_sha256": "2d4539597b3202470ff0c1ae17877ff1418abdaba9f98703ffec72fb1255edcf",
+  "exit_code": 0,
+  "recorded_at_utc": "2026-12-22T09:18:14.4476483Z",
+  "lab_tests": {
+    "lib_passed": 12,
+    "lib_failed": 0,
+    "replay_integration_passed": 10,
+    "replay_integration_failed": 0,
+    "total_passed": 22
+  },
+  "python_agents_tests": {
+    "passed": 7,
+    "failed": 0,
+    "duration_seconds": 0.525,
+    "tests": [
+      "test_evaluate.TestPeriods.test_bootstrap_is_seeded_and_single_session_is_unqualified",
+      "test_evaluate.TestPeriods.test_period",
+      "test_evaluate.TestPeriods.test_win_is_not_return",
+      "test_evaluate.TestPeriods.test_zero_trades",
+      "test_experiments.ExperimentTests.test_duplicate_session_content_across_splits_is_rejected",
+      "test_experiments.ExperimentTests.test_failed_unresolved_session_is_preserved",
+      "test_experiments.ExperimentTests.test_validation_then_single_sealed_holdout"
+    ]
+  },
+  "strategy_qualification": "UNQUALIFIED",
+  "notes": "Research infrastructure verified end-to-end with freshly built agents.exe provenance. Market strategy qualification remains UNQUALIFIED because no eligible real NSE granular dataset is available."
+}
