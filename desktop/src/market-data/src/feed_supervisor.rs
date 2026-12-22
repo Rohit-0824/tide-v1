@@ -2,6 +2,8 @@
 //! The actor supplies monotonic times and validated market/book outcomes from
 //! its existing normalizer. This module owns neither a socket nor a book.
 
+use serde::{Deserialize, Serialize};
+
 pub const BOOK_FRESHNESS_MS: u64 = 500;
 pub const HEARTBEAT_TIMEOUT_MS: u64 = 15_000;
 pub const CONNECT_TIMEOUT_MS: u64 = 5_000;
@@ -22,7 +24,7 @@ pub enum FeedStatus {
 /// DisconnectAndReset instructs the owning actor to close the socket, clear
 /// the generation's normalizer mark/strategy window, and revoke unfilled
 /// entry intents while retaining confirmed positions.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum FeedAction {
     None,
     Authorize { generation: u64 },
@@ -89,6 +91,11 @@ impl FeedSupervisor {
             last_good_book_ms: None,
             reconnect_attempt: 0,
         }
+    }
+
+    /// Current transport generation. Callbacks for other generations are stale.
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     pub fn status(&self) -> FeedStatus {

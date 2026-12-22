@@ -1,0 +1,77 @@
+{
+  "mission": "Wave 4 — PR #6 Supervised Paper Feed Lifecycle",
+  "status": "VERIFIED_CLOUD",
+  "run_id": 51013923075,
+  "url": "https://github.com/Rohit-0824/tide-v1/actions/runs/51013923075",
+  "prior_failed_run_id": 50854551959,
+  "branch": "wave4-supervisor-recovery",
+  "pr_number": 6,
+  "git_sha": "c9d909552e5f80600b545009d5075a69fd626ca8",
+  "previous_head_sha": "1a9a049e7d9a22e8461de75f72e62fe9a9d1b9cd",
+  "base_main_sha": "e122f90a",
+  "target": "x86_64-pc-windows-gnu",
+  "manifest": "desktop/Cargo.toml",
+  "cargo_lock_sha256": "03109acacdff569111fda805fbf79fedc15c8c0e7f72a76823f7886235471319",
+  "command": "cargo test --locked --no-fail-fast --manifest-path desktop/Cargo.toml --target x86_64-pc-windows-gnu -j 2 -p oms -p market-data -p hft-app --all-targets -- --test-threads=1",
+  "prebuild_command": "cargo build --locked --manifest-path desktop/Cargo.toml --target x86_64-pc-windows-gnu -j 2 -p oms --bin crash_test_helper --features test-barrier",
+  "build_command": "cargo build --locked --manifest-path desktop/Cargo.toml --target x86_64-pc-windows-gnu -j 2 -p hft-app -p desktop-ui",
+  "build_exit_code": 0,
+  "build_duration": "6m 11s",
+  "helper_build_duration": "1m 01s",
+  "exit_code": 0,
+  "total_passed": 249,
+  "total_failed": 0,
+  "total_ignored": 0,
+  "total_duration": "10m 45s",
+  "recorded_at_utc": "2026-12-22T08:47:51.3051899Z",
+  "crates": {
+    "hft-app": {
+      "lib_passed": 49,
+      "lib_failed": 0,
+      "lib_duration_seconds": 34.02,
+      "bin_passed": 2,
+      "bin_failed": 0,
+      "bin_duration_seconds": 0.13,
+      "integration_tests": {
+        "emergency_interlock": {
+          "passed": 1,
+          "failed": 0,
+          "duration_seconds": 0.06
+        }
+      },
+      "key_tests": [
+        "tests::invalid_normalized_feed_data_suspends_supervisor",
+        "tests::recovered_active_entries_are_durably_canceled_before_restart",
+        "tests::supervised_lifecycle_requires_feed_and_explicit_recovery",
+        "cli_persists_emergency_while_account_owner_is_active"
+      ]
+    },
+    "market-data": {
+      "lib_passed": 120,
+      "lib_failed": 0,
+      "lib_duration_seconds": 0.07
+    },
+    "oms": {
+      "lib_passed": 77,
+      "lib_failed": 0,
+      "lib_duration_seconds": 3.56,
+      "key_tests": [
+        "tests::crash_after_commit_preserves_exactly_once_effects",
+        "tests::crash_recovery_process_termination_no_partial_fill",
+        "tests::versioned_fee_survives_both_crash_barriers"
+      ]
+    }
+  },
+  "security_audit": {
+    "advisory_snapshot_sha256": "e794591a53abce8da52228cae0ca136ddb8e194a1c2f2e126a25266ea91064b6",
+    "lock_packages": 449,
+    "registry_packages": 439,
+    "snapshot_advisories": 1643,
+    "target_resolved_findings": 0,
+    "off_target_informational_findings": 4,
+    "unsupported_ranges": 0,
+    "classification": "PRELIMINARY_REVIEW_REQUIRED"
+  },
+  "fix_applied": "desktop/src/hft-app/tests/emergency_interlock.rs:12 changed fs::create_dir(&dir) to fs::create_dir_all(&dir) so fresh CI checkouts without gitignored desktop/verify/ succeed.",
+  "notes": "Cloud CI evidence only; native Windows GUI/Win+L acceptance remains an owner-side gate. Sibling branch feat/t09-supervisor-t07-feed (c8b4b0e3, run 50828650308) remains separate and unmerged pending owner reconciliation decision."
+}

@@ -45,11 +45,11 @@ pub mod authenticated_control;
 
 use core_types::{Money, Price, Qty, Side};
 use market_data::{
-    compute_book_analytics, BookAnalytics as MarketBookAnalytics, BoundedPriceHistory,
+    compute_book_analytics, AppliedKind, BookAnalytics as MarketBookAnalytics, BoundedPriceHistory,
     BoundedUpdateRate, InstrumentId, InstrumentMetadata, InstrumentRegistry, MarkQuality, MarketDataConfig,
     Normalizer, PriceLevelInput, RawDelta, RawInstrumentMetadata, RawSnapshot, RawTrade,
     SourceClass, SourceEvent, StreamId, StreamStateView, HARD_MAX_MARK_AGE_MS,
-    MAX_INSTRUMENTS,
+    FeedAction, FeedEvent, FeedFailure, FeedStatus, FeedSupervisor, MAX_INSTRUMENTS,
 };
 use oms::ledger::{
     FinancialSummary, PositionValuation, PositionValuationState, ValuedFinancialSummary,
@@ -798,6 +798,7 @@ pub enum ControlEventKind {
     EmergencyLockEngaged,
     ReduceOnlyExitSubmitted,
     EmergencyUnlocked,
+    MarketFeedAction,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -808,6 +809,8 @@ pub struct ControlEvent {
     pub title: String,
     pub detail: Option<String>,
     pub critical: bool,
+    #[serde(default)]
+    pub feed_action: Option<FeedAction>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -957,6 +960,23 @@ pub enum ControlCommand {
     PauseSimulation,
     ResumeSimulation,
     StopSimulation,
+    StartSupervisedSimulation {
+        stream_id: String,
+        instrument_id: String,
+    },
+    StartMarketFeed {
+        stream_id: String,
+        instrument_id: String,
+    },
+    StopMarketFeed,
+    PollMarketFeed {
+        jitter_ms: u64,
+    },
+    MarketFeedTransportEvent {
+        generation: u64,
+        event: FeedTransportEvent,
+        jitter_ms: u64,
+    },
     EngageEmergencyLock,
     /// Cancel an active paper order through the OMS. Terminal or unknown
     /// orders are rejected by the OMS; reservation release is OMS-owned.
@@ -1016,10 +1036,24 @@ pub enum ControlCommand {
     Replay(ReplayCommand),
 }
 
+/// Transport callbacks accepted from a local read-only feed adapter.
+/// Validated books are never caller-supplied; they enter through the normalizer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeedTransportEvent {
+    Connected,
+    MarketEligible(bool),
+    Heartbeat,
+    Failed(FeedFailure),
+}
+
 #[derive(Debug)]
 pub enum ControlResponse {
     Snapshot(AccountSnapshot),
     Session(SessionState),
+    MarketFeed {
+        status: FeedStatus,
+        action: FeedAction,
+    },
     SimulationStarted {
         session: SessionState,
         snapshot: AccountSnapshot,
@@ -1075,6 +1109,11 @@ pub struct ControlService {
     config: AppConfig,
     oms: OrderManager,
     session: SessionState,
+    /// Connection lifecycle only; all account and risk state remains in OMS.
+    feed: FeedSupervisor,
+    feed_required: bool,
+    supervised_session: bool,
+    feed_binding: Option<(String, String)>,
     emergency_reconciled: bool,
     /// Bounded offline market state (W11 normalizer, validated-metadata
     /// mode). Empty/no marks at open; never seeded with a demo mark.
@@ -1133,6 +1172,10 @@ impl ControlService {
             config,
             oms,
             session: SessionState::new(session_id128),
+            feed: FeedSupervisor::new(),
+            feed_required: false,
+            supervised_session: false,
+            feed_binding: None,
             emergency_reconciled: false,
             normalizer,
             market_observations: HashMap::new(),
@@ -1150,6 +1193,9 @@ impl ControlService {
         };
 
         svc.reconcile_emergency(current_timestamp_ms())?;
+        if !svc.oms.is_recovery_blocked() && !svc.emergency_locked() {
+            svc.cancel_active_entries(current_timestamp_ms())?;
+        }
         svc.sync_session_gate();
         Ok(svc)
     }
@@ -1240,6 +1286,32 @@ impl ControlService {
         critical: bool,
         now_ms: u64,
     ) {
+        self.push_activity_with_feed_action(kind, title, detail, critical, now_ms, None);
+    }
+
+    fn push_feed_action(&mut self, action: FeedAction, now_ms: u64) {
+        if action == FeedAction::None {
+            return;
+        }
+        self.push_activity_with_feed_action(
+            ControlEventKind::MarketFeedAction,
+            "Market feed action".to_string(),
+            Some(format!("status={:?}", self.feed.status())),
+            false,
+            now_ms,
+            Some(action),
+        );
+    }
+
+    fn push_activity_with_feed_action(
+        &mut self,
+        kind: ControlEventKind,
+        title: String,
+        detail: Option<String>,
+        critical: bool,
+        now_ms: u64,
+        feed_action: Option<FeedAction>,
+    ) {
         self.event_sequence += 1;
         self.generation += 1;
         self.last_update_ms = now_ms;
@@ -1250,6 +1322,7 @@ impl ControlService {
             title,
             detail,
             critical,
+            feed_action,
         };
         if self.activity.len() >= MAX_ACTIVITY_EVENTS {
             self.activity.pop_front();
@@ -1515,13 +1588,73 @@ impl ControlService {
         Ok(())
     }
 
+    fn cancel_active_entries(&mut self, now_ms: u64) -> Result<(), AppError> {
+        let active_entries = self
+            .oms
+            .orders_sorted()
+            .into_iter()
+            .filter(|order| order.side == Side::Buy && order.state.is_active())
+            .map(|order| order.order_id)
+            .collect::<Vec<_>>();
+        for order_id in active_entries {
+            if let Err(error) = self.oms.cancel_order(order_id, now_ms.saturating_mul(1_000_000)) {
+                self.engage_emergency_lock(now_ms)?;
+                return Err(error.into());
+            }
+        }
+        Ok(())
+    }
+
+    fn reset_feed_market(&mut self, now_ms: u64) {
+        if let Some((stream_id, instrument_id)) = self.feed_binding.as_ref() {
+            if self.normalizer.reset_stream(stream_id, instrument_id) {
+                self.market_observations.remove(instrument_id);
+                self.market_generation = self.market_generation.saturating_add(1);
+                self.push_activity(
+                    ControlEventKind::MarksUpdated,
+                    "Feed generation invalidated".to_string(),
+                    Some(format!("stream={stream_id} instrument={instrument_id}")),
+                    false,
+                    now_ms,
+                );
+            }
+        }
+    }
+
+    fn apply_feed_action(&mut self, action: FeedAction, now_ms: u64) -> Result<(), AppError> {
+        if matches!(action, FeedAction::DisconnectAndReset { .. }) {
+            self.reset_feed_market(now_ms);
+            if self.session.status == SessionStatus::Running {
+                self.pause_simulation(now_ms)?;
+            } else {
+                self.cancel_active_entries(now_ms)?;
+            }
+        }
+        self.push_feed_action(action, now_ms);
+        Ok(())
+    }
+
+    fn watchdog_market_feed(&mut self, now_ms: u64) -> Result<(), AppError> {
+        if self.feed_required {
+            let action = self.feed.poll(now_ms, 0);
+            self.apply_feed_action(action, now_ms)?;
+        }
+        Ok(())
+    }
+
     fn start_simulation(&mut self, now_ms: u64) -> Result<ControlResponse, AppError> {
         if self.emergency_locked() {
             return Err(AppError::EmergencyLock);
         }
         self.check_not_blocked()?;
+        if self.feed_required && !self.feed.book_ready_at(now_ms) {
+            return Err(AppError::InvalidTransition(
+                "start requires a fresh validated market feed".to_string(),
+            ));
+        }
         self.transition(SessionStatus::Starting, None)?;
         self.transition(SessionStatus::Running, None)?;
+        self.supervised_session = self.feed_required;
         self.push_activity(
             ControlEventKind::SimulationStarted,
             "Simulation started".to_string(),
@@ -1537,6 +1670,7 @@ impl ControlService {
 
     fn pause_simulation(&mut self, now_ms: u64) -> Result<ControlResponse, AppError> {
         self.transition(SessionStatus::Paused, None)?;
+        self.cancel_active_entries(now_ms)?;
         self.push_activity(
             ControlEventKind::SimulationPaused,
             "Simulation paused".to_string(),
@@ -1556,6 +1690,11 @@ impl ControlService {
         if self.emergency_locked() {
             return Err(AppError::EmergencyLock);
         }
+        if (self.supervised_session || self.feed_required) && !self.feed.book_ready_at(now_ms) {
+            return Err(AppError::InvalidTransition(
+                "supervised resume requires an explicitly recovered fresh feed".to_string(),
+            ));
+        }
         self.transition(SessionStatus::Running, None)?;
         self.push_activity(
             ControlEventKind::SimulationResumed,
@@ -1571,6 +1710,11 @@ impl ControlService {
     }
 
     fn stop_simulation(&mut self, now_ms: u64) -> Result<ControlResponse, AppError> {
+        self.cancel_active_entries(now_ms)?;
+        if self.feed_required {
+            let action = self.feed.stop();
+            self.apply_feed_action(action, now_ms)?;
+        }
         match self.session.status {
             SessionStatus::Idle => Ok(ControlResponse::SimulationStopped {
                 session: self.session.clone(),
@@ -1590,6 +1734,7 @@ impl ControlService {
                     false,
                     now_ms,
                 );
+                self.supervised_session = false;
                 Ok(ControlResponse::SimulationStopped {
                     session: self.session.clone(),
                     snapshot: self.account_snapshot(now_ms),
@@ -1624,6 +1769,10 @@ impl ControlService {
             }
         };
         engage_emergency_lock(Path::new(&self.config.emergency_lock_path))?;
+        if self.feed_required {
+            let action = self.feed.stop();
+            self.apply_feed_action(action, now_ms)?;
+        }
         self.emergency_reconciled = true;
         self.push_activity(
             ControlEventKind::EmergencyLockEngaged,
@@ -1890,7 +2039,7 @@ impl ControlService {
         let mut applied = 0;
         for event in events {
             match self.normalizer.normalize(event.clone(), now_ms) {
-                Ok(_) => {
+                Ok(outcome) => {
                     self.commit_bindings_for(std::slice::from_ref(&event));
                     self.record_market_observation(&event);
                     if applied == 0 {
@@ -1898,10 +2047,45 @@ impl ControlService {
                     }
                     applied += 1;
                     self.observe_validated_marks_after_apply(now_ms)?;
+                    if self.feed_required
+                        && self.feed_binding.as_ref().is_some_and(|(stream, instrument)| {
+                            stream == event.stream_id().as_str()
+                                && instrument == event.instrument_id().as_str()
+                        })
+                    {
+                        let source_age_ms =
+                            now_ms.saturating_sub(event.source_time_ms());
+                        if matches!(outcome.kind, AppliedKind::Snapshot | AppliedKind::Delta) {
+                            let action = self.feed.event(
+                                self.feed.generation(),
+                                FeedEvent::ValidatedBook {
+                                    full_snapshot: outcome.kind == AppliedKind::Snapshot,
+                                    source_age_ms,
+                                },
+                                now_ms,
+                                0,
+                            );
+                            self.apply_feed_action(action, now_ms)?;
+                        }
+                    }
                 }
                 Err(err) => {
                     let gap_invalidated =
                         matches!(err, market_data::MarketDataError::SequenceGap { .. });
+                    if self.feed_required
+                        && self.feed_binding.as_ref().is_some_and(|(stream, instrument)| {
+                            stream == event.stream_id().as_str()
+                                && instrument == event.instrument_id().as_str()
+                        })
+                    {
+                        let action = self.feed.event(
+                            self.feed.generation(),
+                            FeedEvent::Failed(FeedFailure::InvalidMarketData),
+                            now_ms,
+                            0,
+                        );
+                        self.apply_feed_action(action, now_ms)?;
+                    }
                     if gap_invalidated {
                         self.market_observations.remove(event.instrument_id().as_str());
                     }
@@ -2499,6 +2683,8 @@ impl ControlService {
         if self.replay.is_some() && matches!(
             &command,
             ControlCommand::StartSimulation
+                | ControlCommand::StartSupervisedSimulation { .. }
+                | ControlCommand::StartMarketFeed { .. }
                 | ControlCommand::ResumeSimulation
                 | ControlCommand::SubmitReduceOnlyExit { .. }
                 | ControlCommand::RunDemoScenario
@@ -2506,6 +2692,8 @@ impl ControlService {
                 | ControlCommand::TickSimulation { .. }
                 | ControlCommand::RegisterMarketInstrument { .. }
                 | ControlCommand::ApplyMarketEvents { .. }
+                | ControlCommand::MarketFeedTransportEvent { .. }
+                | ControlCommand::PollMarketFeed { .. }
         ) {
             return Err(AppError::InvalidTransition(
                 "this replay is data-only; close it before using other paper or market inputs".into(),
@@ -2523,6 +2711,97 @@ impl ControlService {
             ControlCommand::PauseSimulation => self.pause_simulation(now_ms),
             ControlCommand::ResumeSimulation => self.resume_simulation(now_ms),
             ControlCommand::StopSimulation => self.stop_simulation(now_ms),
+            ControlCommand::StartSupervisedSimulation {
+                stream_id,
+                instrument_id,
+            } => {
+                if self.feed_binding.as_ref() != Some(&(stream_id, instrument_id)) {
+                    return Err(AppError::InvalidTransition(
+                        "supervised start requires the active feed binding".into(),
+                    ));
+                }
+                if !self.feed.book_ready_at(now_ms) {
+                    return Err(AppError::InvalidTransition(
+                        "supervised start requires a fresh validated book".into(),
+                    ));
+                }
+                self.feed_required = true;
+                let response = self.start_simulation(now_ms)?;
+                self.supervised_session = true;
+                Ok(response)
+            }
+            ControlCommand::StartMarketFeed {
+                stream_id,
+                instrument_id,
+            } => {
+                StreamId::new(&stream_id)?;
+                InstrumentId::new(&instrument_id)?;
+                if !matches!(
+                    self.session.status,
+                    SessionStatus::Idle | SessionStatus::Paused
+                ) {
+                    return Err(AppError::InvalidTransition(
+                        "market feed can only start while the paper session is idle or paused"
+                            .into(),
+                    ));
+                }
+                if self.feed_binding.as_ref().is_some_and(|binding| {
+                    binding != &(stream_id.clone(), instrument_id.clone())
+                }) {
+                    return Err(AppError::InvalidTransition(
+                        "stop the existing feed before changing its binding".into(),
+                    ));
+                }
+                self.feed_binding = Some((stream_id, instrument_id));
+                self.feed_required = true;
+                let action = self.feed.start(now_ms);
+                self.apply_feed_action(action, now_ms)?;
+                Ok(ControlResponse::MarketFeed {
+                    status: self.feed.status(),
+                    action,
+                })
+            }
+            ControlCommand::StopMarketFeed => {
+                if self.session.status == SessionStatus::Running {
+                    self.pause_simulation(now_ms)?;
+                }
+                let action = self.feed.stop();
+                self.apply_feed_action(action, now_ms)?;
+                self.feed_binding = None;
+                self.feed_required = false;
+                Ok(ControlResponse::MarketFeed {
+                    status: self.feed.status(),
+                    action,
+                })
+            }
+            ControlCommand::PollMarketFeed { jitter_ms } => {
+                let action = self.feed.poll(now_ms, jitter_ms);
+                self.apply_feed_action(action, now_ms)?;
+                Ok(ControlResponse::MarketFeed {
+                    status: self.feed.status(),
+                    action,
+                })
+            }
+            ControlCommand::MarketFeedTransportEvent {
+                generation,
+                event,
+                jitter_ms,
+            } => {
+                let event = match event {
+                    FeedTransportEvent::Connected => FeedEvent::Connected,
+                    FeedTransportEvent::MarketEligible(eligible) => {
+                        FeedEvent::MarketEligible(eligible)
+                    }
+                    FeedTransportEvent::Heartbeat => FeedEvent::Heartbeat,
+                    FeedTransportEvent::Failed(failure) => FeedEvent::Failed(failure),
+                };
+                let action = self.feed.event(generation, event, now_ms, jitter_ms);
+                self.apply_feed_action(action, now_ms)?;
+                Ok(ControlResponse::MarketFeed {
+                    status: self.feed.status(),
+                    action,
+                })
+            }
             ControlCommand::EngageEmergencyLock => self.engage_emergency_lock(now_ms),
             ControlCommand::CancelOrder { order_id } => self.cancel_order(order_id, now_ms),
             ControlCommand::SubmitReduceOnlyExit { idempotency_key, symbol, price, qty } => {
@@ -2695,6 +2974,7 @@ pub fn spawn_control_service(config: AppConfig) -> Result<SpawnedControlService,
                     // On failure leave reconciliation pending. Commands surface the
                     // same error, and the journal interlock still gates admission.
                     let _ = svc.reconcile_emergency(current_timestamp_ms());
+                    svc.watchdog_market_feed(current_timestamp_ms())?;
                 }
             }
         }
@@ -2764,6 +3044,78 @@ mod tests {
             asks: Vec::new(),
             last_trade: None,
         })
+    }
+
+    fn start_fake_market_feed(
+        service: &mut ControlService,
+        stream_id: &str,
+        instrument_id: &str,
+        now_ms: u64,
+    ) -> u64 {
+        let response = service
+            .handle_command(
+                ControlCommand::StartMarketFeed {
+                    stream_id: stream_id.to_string(),
+                    instrument_id: instrument_id.to_string(),
+                },
+                now_ms,
+            )
+            .unwrap();
+        let generation = match response {
+            ControlResponse::MarketFeed {
+                action: FeedAction::Authorize { generation },
+                ..
+            } => generation,
+            other => panic!("expected feed authorization, got {:?}", std::mem::discriminant(&other)),
+        };
+        service
+            .handle_command(
+                ControlCommand::RegisterMarketInstrument {
+                    metadata: offline_metadata(instrument_id),
+                },
+                now_ms,
+            )
+            .unwrap();
+        service
+            .handle_command(
+                ControlCommand::MarketFeedTransportEvent {
+                    generation,
+                    event: FeedTransportEvent::Connected,
+                    jitter_ms: 0,
+                },
+                now_ms,
+            )
+            .unwrap();
+        service
+            .handle_command(
+                ControlCommand::MarketFeedTransportEvent {
+                    generation,
+                    event: FeedTransportEvent::MarketEligible(true),
+                    jitter_ms: 0,
+                },
+                now_ms,
+            )
+            .unwrap();
+        let mut snapshot = offline_snapshot(stream_id, instrument_id, now_ms, 10_000);
+        if let SourceEvent::Snapshot(snapshot) = &mut snapshot {
+            snapshot.asks.push(PriceLevelInput {
+                price_paise: 10_100,
+                qty_shares: 100,
+            });
+        }
+        service
+            .handle_command(
+                ControlCommand::ApplyMarketEvents {
+                    events: vec![snapshot],
+                },
+                now_ms,
+            )
+            .unwrap();
+        assert_eq!(
+            service.feed.status(),
+            FeedStatus::BookReady { generation }
+        );
+        generation
     }
 
     #[test]
@@ -3061,6 +3413,192 @@ mod tests {
         assert!(svc
             .handle_command(ControlCommand::StopSimulation, now)
             .is_ok());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn supervised_lifecycle_requires_feed_and_explicit_recovery() {
+        let dir = test_dir("supervised-recovery");
+        let now = current_timestamp_ms();
+        let mut service = ControlService::open(test_config(&dir)).unwrap();
+        assert!(service
+            .handle_command(
+                ControlCommand::StartSupervisedSimulation {
+                    stream_id: "paper-feed".into(),
+                    instrument_id: "TCS".into(),
+                },
+                now,
+            )
+            .is_err());
+
+        let generation = start_fake_market_feed(&mut service, "paper-feed", "TCS", now);
+        service
+            .handle_command(
+                ControlCommand::StartSupervisedSimulation {
+                    stream_id: "paper-feed".into(),
+                    instrument_id: "TCS".into(),
+                },
+                now,
+            )
+            .unwrap();
+        assert_eq!(service.session.status, SessionStatus::Running);
+
+        let stale_at = now + market_data::BOOK_FRESHNESS_MS;
+        let stale = service
+            .handle_command(
+                ControlCommand::PollMarketFeed { jitter_ms: 0 },
+                stale_at,
+            )
+            .unwrap();
+        assert!(matches!(
+            stale,
+            ControlResponse::MarketFeed {
+                action: FeedAction::DisconnectAndReset { generation: g },
+                ..
+            } if g == generation
+        ));
+        assert_eq!(service.session.status, SessionStatus::Paused);
+        assert_eq!(service.normalizer.stream_state("paper-feed", "TCS"), StreamStateView::InvalidatedReset);
+
+        let retry_at = stale_at + 1_000;
+        let retry = service
+            .handle_command(
+                ControlCommand::PollMarketFeed { jitter_ms: 0 },
+                retry_at,
+            )
+            .unwrap();
+        let recovered_generation = match retry {
+            ControlResponse::MarketFeed {
+                action: FeedAction::Authorize { generation },
+                ..
+            } => generation,
+            other => panic!("expected explicit reauthorization action, got {:?}", std::mem::discriminant(&other)),
+        };
+        for event in [
+            FeedTransportEvent::Connected,
+            FeedTransportEvent::MarketEligible(true),
+        ] {
+            service
+                .handle_command(
+                    ControlCommand::MarketFeedTransportEvent {
+                        generation: recovered_generation,
+                        event,
+                        jitter_ms: 0,
+                    },
+                    retry_at,
+                )
+                .unwrap();
+        }
+        let mut recovered = offline_snapshot(
+            "paper-feed",
+            "TCS",
+            retry_at + 1,
+            10_000,
+        );
+        if let SourceEvent::Snapshot(snapshot) = &mut recovered {
+            snapshot.asks.push(PriceLevelInput {
+                price_paise: 10_100,
+                qty_shares: 100,
+            });
+        }
+        service
+            .handle_command(
+                ControlCommand::ApplyMarketEvents {
+                    events: vec![recovered],
+                },
+                retry_at + 1,
+            )
+            .unwrap();
+        assert!(matches!(
+            service.feed.status(),
+            FeedStatus::BookReady { generation } if generation == recovered_generation
+        ));
+        service
+            .handle_command(ControlCommand::ResumeSimulation, retry_at + 1)
+            .unwrap();
+        assert_eq!(service.session.status, SessionStatus::Running);
+        service
+            .handle_command(ControlCommand::StopSimulation, retry_at + 1)
+            .unwrap();
+        assert_eq!(service.session.status, SessionStatus::Idle);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn invalid_normalized_feed_data_suspends_supervisor() {
+        let dir = test_dir("supervised-invalid-feed");
+        let now = current_timestamp_ms();
+        let mut service = ControlService::open(test_config(&dir)).unwrap();
+        start_fake_market_feed(&mut service, "paper-feed", "INFY", now);
+        service
+            .handle_command(
+                ControlCommand::StartSupervisedSimulation {
+                    stream_id: "paper-feed".into(),
+                    instrument_id: "INFY".into(),
+                },
+                now,
+            )
+            .unwrap();
+        let mut invalid = offline_snapshot("paper-feed", "INFY", now + 1, 10_000);
+        if let SourceEvent::Snapshot(snapshot) = &mut invalid {
+            snapshot.source_class = SourceClass::UnknownSource;
+        }
+        assert!(service
+            .handle_command(
+                ControlCommand::ApplyMarketEvents {
+                    events: vec![invalid],
+                },
+                now + 1,
+            )
+            .is_err());
+        assert_eq!(service.session.status, SessionStatus::Paused);
+        assert!(matches!(
+            service.feed.status(),
+            FeedStatus::Waiting { .. }
+        ));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recovered_active_entries_are_durably_canceled_before_restart() {
+        let dir = test_dir("supervised-restart-cancel");
+        let config = test_config(&dir);
+        let now = current_timestamp_ms();
+        let order_id;
+        {
+            let mut service = ControlService::open(config.clone()).unwrap();
+            start_fake_market_feed(&mut service, "paper-feed", "WIPRO", now);
+            service
+                .handle_command(
+                    ControlCommand::StartSupervisedSimulation {
+                        stream_id: "paper-feed".into(),
+                        instrument_id: "WIPRO".into(),
+                    },
+                    now,
+                )
+                .unwrap();
+            order_id = service
+                .oms
+                .submit_order_validated(
+                    "supervised-restart-order",
+                    "WIPRO".into(),
+                    Side::Buy,
+                    Price(10_000),
+                    Qty(10),
+                    service.oms.simulator_clock(),
+                    &service.normalizer,
+                    &service.mark_bindings,
+                    now,
+                )
+                .unwrap();
+            assert!(service.oms.get_order(order_id).unwrap().state.is_active());
+        }
+        let service = ControlService::open(config).unwrap();
+        assert_eq!(
+            service.oms.get_order(order_id).unwrap().state,
+            OrderState::Canceled
+        );
+        assert_eq!(service.session.status, SessionStatus::Idle);
         let _ = fs::remove_dir_all(&dir);
     }
 
