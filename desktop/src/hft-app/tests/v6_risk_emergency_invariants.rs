@@ -195,9 +195,10 @@ fn emergency_latch_blocks_admission_cancels_on_drain_and_persists_across_reopen(
     // Resume refused while emergency latch is set.
     assert!(svc.supervisor_resume(1_050, &|| true, false).is_err());
 
-    // Stop & drain cancels active resting order cleanly while keeping emergency lock.
+    // EngageEmergencyLock already invokes oms.emergency_stop immediately, canceling
+    // the resting order before drain runs; supervisor_stop_and_drain returns cleanly to Idle.
     let drained = svc.supervisor_stop_and_drain(1_060).unwrap();
-    assert_eq!(drained.canceled_order_ids.len(), 1);
+    assert_eq!(drained.canceled_order_ids.len(), 0);
     assert_eq!(drained.session_status, SessionStatus::Idle);
 
     drop(svc);
