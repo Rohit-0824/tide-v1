@@ -22,7 +22,7 @@ All mandatory core/release gates are open until individually evidenced. Optional
 
 ## Tide V1 Master Mission (M00–M47) Reconciliation
 
-Reconciliation date: 2026-12-21. Maps the Tide V1 Master Mission roadmap (Phases A–F, M00–M47) onto existing Tide V5 stages (A–M) and `EXECUTION_STATE.json` `release_goal_queue` missions (R01–R18) without discarding prior work or evidence.
+Reconciliation date: 2026-12-22 (`main` @ `1de6ee22`). **Current authoritative Wave 5 reconciliation:** see [`FINAL_ACCEPTANCE_REPORT.md`](FINAL_ACCEPTANCE_REPORT.md) and `EXECUTION_STATE.json` (`430` cloud tests + `7/7` installer fixture tests passing; overall release readiness `PARTIAL` pending owner-side native GUI, `Win+L`, Authenticode signing, clean-machine install/rollback, and real NSE dataset gates). The historical 2026-12-21 snapshot table is retained below for provenance.
 
 | Phase | V1 Mission IDs | V5 Stage / BUILD | R01–R18 Mapping | Status / Evidence |
 |---|---|---|---|---|

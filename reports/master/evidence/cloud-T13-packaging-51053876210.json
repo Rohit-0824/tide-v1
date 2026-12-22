@@ -1,0 +1,64 @@
+{
+  "mission": "T13 / R15 / R17 (Wave 5 — Windows GNU Unsigned Release Packaging + Release perf_bench)",
+  "status": "UNSIGNED_CANDIDATE",
+  "release_accepted": false,
+  "signing_status": "UNSIGNED_PENDING_OWNER_AUTHENTICODE",
+  "run_id": 51053876210,
+  "url": "https://github.com/Rohit-0824/tide-v1/actions/runs/51053876210",
+  "prior_attempts": [
+    {
+      "run_id": 51034627469,
+      "conclusion": "failure",
+      "reason": "False positive marker scan matched unconditional JournalError::Barrier* Display strings outside #[cfg(feature = \"test-barrier\")]. Fixed in PR #13 (12cc967). perf_bench recorded p50=122us, p95=190us, p99=292us, max=596us."
+    },
+    {
+      "run_id": 51040657690,
+      "conclusion": "failure",
+      "reason": "Hardcoded synthetic session_id 123456789 rejected by checked i64 derived account_id guard (confirming release guard works). Fixed in PR #14 (1de6ee2) using verified test session_id 777."
+    }
+  ],
+  "version": "0.1.0-rc1",
+  "git_sha": "1de6ee22d4076195d74328fc417f86887ed16a01",
+  "target": "x86_64-pc-windows-gnu",
+  "cargo_lock_sha256": "03109acacdff569111fda805fbf79fedc15c8c0e7f72a76823f7886235471319",
+  "payload_manifest_sha256": "9bf3812e9410f874dfa818b7ba3f5b07d1f5f6957a2710e62da76856f54cf32d",
+  "installer_sha256": "b325e2101bf4880d68adc5bc3e6248ecf74ded97b71c2e13d1ac50577df4fea3",
+  "desktop_ui_exe_bytes": 37281586,
+  "desktop_ui_exe_sha256": "24a0c5429b0b185d0294f63a22af94f6a7dbba8e130a4733889235e5a5b99650",
+  "hft_app_exe_bytes": 7365655,
+  "hft_app_exe_sha256": "8a9ff72f9008f6d5977f879e24cb0395dfa5147435cc252495ac849d5e285937",
+  "bundled_runtime_dlls": [],
+  "dll_dependency_summary": "Pure Windows system DLLs only (0 MinGW runtime DLLs required).",
+  "zip_name": "Tide-0.1.0-rc1-windows-x86_64-gnu.zip",
+  "zip_size_bytes": 16362289,
+  "zip_sha256": "05f54c4eeb8379916ddcf198cdfe9b10b1e8706ebfdccbb7ddbe77ba6d67f218",
+  "artifacts": [
+    "tide-package-receipts-51053876210",
+    "tide-unsigned-candidate-51053876210"
+  ],
+  "startup_checks": {
+    "help_exit": 0,
+    "legacy_validate_config_exit": 0,
+    "desktop_validate_config_exit": 0,
+    "cargo_tree_no_test_barrier": true,
+    "barrier_ready_marker_absent": true
+  },
+  "fixture_tests": {
+    "passed": 7,
+    "total": 7
+  },
+  "perf_bench": {
+    "benchmark": "control_service_apply_market_events_synthetic",
+    "mode": "SIMULATION_ONLY",
+    "samples": 1000,
+    "p50_us": 203,
+    "p95_us": 264,
+    "p99_us": 470,
+    "max_us": 47952,
+    "target_p99_us": 10000,
+    "meets_10ms_p99_target": true,
+    "live_trading_enabled": false
+  },
+  "recorded_at_utc": "2026-12-22T12:25:33.4022250Z",
+  "notes": "Unsigned candidate only. Overall release remains PARTIAL pending owner Authenticode signing, native Windows GUI/replay walkthrough, Win+L session-lock test, and clean-machine install/upgrade/rollback verification."
+}
