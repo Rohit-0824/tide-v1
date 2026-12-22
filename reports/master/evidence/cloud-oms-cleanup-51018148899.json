@@ -1,0 +1,22 @@
+{
+  "mission": "Wave 5 — PR #7A Remove Obsolete OMS Helpers",
+  "status": "VERIFIED_CLOUD",
+  "run_id": 51018148899,
+  "url": "https://github.com/Rohit-0824/tide-v1/actions/runs/51018148899",
+  "branch": "chore/oms-remove-dead-matcher",
+  "pr_number": 7,
+  "git_sha": "2eaea6cc5d81ad200f59af07ff23733fd8be7626",
+  "target": "x86_64-pc-windows-gnu",
+  "manifest": "desktop/Cargo.toml",
+  "cargo_lock_sha256": "03109acacdff569111fda805fbf79fedc15c8c0e7f72a76823f7886235471319",
+  "command": "cargo test --locked --no-fail-fast --manifest-path desktop/Cargo.toml --target x86_64-pc-windows-gnu -j 2 -p oms --lib -- --test-threads=1",
+  "prebuild_command": "cargo build --locked --manifest-path desktop/Cargo.toml --target x86_64-pc-windows-gnu -j 2 -p oms --bin crash_test_helper --features test-barrier",
+  "helper_build_duration_seconds": 57.46,
+  "exit_code": 0,
+  "total_passed": 77,
+  "total_failed": 0,
+  "total_ignored": 0,
+  "oms_warnings": 0,
+  "recorded_at_utc": "2026-12-22T09:08:40.3949979Z",
+  "notes": "Removed dead OrderManager::match_order_against_book and ord_filled (-182 lines) extracted from feat/t09-supervisor-t07-feed; cleared all 9 oms compiler warnings with zero behavior change."
+}
