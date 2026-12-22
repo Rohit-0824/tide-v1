@@ -9,7 +9,7 @@ fn cli_persists_emergency_while_account_owner_is_active() {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap();
     let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
     let dir = workspace.join("verify").join(format!("emergency-{}-{unique}", std::process::id()));
-    fs::create_dir(&dir).unwrap();
+    fs::create_dir_all(&dir).unwrap();
     let journal = dir.join("journal.jsonl");
     let lock = dir.join("emergency.lock");
     let config = AppConfig {
