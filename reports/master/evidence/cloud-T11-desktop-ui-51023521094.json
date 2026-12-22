@@ -1,0 +1,30 @@
+{
+  "mission": "T11 / R13 (Wave 5 — Desktop Application Completion)",
+  "status": "CLOUD_VERIFIED",
+  "run_id": 51023521094,
+  "url": "https://github.com/Rohit-0824/tide-v1/actions/runs/51023521094",
+  "companion_hft_app_run_id": 51022304972,
+  "branch": "feat/t11-desktop-ui-parity",
+  "pr_number": 10,
+  "git_sha": "3833c3b4606ec708ca314e2fbbc9065aeac38301",
+  "target": "x86_64-pc-windows-gnu",
+  "manifest": "desktop/Cargo.toml",
+  "cargo_lock_sha256": "03109acacdff569111fda805fbf79fedc15c8c0e7f72a76823f7886235471319",
+  "command": "cargo test --locked --no-fail-fast --manifest-path desktop/Cargo.toml --target x86_64-pc-windows-gnu -j 2 -p desktop-ui --all-targets -- --test-threads=1",
+  "build_command": "cargo build --locked --manifest-path desktop/Cargo.toml --target x86_64-pc-windows-gnu -j 2 -p hft-app -p desktop-ui",
+  "build_exit_code": 0,
+  "exit_code": 0,
+  "desktop_ui_lib_passed": 32,
+  "desktop_ui_bin_passed": 1,
+  "hft_app_unchanged_from_51022304972_passed": 56,
+  "total_failed": 0,
+  "total_ignored": 0,
+  "recorded_at_utc": "2026-12-22T09:40:05.8323280Z",
+  "key_tests": [
+    "screens::tests::advanced_mode_and_connections_render_real_backend_state",
+    "screens::tests::emergency_recovery_shows_authoritative_counts_and_falls_back_when_absent",
+    "screens::tests::home_renders_generation_book_analytics_without_invented_bid_ask",
+    "replay_panel::tests::matching_replay_reply_clears_timeout_but_preserves_command_error"
+  ],
+  "notes": "Cloud CI verification only; native Windows GUI launch, visual walkthrough, and Win+L session-lock remain owner-side gates."
+}
