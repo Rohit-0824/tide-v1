@@ -12,8 +12,13 @@ pub enum FeePolicyVersion {
     #[serde(rename = "legacy-share-20-v1")]
     #[default]
     LegacyShare20V1,
-    /// Estimated intraday NSE cash-equity charges based on the published
-    /// Upstox schedule reviewed 2026-12-19. No broker contract-note validation.
+    /// Estimated intraday NSE cash-equity charges reviewed against primary sources
+    /// on 2026-12-22:
+    /// - `SEBI/HO/MRD/TPD-1/P/CIR/2024/92` & `NSE/FA/64232` (eff. 2024-10-01):
+    ///   `0.00297%` exchange transaction charge + `0.0001%` IPFT = `0.00307%` (`307` at `RATE_SCALE=10_000_000`).
+    /// - Finance Act (No. 2) 2024 & Finance Act 2026: equity intraday STT `0.025%` sell-side
+    ///   (and equity delivery `0.1%` both sides) remain unchanged; only F&O STT changed.
+    /// No broker contract-note validation is claimed.
     #[serde(rename = "nse-cash-intraday-estimate-2026-12-v1")]
     NseCashIntradayEstimate2026V1,
 }
@@ -349,5 +354,37 @@ mod tests {
             )
             .is_none());
         assert!(policy.buy_reservation(Price(i64::MAX), Qty(2)).is_none());
+    }
+
+    #[test]
+    fn brokerage_cap_boundary_and_split_partition_invariance() {
+        let policy = FeePolicyVersion::NseCashIntradayEstimate2026V1;
+        // Exact ₹20,000 turnover (2_000_000 paise) hits the ₹20 (2_000 paise) cap exactly
+        // at 0.1% (10_000 / 10_000_000).
+        let at_cap_base = policy
+            .cumulative_fee(
+                Side::Buy,
+                FeeProgress {
+                    executed_qty: Qty(200),
+                    turnover: Money(2_000_000),
+                },
+            )
+            .unwrap();
+        assert_eq!(at_cap_base.brokerage, Money(2000));
+        let above_cap = policy
+            .cumulative_fee(
+                Side::Buy,
+                FeeProgress {
+                    executed_qty: Qty(2_000),
+                    turnover: Money(20_000_000),
+                },
+            )
+            .unwrap();
+        assert_eq!(above_cap.brokerage, Money(2000));
+        // Arbitrary split-fill partitions of the same price/qty yield identical cumulative fees.
+        let single = fees_for(policy, Side::Sell, Price(12_345), &[100]).1;
+        for split in [&[1, 2, 3, 4, 90][..], &[33, 33, 34][..], &[50, 50][..]] {
+            assert_eq!(fees_for(policy, Side::Sell, Price(12_345), split).1, single);
+        }
     }
 }
