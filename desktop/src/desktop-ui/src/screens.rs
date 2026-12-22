@@ -67,14 +67,16 @@ pub fn render_home(
     }
     financial_value(ui, tokens, "Reserved funds", snap.reserved_funds);
     ui.add_space(8.0);
-    status_indicator(ui, tokens, StatusKind::Info, &format!("Session: {:?}", snap.session_state));
-    status_indicator(ui, tokens, StatusKind::Info, &format!("Storage: {:?}", snap.storage_health));
-    let feed_label = if snap.feed_status.is_empty() {
-        "Unavailable"
-    } else {
-        snap.feed_status.as_str()
-    };
-    status_indicator(ui, tokens, StatusKind::Info, &format!("Feed: {feed_label}"));
+    ui.horizontal_wrapped(|ui| {
+        status_indicator(ui, tokens, StatusKind::Info, &format!("Session: {:?}", snap.session_state));
+        status_indicator(ui, tokens, StatusKind::Info, &format!("Storage: {:?}", snap.storage_health));
+        let feed_label = if snap.feed_status.is_empty() {
+            "Unavailable"
+        } else {
+            snap.feed_status.as_str()
+        };
+        status_indicator(ui, tokens, StatusKind::Info, &format!("Feed: {feed_label}"));
+    });
     ui.add_space(8.0);
     render_market_visual(ui, tokens, market);
     render_market_status(ui, tokens, market);
