@@ -13,7 +13,7 @@ const MAX_LINE_BYTES: usize = 256;
 pub const MAX_TAPE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_TAPE_ROWS: u64 = 1_000_000;
 const MAX_EQUAL_TIME_ROWS: usize = 1024;
-const MAX_RECORDED_MS: u64 = 4_000_000_000_000;
+pub(crate) const MAX_RECORDED_MS: u64 = 4_000_000_000_000;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ReplayError {
@@ -66,7 +66,7 @@ pub struct ReplaySessionWindow {
     pub verified_open_session: bool,
 }
 impl ReplaySessionWindow {
-    fn validate(&self) -> Result<(), ReplayError> {
+    pub(crate) fn validate(&self) -> Result<(), ReplayError> {
         if self.calendar_version.is_empty()
             || self.calendar_version.len() > 128
             || self.open_ms >= self.entry_cutoff_ms
