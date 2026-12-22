@@ -5,6 +5,7 @@ Sanitized historical receipts live under `reports/master/evidence/`. **Historica
 ## Cloud CI verification (active on `Rohit-0824/tide-v1`)
 | Receipt / Run | Scope / Result | Classification |
 |---|---|---|
+| `cloud-T12-security-perf-51026551289.json` ([run 51026551289](https://github.com/Rohit-0824/tide-v1/actions/runs/51026551289)) | `feat/t12-security-reliability-perf` @ `778f5f1e`: single-revision **all 9 crates 390/390** (`crash_test_helper` built), RustSec **0** target findings, static unsafe/live-route clean | CLOUD_VERIFIED_T12 |
 | `cloud-T11-desktop-ui-51023521094.json` ([run 51023521094](https://github.com/Rohit-0824/tide-v1/actions/runs/51023521094)) | `feat/t11-desktop-ui-parity` @ `3833c3b4`: `desktop-ui` **32/32** lib + **1/1** bin + `hft-app`/`desktop-ui` build PASSED (`hft-app` 56/56 on `51022304972`) | CLOUD_VERIFIED_T11 |
 | `cloud-T10-agents-51020231964.json` ([run 51020231964](https://github.com/Rohit-0824/tide-v1/actions/runs/51020231964)) | `feat/t10-strategy-research-ci` @ `264be1c2`: `lab` **22/22** (12 lib + 10 replay), built `agents.exe` (`2d453959...`), Python `agents` **7/7** (determinism, `SIMULATION_ONLY`, `UNQUALIFIED`, leakage rejection) | CLOUD_VERIFIED_T10_INFRA |
 | `cloud-T09-reconciled-51019128995.json` ([run 51019128995](https://github.com/Rohit-0824/tide-v1/actions/runs/51019128995)) | `feat/t09-reconcile-supervisor-api` @ `f3e531e7`: `hft-app` **56/56** (53 lib incl. 4 supervisor tests + 2 bin + 1 `emergency_interlock`) | CLOUD_VERIFIED_T09 |
