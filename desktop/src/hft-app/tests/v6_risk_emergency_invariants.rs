@@ -3,13 +3,12 @@
 
 use core_types::{Price, Qty, Side};
 use hft_app::{
-    AppConfig, ControlCommand, ControlResponse, ControlService, PaperOrderIntent,
+    AppConfig, ControlCommand, ControlResponse, ControlService, PaperOrderIntent, SessionStatus,
 };
 use market_data::{
     FeedAction, FeedStatus, InstrumentId, PriceLevelInput, RawInstrumentMetadata, RawSnapshot,
     SourceClass, SourceEvent, StreamId,
 };
-use risk_engine::SessionStatus;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
