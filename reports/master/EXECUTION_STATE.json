@@ -1,8 +1,8 @@
 {
   "mission": "TIDE_MASTER_V5",
-  "updated": "2026-12-21",
-  "revision": "1c5c2087f387e4aeddfcc7c78eead83aef73f379",
-  "working_tree": "CLOUD_VERIFIED_T08 on feat/t08-market-aware-matcher (151/151 passed at single revision 43f3b9af)",
+  "updated": "2026-12-22",
+  "revision": "1de6ee22d4076195d74328fc417f86887ed16a01",
+  "working_tree": "WAVE5_CLOUD_COMPLETE_PENDING_OWNER_GATES (T10-T14 reconciled; unsigned candidate 0.1.0-rc1 built at run 51053876210)",
   "commander_model": "Antigravity Commander (Gemini Neon High)",
   "worker_receipts": [
     {"task": "W-FEE-CONTRACT", "model": "opencode/deepseek-v4.1-flash-free", "status": "BLOCKED_QUOTA", "session": "ses_d715aedaeffeNyJpipBluCAwIq"},
@@ -205,10 +205,10 @@
     {"id":"R12","gates":"G/H (BUILD 06/12)","priority":3,"depends_on":["R10","R11"],"owner":"Commander","resources":"guarded Rust/local Python; offline approved datasets","acceptance":"Approved strategy automation reproducible, no external paid service, fail-closed if unqualified","verification":"guarded lab agents and strategy integration; frozen candidate/holdout tests","evidence":"historical agents evaluator and experiment receipts; no current production automation qualification","next":"Integrate only approved rules into the supervised risk and OMS path."},
     {"id":"R13","gates":"I (BUILD 07/11)","priority":3,"depends_on":["R04","R05","R10"],"owner":"Commander","resources":"cloud Rust CI + owner-side native GUI","acceptance":"Six views, local auth, real backend values, cold start/losing run/stop/restart/backup/recovery","verification":"cloud run 51023521094 (desktop-ui 32 lib + 1 bin + build) + 51022304972 (hft-app 56/56); native GUI walkthrough pending owner","evidence":"CLOUD_VERIFIED_UI_PARITY (cloud-T11-desktop-ui-51023521094.json): authoritative AccountSnapshot::feed_status on Trading Desk & Connections, real emergency recovery counts/exposure, real advanced mode diagnostics, honest Unavailable labels. Native Windows GUI launch remains owner-side gate.","next":"Complete native GUI and replay fixture walkthrough on T13 candidate."},
     {"id":"R14","gates":"J (BUILD 08/10)","priority":2,"depends_on":["R07"],"owner":"Commander","resources":"light mocked Python, cloud Rust CI; actual feed requires owner authorization","acceptance":"Read-only transport, bounded reconnect, stale/disconnected states and no order route","verification":"runs 50765041910 (feed 10/10) and 50762458755 (market-data 120/120 incl. 11/11 feed_supervisor)","evidence":"CLOUD_VERIFIED_SUPERVISOR_AND_MOCK_FEED: feed_supervisor registered in market-data/src/lib.rs with 11/11 tests passing; mocked Python feed 10/10 passing. Actor/transport wiring pending R07/R10.","next":"Wire FeedSupervisor into actor/normalizer with fake transport tests after R07/R08."},
-    {"id":"R15","gates":"K (BUILD 09/15)","priority":3,"depends_on":["R10","R13","R14"],"owner":"Commander","resources":"guarded optimized binary, target hardware","acceptance":"Bounded resources; p50/p95/p99 quote age, decode, decisions, commit and UI; 10 ms local decision engineering target","verification":"release-mode synthetic benchmark with hardware/sample/peak RAM/gaps/drop evidence","evidence":"storage detector verified historically; current runtime profile open","next":"Measure integrated candidate, optimize confirmed bottlenecks and rerun."},
+    {"id":"R15","gates":"K (BUILD 09/15)","priority":3,"depends_on":["R10","R13","R14"],"owner":"Commander","resources":"cloud Windows GNU release runner","acceptance":"Bounded resources; p50/p95/p99 quote age, decode, decisions, commit and UI; 10 ms local decision engineering target","verification":"cloud run 51053876210 release perf_bench (1000 synthetic snapshots)","evidence":"CLOUD_VERIFIED_SYNTHETIC_BENCH (cloud-T13-packaging-51053876210.json): p50=203 us, p95=264 us, p99=470 us (21x under 10 ms target), max=47952 us, live_trading_enabled=false. Prior run 51034627469 measured p50=122 us, p95=190 us, p99=292 us, max=596 us. Full GUI/hardware profile pending owner.","next":"Optional target-hardware UI profiling during native acceptance."},
     {"id":"R16","gates":"K (BUILD 09)","priority":3,"depends_on":["R09","R10","R13","R14","R15"],"owner":"Commander","resources":"cloud Rust CI + offline audit snapshot","acceptance":"No applicable target advisories, current safety/auth/recovery and live trading disabled","verification":"cloud run 51026551289 (390/390 + RustSec 0 target-resolved findings + static unsafe/live-route check)","evidence":"CLOUD_VERIFIED_SECURITY (cloud-T12-security-perf-51026551289.json): 449 lock / 439 registry / 1643 advisories / 0 target findings / #![forbid(unsafe_code)] in all 8 app crates / unsafe strictly in session-lock/src/platform.rs.","next":"Run final release perf_bench and packaging in T13."},
-    {"id":"R17","gates":"L (BUILD 09)","priority":3,"depends_on":["R13","R15","R16"],"owner":"Commander; release_review read-only completed","resources":"guarded optimized build, signing identity, clean Windows test environment","acceptance":"Debug-free native binaries, signed installer, checksums, dependency list, clean install, upgrade and rollback","verification":"guarded cargo build --release --locked --offline -j 1 -p desktop-ui -p hft-app; clean-machine signed-install acceptance","evidence":"scripts/release/operator-guide.md authored; scripts/Test-TideReleasePackage.ps1 passed 7/7 (reports/master/evidence/release-package-fixture-tests.json). Packaging scripts parsed with 0 errors. Explicit --desktop-config and shared GUI/CLI config-relative path resolution authored, uncompiled. Signing authority/clean environment pending.","next":"Reverify both config modes and same-account CLI/GUI against the isolated fixture; build release targets after R13/R15/R16 pass; obtain Authenticode signing and clean-machine acceptance."},
-    {"id":"R18","gates":"A–L mandatory (BUILD 01–09)","priority":4,"depends_on":["R16","R17"],"owner":"Commander and independent reviewer","resources":"current evidence, reviewer and native fixture","acceptance":"Every mandatory acceptance gate COMPLETE_VERIFIED, signed installation verified, no live trading","verification":"independent acceptance matrix review against current source/lock/artifact hashes and runtime receipts","evidence":"all final matrix rows remain partial","next":"Obtain independent final review and close only directly verified gates."}
+    {"id":"R17","gates":"L (BUILD 09)","priority":3,"depends_on":["R13","R15","R16"],"owner":"Commander + Owner signing/install","resources":"cloud Windows GNU release runner + owner signing identity","acceptance":"Debug-free native binaries, signed installer, checksums, dependency list, clean install, upgrade and rollback","verification":"cloud run 51053876210 (unsigned candidate 0.1.0-rc1, startup checks, 0 extra DLLs, 7/7 fixture tests, SHA256SUMS.txt)","evidence":"PARTIAL / UNSIGNED_CANDIDATE (cloud-T13-packaging-51053876210.json): Tide-0.1.0-rc1-windows-x86_64-gnu.zip (16,362,289 bytes, SHA-256 05f54c4e...); desktop-ui.exe (24a0c542...), hft-app.exe (8a9ff72f...). Pending owner Authenticode signing & clean-machine install/upgrade/rollback.","next":"Owner downloads tide-unsigned-candidate-51053876210, verifies SHA256SUMS.txt, signs, and tests clean install/upgrade/rollback."},
+    {"id":"R18","gates":"A–L mandatory (BUILD 01–09)","priority":4,"depends_on":["R16","R17"],"owner":"Commander and owner/independent reviewer","resources":"cloud evidence + owner native workstation","acceptance":"Every mandatory acceptance gate COMPLETE_VERIFIED, signed installation verified, no live trading","verification":"reports/master/FINAL_ACCEPTANCE_REPORT.md","evidence":"PARTIAL (NOT VERIFIED): all cloud-executable engineering, testing, security, synthetic release benchmark, and unsigned packaging gates passed (430 cloud tests + 7/7 installer fixture tests); mandatory owner-side native GUI, Win+L, Authenticode signing, clean-machine install, and real NSE dataset gates remain open.","next":"Owner completes steps in reports/master/FINAL_ACCEPTANCE_REPORT.md."}
   ],
   "v1_master_mission_status": {
     "updated": "2026-12-21",
@@ -219,6 +219,25 @@
     "M02": {
       "status": "VERIFIED",
       "evidence": "reports/master/UPSTREAM_EVALUATION.md — all 7 required candidates evaluated (5 REFERENCE_ONLY: barter-rs, nautilus_trader, hftbacktest, flowsurface, Lean; 2 REJECT: marketcalls/openalgo, KartikBuilds/ai-trade-india)."
+    },
+    "T14_FINAL_ACCEPTANCE": {
+      "status": "PARTIAL",
+      "report": "reports/master/FINAL_ACCEPTANCE_REPORT.md",
+      "verdict": "Cloud engineering, 9-crate/Python test suites, RustSec audit, synthetic release perf_bench, and unsigned packaging verified; overall release readiness remains PARTIAL pending mandatory owner-side native GUI, Win+L, Authenticode signing, clean-machine install, and real NSE data gates."
+    },
+    "T13_WINDOWS_PACKAGING": {
+      "status": "UNSIGNED_CANDIDATE",
+      "run_id": 51053876210,
+      "url": "https://github.com/Rohit-0824/tide-v1/actions/runs/51053876210",
+      "commit": "1de6ee22d4076195d74328fc417f86887ed16a01",
+      "version": "0.1.0-rc1",
+      "zip_sha256": "05f54c4eeb8379916ddcf198cdfe9b10b1e8706ebfdccbb7ddbe77ba6d67f218",
+      "zip_size_bytes": 16362289,
+      "desktop_ui_exe_sha256": "24a0c5429b0b185d0294f63a22af94f6a7dbba8e130a4733889235e5a5b99650",
+      "hft_app_exe_sha256": "8a9ff72f9008f6d5977f879e24cb0395dfa5147435cc252495ac849d5e285937",
+      "perf_bench_p99_us": 470,
+      "fixture_tests": "7/7",
+      "evidence": "reports/master/evidence/cloud-T13-packaging-51053876210.json"
     },
     "T12_SECURITY_RELIABILITY": {
       "status": "CLOUD_VERIFIED",
@@ -270,5 +289,5 @@
     }
   },
   "owner_pause_handover": {"status":"RESUMED","report":"reports/master/CODEX_WORK_HANDOVER.md","interrupted_drafts":["desktop/Cargo.toml release profile","scripts/New-TideReleasePackage.ps1","scripts/release/Install-Tide.ps1.in","desktop/src/market-data/src/feed_supervisor.rs"],"verification":"scripts/release/operator-guide.md created; scripts/Test-TideReleasePackage.ps1 7/7 passed; W11 reviewed feed_supervisor.rs (unregistered in lib.rs). Cargo builds blocked at 0.997 GiB free physical RAM (<1.0 GiB guard)."},
-  "next_actionable": "Merge PR #11 (T12), then execute T13 (Windows packaging + release perf_bench) and T14 (final acceptance report)."
+  "next_actionable": "Owner completes mandatory native Windows gates listed in reports/master/FINAL_ACCEPTANCE_REPORT.md: verify tide-unsigned-candidate-51053876210 SHA256SUMS.txt, run native GUI + synthetic replay walkthrough, test Win+L revocation/reauth, Authenticode-sign installer/binaries, and test clean-machine install/upgrade/rollback. Live trading remains permanently disabled."
 }
