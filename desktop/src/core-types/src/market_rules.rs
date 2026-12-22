@@ -511,6 +511,7 @@ fn action_multiplier(action: CorporateAction) -> Result<Option<(i128, i128)>, Ma
         CorporateAction::Split {
             new_shares,
             old_shares,
+            ..
         } => {
             if new_shares == 0 || old_shares == 0 {
                 return Err(MarketRuleError::InvalidCorporateAction);
@@ -520,6 +521,7 @@ fn action_multiplier(action: CorporateAction) -> Result<Option<(i128, i128)>, Ma
         CorporateAction::Bonus {
             bonus_shares,
             per_held_shares,
+            ..
         } => {
             if bonus_shares == 0 || per_held_shares == 0 {
                 return Err(MarketRuleError::InvalidCorporateAction);
