@@ -597,6 +597,8 @@ pub struct AccountSnapshot {
     pub data_freshness: DataFreshness,
     pub starting_capital: Option<Money>,
     pub positions: Vec<OmsPosition>,
+    #[serde(default)]
+    pub feed_status: String,
 }
 
 /// Immutable generation snapshot (M05 W16): an owned, coherent bundle of
@@ -1517,6 +1519,7 @@ impl ControlService {
                 summary.as_ref().map(|s| s.starting_capital)
             },
             positions,
+            feed_status: format!("{:?}", self.feed.status()),
         }
     }
 

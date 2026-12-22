@@ -69,6 +69,12 @@ pub fn render_home(
     ui.add_space(8.0);
     status_indicator(ui, tokens, StatusKind::Info, &format!("Session: {:?}", snap.session_state));
     status_indicator(ui, tokens, StatusKind::Info, &format!("Storage: {:?}", snap.storage_health));
+    let feed_label = if snap.feed_status.is_empty() {
+        "Unavailable"
+    } else {
+        snap.feed_status.as_str()
+    };
+    status_indicator(ui, tokens, StatusKind::Info, &format!("Feed: {feed_label}"));
     ui.add_space(8.0);
     render_market_visual(ui, tokens, market);
     render_market_status(ui, tokens, market);
@@ -1077,6 +1083,12 @@ pub fn render_connections(
         "Session: {:?}   Storage: {:?}",
         snapshot.session_state, snapshot.storage_health
     ));
+    let feed_label = if snapshot.feed_status.is_empty() {
+        "Unavailable"
+    } else {
+        snapshot.feed_status.as_str()
+    };
+    ui.label(format!("Feed supervisor: {feed_label}"));
     ui.label(format!("Last account update: {} ms", snapshot.last_update_ms));
     ui.add_space(8.0);
     ui.label(RichText::new("Market data").strong().color(tokens.on_surface));
@@ -1149,14 +1161,44 @@ pub fn render_live_trading_authorization(ui: &mut egui::Ui, tokens: &DesignToken
     ui.label(RichText::new("No activation control can enable real trading.").color(tokens.on_surface_variant));
 }
 
-pub fn render_emergency_recovery(ui: &mut egui::Ui, tokens: &DesignTokens, risk: &RiskStateView) {
+pub fn render_emergency_recovery(
+    ui: &mut egui::Ui,
+    tokens: &DesignTokens,
+    risk: &RiskStateView,
+    snapshot: Option<&AccountSnapshot>,
+    history: Option<&FinancialHistory>,
+) {
     ui.heading(RichText::new("Emergency Stop and Recovery").color(tokens.on_surface));
     ui.add_space(8.0);
     ui.label(RichText::new(format!("Lock requested: {}", risk.emergency_lock)).color(tokens.on_surface));
     ui.label(RichText::new(format!("Lock persisted: {}", risk.emergency_lock)).color(tokens.on_surface));
-    ui.label(RichText::new("Cancellation status: Unavailable").color(tokens.on_surface_variant));
+    match history {
+        Some(h) => {
+            let active = h
+                .entries
+                .iter()
+                .filter(|e| matches!(e.state.as_str(), "Accepted" | "PartiallyFilled"))
+                .count();
+            let unresolved = h
+                .entries
+                .iter()
+                .filter(|e| e.state == "Unknown")
+                .count();
+            ui.label(
+                RichText::new(format!("Active orders remaining: {active}"))
+                    .color(tokens.on_surface),
+            );
+            ui.label(
+                RichText::new(format!("Unresolved orders: {unresolved}"))
+                    .color(if unresolved > 0 { tokens.error } else { tokens.on_surface }),
+            );
+        }
+        None => {
+            ui.label(RichText::new("Cancellation status: Unavailable").color(tokens.on_surface_variant));
+            ui.label(RichText::new("Unresolved orders: Unavailable").color(tokens.on_surface_variant));
+        }
+    }
     ui.label(RichText::new(format!("Remaining positions: {}", risk.positions_count)).color(tokens.on_surface));
-    ui.label(RichText::new("Unresolved orders: Unavailable").color(tokens.on_surface_variant));
     let recovery = if risk.emergency_lock {
         "latched"
     } else if risk.recovery_blocked {
@@ -1165,7 +1207,12 @@ pub fn render_emergency_recovery(ui: &mut egui::Ui, tokens: &DesignTokens, risk:
         "clear"
     };
     ui.label(RichText::new(format!("Recovery status: {recovery}")).color(tokens.on_surface));
-    ui.label(RichText::new("Outstanding exposure: Unavailable").color(tokens.on_surface_variant));
+    if let Some(snap) = snapshot {
+        financial_value(ui, tokens, "Position cost basis (exposure)", snap.position_cost_basis);
+        financial_value(ui, tokens, "Reserved funds", snap.reserved_funds);
+    } else {
+        ui.label(RichText::new("Outstanding exposure: Unavailable").color(tokens.on_surface_variant));
+    }
     ui.add_space(8.0);
     ui.label(RichText::new("Authorized unlock requires explicit operator confirmation and is validated by the backend; it is never automatic.").color(tokens.on_surface_variant));
     ui.label(RichText::new("An active lock does not imply the account is safe or exposure is closed.").color(tokens.on_surface_variant));
@@ -1175,14 +1222,70 @@ pub fn render_advanced_mode(
     ui: &mut egui::Ui,
     tokens: &DesignTokens,
     risk: &RiskStateView,
+    snapshot: &AccountSnapshot,
     market: Option<&GenerationSnapshot>,
+    history: Option<&FinancialHistory>,
+    activity_count: usize,
 ) {
     ui.heading(RichText::new("Advanced Mode").color(tokens.on_surface));
     ui.add_space(8.0);
     render_market_status(ui, tokens, market);
-    for item in ["Orders", "Fills", "Positions", "Audit events", "Risk rejection reasons", "SQLite health", "System diagnostics", "Simulation event history"] {
-        ui.label(RichText::new(format!("{}: Unavailable", item)).color(tokens.on_surface_variant));
+    ui.add_space(4.0);
+    match history {
+        Some(h) => {
+            let active = h
+                .entries
+                .iter()
+                .filter(|e| matches!(e.state.as_str(), "Accepted" | "PartiallyFilled"))
+                .count();
+            let filled = h.entries.iter().filter(|e| e.state == "Filled").count();
+            ui.label(
+                RichText::new(format!(
+                    "Orders: {} total ({active} active, {filled} filled)",
+                    h.total_order_count
+                ))
+                .color(tokens.on_surface),
+            );
+            financial_value(ui, tokens, "Cumulative fees", h.cumulative_fees);
+        }
+        None => {
+            ui.label(RichText::new("Orders: Unavailable").color(tokens.on_surface_variant));
+            ui.label(RichText::new("Fills: Unavailable").color(tokens.on_surface_variant));
+        }
     }
+    ui.label(
+        RichText::new(format!("Positions: {}", snapshot.positions.len()))
+            .color(tokens.on_surface),
+    );
+    ui.label(
+        RichText::new(format!("Session state: {:?}", snapshot.session_state))
+            .color(tokens.on_surface),
+    );
+    let feed_label = if snapshot.feed_status.is_empty() {
+        "Unavailable"
+    } else {
+        snapshot.feed_status.as_str()
+    };
+    ui.label(RichText::new(format!("Feed supervisor: {feed_label}")).color(tokens.on_surface));
+    ui.label(
+        RichText::new(format!(
+            "SQLite health: {:?} (recovery: {:?})",
+            snapshot.storage_health, snapshot.recovery_state
+        ))
+        .color(tokens.on_surface),
+    );
+    ui.label(
+        RichText::new(format!("Simulation activity events: {activity_count}"))
+            .color(tokens.on_surface),
+    );
+    ui.label(
+        RichText::new(format!("Processed risk decisions: {}", risk.processed_decision_count))
+            .color(tokens.on_surface),
+    );
+    ui.label(
+        RichText::new("Risk rejection reason log: Unavailable")
+            .color(tokens.on_surface_variant),
+    );
     ui.add_space(8.0);
     ui.label(RichText::new(format!("Live trading enabled: {} (must be false)", risk.live_trading_enabled)).color(tokens.on_surface_variant));
     ui.label(RichText::new("Unimplemented professional features are marked unavailable.").color(tokens.on_surface_variant));
@@ -1265,6 +1368,7 @@ mod tests {
             data_freshness: DataFreshness::Fresh,
             starting_capital: Some(Money(100_000_000)),
             positions: vec![],
+            feed_status: "Stopped".to_string(),
         }
     }
 
@@ -1497,5 +1601,102 @@ mod tests {
         assert!(text.contains("Accepted"));
         assert!(text.contains("Remaining: 6"), "remaining must be qty minus filled");
         assert!(!text.contains("Unresolved order"), "accepted order must not be marked unresolved");
+    }
+
+    fn test_risk() -> RiskStateView {
+        RiskStateView {
+            schema_version: "1.0".to_string(),
+            trading_classification: "SIMULATION_ONLY".to_string(),
+            account_id: 424242,
+            session_id: 777,
+            emergency_lock: false,
+            recovery_blocked: false,
+            risk_status: "healthy".to_string(),
+            cash_balance: Some(Money(11_111_100)),
+            available_funds: Some(Money(33_333_300)),
+            reserved_funds: Some(Money(22_222_200)),
+            realized_pnl: Some(Money(100_000)),
+            daily_pnl: Some(Money(0)),
+            cumulative_fees: Some(Money(2_000)),
+            max_peak_equity: Some(Money(44_444_400)),
+            max_capital: Money(100_000_000),
+            max_order_size: Money(10_000_000),
+            max_position_exposure: Money(50_000_000),
+            max_daily_loss: Money(5_000_000),
+            max_drawdown: Money(10_000_000),
+            max_mtm_drawdown: Money(10_000_000),
+            max_mark_age_ms: 5_000,
+            stale_data_threshold_ms: 5_000,
+            max_order_rate_per_sec: 10,
+            live_trading_enabled: false,
+            processed_decision_count: 17,
+            positions_count: 2,
+        }
+    }
+
+    fn collect_ui_text(mut draw: impl FnMut(&mut egui::Ui)) -> String {
+        let ctx = Context::default();
+        let mut text = String::new();
+        for _ in 0..3u32 {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 900.0))),
+                time: Some(0.016),
+                predicted_dt: 0.016,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                CentralPanel::default().show(ui, |ui| draw(ui));
+            });
+            for clipped in &out.shapes {
+                if let Shape::Text(ts) = &clipped.shape {
+                    text.push_str(ts.galley.text());
+                    text.push('\n');
+                }
+            }
+            out.textures_delta.clear();
+        }
+        text
+    }
+
+    #[test]
+    fn emergency_recovery_shows_authoritative_counts_and_falls_back_when_absent() {
+        let risk = test_risk();
+        let snap = test_snapshot();
+        let hist = test_history();
+        let loaded = collect_ui_text(|ui| {
+            render_emergency_recovery(ui, &crate::theme::DARK_TOKENS, &risk, Some(&snap), Some(&hist));
+        });
+        assert!(loaded.contains("Active orders remaining: 1"));
+        assert!(loaded.contains("Unresolved orders: 1"));
+        assert!(loaded.contains("Position cost basis (exposure)"));
+
+        let missing = collect_ui_text(|ui| {
+            render_emergency_recovery(ui, &crate::theme::DARK_TOKENS, &risk, None, None);
+        });
+        assert!(missing.contains("Cancellation status: Unavailable"));
+        assert!(missing.contains("Unresolved orders: Unavailable"));
+        assert!(missing.contains("Outstanding exposure: Unavailable"));
+    }
+
+    #[test]
+    fn advanced_mode_and_connections_render_real_backend_state() {
+        let risk = test_risk();
+        let mut snap = test_snapshot();
+        snap.feed_status = "BookReady { generation: 3 }".to_string();
+        let hist = test_history();
+        let adv = collect_ui_text(|ui| {
+            render_advanced_mode(ui, &crate::theme::DARK_TOKENS, &risk, &snap, None, Some(&hist), 5);
+        });
+        assert!(adv.contains("Orders: 3 total (1 active, 1 filled)"));
+        assert!(adv.contains("SQLite health: Healthy (recovery: Ready)"));
+        assert!(adv.contains("Feed supervisor: BookReady { generation: 3 }"));
+        assert!(adv.contains("Simulation activity events: 5"));
+        assert!(adv.contains("Processed risk decisions: 17"));
+        assert!(adv.contains("Risk rejection reason log: Unavailable"));
+
+        let conn = collect_ui_text(|ui| {
+            render_connections(ui, &crate::theme::DARK_TOKENS, &snap, None, "data", &risk);
+        });
+        assert!(conn.contains("Feed supervisor: BookReady { generation: 3 }"));
     }
 }
