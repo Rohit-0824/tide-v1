@@ -358,7 +358,12 @@ impl ControlService {
                 auto_paused = true;
                 break;
             }
-            if intent.reduce_only && intent.side == Side::Sell {
+            if intent.reduce_only && intent.side != Side::Sell {
+                return Err(AppError::InvalidTransition(
+                    "reduce-only intents must be sell exits".into(),
+                ));
+            }
+            if intent.reduce_only {
                 self.submit_reduce_only_exit(
                     intent.idempotency_key.clone(),
                     intent.symbol.clone(),

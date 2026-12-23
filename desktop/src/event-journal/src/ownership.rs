@@ -93,7 +93,9 @@ impl OwnershipGuard {
 /// Dropbox, Google Drive, iCloud Drive) that can corrupt SQLite WAL databases.
 pub fn reject_unsafe_location(path: &Path) -> Result<(), OwnershipError> {
     let raw = path.to_string_lossy();
-    let is_verbatim_unc = raw.len() >= 8 && raw[..8].eq_ignore_ascii_case(r"\\?\UNC\");
+    let is_verbatim_unc = raw
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(r"\\?\UNC\"));
     let is_plain_unc = raw.starts_with(r"\\") && !raw.starts_with(r"\\?\");
     let is_slash_unc = raw.starts_with("//");
     if is_verbatim_unc || is_plain_unc || is_slash_unc {
@@ -364,5 +366,12 @@ mod tests {
     fn checked_conversion_rejects_overflow() {
         assert!(checked_u128_to_u64(u128::MAX).is_err());
         assert_eq!(checked_u128_to_u64(42).unwrap(), 42);
+    }
+
+    #[test]
+    fn reject_unsafe_location_handles_multibyte_utf8_at_byte_8_without_panic() {
+        // 'é' is 2 bytes (0xC3 0xA9), so byte index 8 lands inside a scalar.
+        let path = Path::new("abcdefg\u{00E9}h/journal.sqlite");
+        let _ = reject_unsafe_location(path);
     }
 }

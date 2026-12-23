@@ -6638,4 +6638,88 @@ mod tests {
         drop(oms);
         cleanup_journal(&path);
     }
+
+    #[test]
+    fn v6_13_failed_journal_persistence_rolls_back_order_and_fill_atomically() {
+        let path = tmp_journal("v6-13-journal-fail");
+        let cfg = ledger_config();
+        let id1;
+        let cash_after_submit;
+        let reserved_after_submit;
+        {
+            let mut oms = OrderManager::new_with_account(
+                cfg.clone(),
+                Some(path.clone()),
+                1309,
+                7109,
+                START,
+                1_000_000,
+            )
+            .unwrap();
+            let md = md_for("RELIANCE");
+
+            // Failed order persistence must leave zero in-memory order or reservation.
+            let sub_err = oms
+                .submit_order_with_failure_injection(
+                    "jf-fail-sub",
+                    "RELIANCE".into(),
+                    Side::Buy,
+                    Price(2500_00),
+                    Qty(4),
+                    Some(&md),
+                    1_000,
+                    true,
+                )
+                .unwrap_err();
+            assert!(matches!(sub_err, OmsError::JournalError(_)));
+            assert_eq!(oms.order_count(), 0);
+            assert_eq!(oms.total_reserved(), Money::ZERO);
+            assert_eq!(oms.ledger().cash_balance, START);
+
+            // Successful order submit followed by failed fill persistence must roll back cleanly.
+            id1 = oms
+                .submit_order_with_failure_injection(
+                    "jf-ok-sub",
+                    "RELIANCE".into(),
+                    Side::Buy,
+                    Price(2500_00),
+                    Qty(4),
+                    Some(&md),
+                    1_100,
+                    false,
+                )
+                .unwrap();
+            cash_after_submit = oms.ledger().cash_balance;
+            reserved_after_submit = oms.total_reserved();
+
+            let fill_err = oms
+                .process_fill_with_failure_injection(
+                    id1,
+                    "RELIANCE",
+                    Side::Buy,
+                    Price(2500_00),
+                    Qty(2),
+                    1_200,
+                    true,
+                )
+                .unwrap_err();
+            assert!(matches!(fill_err, OmsError::JournalError(_)));
+            assert_eq!(oms.get_order(id1).unwrap().filled_qty, Qty::ZERO);
+            assert_eq!(oms.get_order(id1).unwrap().state, OrderState::Accepted);
+            assert_eq!(oms.ledger().held_quantity("RELIANCE"), Qty::ZERO);
+            assert_eq!(oms.ledger().cash_balance, cash_after_submit);
+            assert_eq!(oms.total_reserved(), reserved_after_submit);
+        }
+
+        // Recovered SQLite state must match pre-failure state with zero divergence.
+        let rec = OrderManager::recover(cfg, path.clone(), 1309, 7109, 2_000_000).unwrap();
+        assert_eq!(rec.order_count(), 1);
+        assert_eq!(rec.get_order(id1).unwrap().filled_qty, Qty::ZERO);
+        assert_eq!(rec.get_order(id1).unwrap().state, OrderState::Accepted);
+        assert_eq!(rec.ledger().held_quantity("RELIANCE"), Qty::ZERO);
+        assert_eq!(rec.ledger().cash_balance, cash_after_submit);
+        assert_eq!(rec.total_reserved(), reserved_after_submit);
+        drop(rec);
+        cleanup_journal(&path);
+    }
 }

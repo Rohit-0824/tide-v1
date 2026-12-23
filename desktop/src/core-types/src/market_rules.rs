@@ -6,15 +6,19 @@
 //! no floats, and `#![forbid(unsafe_code)]` at crate root.
 //!
 //! Primary official regulatory sources cited:
-//! - `NSE/CMTR/62174` (2024-05-24) & `NSE/CMTR/66133` / Ref `33/2025`
+//! - `NSE/CMTR/62174` (2024-05-24) & `NSE/CMTR/67133` / Ref `33/2025`
 //!   (2025-03-13, eff. 2025-04-15): tick-size slabs in `crate::rules`.
 //! - `SEBI/HO/MRD/TPD-1/P/CIR/2024/92` & `NSE/FA/64232` (eff. 2024-10-01):
 //!   equity cash intraday transaction charges mapped onto existing
 //!   `FeePolicyVersion::NseCashIntradayEstimate2026V1` without altering
 //!   `event-journal` schema variants.
-//! - `NSE/CMTR/73362` (2026-03-18, initial go-live 2026-08-03) and
-//!   `NSE/CMTR/77355` (revised timings eff. 2026-12-07): Closing Auction
-//!   Session (CAS) Phase 1 for F&O-eligible cash equities.
+//! - `NSE/CMTR/73362` (2026-03-18, initial go-live 2026-08-03),
+//!   `NSE/CMTR/77355` (detailed modalities), and `NSE/CMTR/77754`
+//!   (2026-12-03 implementation notice, revised timings eff. 2026-12-07):
+//!   Closing Auction Session (CAS) Phase 1 for F&O-eligible cash equities.
+//! - Pending `V6-35` fee-schedule note: BSE `20261217-21` (cash group A,
+//!   eff. 2027-01-01, INR 300 per INR 1 crore/side) is distinct from
+//!   `20261217-22` (derivatives) and must never be cross-applied.
 
 use crate::fees::FeePolicyVersion;
 use crate::rules::{is_valid_order_price, EffectiveDate};
@@ -34,7 +38,7 @@ pub const CAS_INITIAL_EFFECTIVE_DATE: EffectiveDate = EffectiveDate {
     day: 3,
 };
 
-/// Effective date of revised NSE CAS timings (`NSE/CMTR/77355`).
+/// Effective date of revised NSE CAS timings (`NSE/CMTR/77754` notice / `NSE/CMTR/77355` modalities).
 pub const CAS_REVISED_EFFECTIVE_DATE: EffectiveDate = EffectiveDate {
     year: 2026,
     month: 12,
@@ -240,7 +244,7 @@ pub enum CasRuleVersion {
     PreCasVwapOnly,
     /// `NSE/CMTR/73362` initial rollout (`2026-08-03..=2026-12-06`).
     CasPhase1Initial2026Aug03,
-    /// `NSE/CMTR/77355` revised 15:30–15:40 IST CAS (`>= 2026-12-07`).
+    /// `NSE/CMTR/77754` (notice) / `NSE/CMTR/77355` (modalities) revised 15:30–15:40 IST CAS (`>= 2026-12-07`).
     CasRevised2026Dec07,
 }
 
