@@ -1,8 +1,8 @@
 {
   "mission": "TIDE_MASTER_V6",
   "updated": "2026-12-23",
-  "revision": "38bddb447be36f71b54e40384790f2de819fcdeb",
-  "working_tree": "PHASE_BC_INTEGRATED_ON_MAIN (PR #28 merged at 38bddb44; 448/448 Rust + build + audit + 10/10 feed cloud verified; Goldfish APPROVE_FOR_MAIN_MERGE; DR81-DR95 reconciled; next: V6-13)",
+  "revision": "b0adc7a01bb1ef307c8bd3cf6acfb053da562532",
+  "working_tree": "V6_13_MERGED_DR96_105_RECONCILED (PR #30 merged at b0adc7a0; 464/464 Rust 9-crate + build + audit green; true OS-process restart Paths A/B verified; Goldfish 3c776faf CLEAN; DR96-DR105 archived & mapped; next: V6-14)",
   "commander_model": "Antigravity Commander (Gemini Neon High)",
   "worker_receipts": [
     {
@@ -747,6 +747,27 @@
       ],
       "dr81_dr95_archive_sha256": "d82ac02ff9abc94bd496f30736e7a9f0febaeff7a6c2046959de80979e922fe0",
       "dr81_dr95_status": "RECONCILED_FROM_TIDE_V6_GITHUB_KIT"
+    },
+    "V6_13_DETERMINISTIC_REPLAY": {
+      "status": "MERGED_CLOUD_VERIFIED",
+      "pr": 30,
+      "branch": "feat/v6-13-deterministic-replay",
+      "tested_commit": "a9fbe9a8e5cea96ae98311b2605e61f828445fa5",
+      "merge_commit": "b0adc7a01bb1ef307c8bd3cf6acfb053da562532",
+      "merged_at": "2026-12-23T16:26:35Z",
+      "run_id": 51376347407,
+      "url": "https://github.com/Rohit-0824/tide-v1/actions/runs/51376347407",
+      "unique_rust_passed": 464,
+      "rust_failed": 0,
+      "rust_ignored": 0,
+      "rustsec_target_resolved": 0,
+      "cargo_lock_sha256": "03109acacdff569111fda805fbf79fedc15c8c0e7f72a76823f7886235471319",
+      "goldfish_review": "3c776faf-3e6d-45c8-81f9-03a588f653d4 (CLEAN on a9fbe9a8)",
+      "os_process_restart_proof": "PASS (Paths A 60/0/60 and B 85/0/85)",
+      "receipt": "reports/master/evidence/cloud-v6-13-51376347407.json",
+      "dr96_dr105_archive_sha256": "46283d72f59026d5b195c149edc3e871a9002af737b08f505eb7265d99b74fb9",
+      "dr96_dr105_status": "RECONCILED_EXACT_161931_BYTES",
+      "native_windows_v6_33": "NOT_RUN"
     }
   },
   "owner_pause_handover": {
@@ -760,5 +781,5 @@
     ],
     "verification": "scripts/release/operator-guide.md created; scripts/Test-TideReleasePackage.ps1 7/7 passed; W11 reviewed feed_supervisor.rs (unregistered in lib.rs). Cargo builds blocked at 0.997 GiB free physical RAM (<1.0 GiB guard)."
   },
-  "next_actionable": "Execute V6-13 deterministic replay & end-to-end financial acceptance (plus B-1, B-4, N-3, and NSE/CMTR/67133 + 77754 circular citation fixes) on branch feat/v6-13-deterministic-replay. Native Windows GUI/Win+L acceptance (V6-33) remains NOT_RUN."
+  "next_actionable": "Implement V6-14 (Simulator Calibration: Baseline/Conservative/Stressed profiles, FidelityTier, L2 queue models, overnight gap stops, zero double-counting, UNCALIBRATED labels) on feat/v6-14-simulator-calibration. Native Windows GUI / Win+L acceptance (V6-33) remains NOT_RUN."
 }

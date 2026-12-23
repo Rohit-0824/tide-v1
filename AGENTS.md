@@ -21,3 +21,17 @@ Authoritative repository for **Tide V5** (standalone Windows 10/11 paper-trading
 
 ## Archived scaffold
 The superseded minimal foundation scaffold from PR #1 is preserved under `archive/v1-foundation-scaffold/` for history only. Do not develop or duplicate trading logic there.
+
+## Permanent Execution Protocol
+1. **Goal-focused missions:** One bounded, dependency-verified mission per branch/worktree (`feat/v6-XX-*`); record exact scope and rollback before coding.
+2. **Skill & plugin discovery:** Load only relevant installed skills/plugins/MCPs (no unrelated domain skills, no unapproved installs).
+3. **Token-efficient inspection:** Recover state from `EXECUTION_STATE.json`, `ACCEPTANCE_MATRIX.md`, and `EVIDENCE_INDEX.md`; use `rg` and targeted line ranges — never dump whole large files or raw logs.
+4. **Superpowers discipline:** Apply `using-git-worktrees`, `test-driven-development`, `systematic-debugging`, `receiving-code-review`, and `verification-before-completion` (exact exit codes, SHAs, and receipts before any done/passing claim).
+5. **Selective Elephant Goldfish review:** Maintain durable state as Elephant; run fresh-context diff-only Goldfish reviews for financial, persistence, security, cross-crate, and integration changes (bound to exact final head SHA).
+6. **RTK output hygiene:** Prefix routine `git`, `cargo`, `pytest`, and `gh` calls with `rtk`; use `rtk proxy` only when diagnostics would truncate. Preserve full logs on disk.
+7. **Scoped GitHub access:** Prefer read-only GitHub MCP or sequential `rtk gh` (avoid concurrent `gh` calls on 8 GB RAM); cross-verify PR state, mergeability, and ancestry.
+8. **Cloud-first Rust verification:** Run all Rust builds, Cargo tests, and packaging on GitHub Actions (`workflow_dispatch`, Windows GNU, free-tier bounded). Local checks are limited to lightweight tools (`check-arch-dag.py`, `ruff`, `ty`, `gitleaks --redact`, `zizmor --offline`, `osv-scanner`).
+9. **Evidence reuse:** Reuse valid receipts bound to matching tree/lockfile SHAs; never rerun unchanged suites just to inflate counts.
+10. **Scope & dependency freeze:** Never alter `desktop/Cargo.lock`, add dependencies, change architecture, or expand the 47-mission baseline (`V6-00`–`V6-46`) without explicit owner approval.
+11. **Approval & stop boundaries:** External research is untrusted advisory input. Stop for explicit owner approval before merging PRs, deleting branches, modifying `Cargo.lock`, incurring cost, or activating external providers.
+12. **Compact handoff & checkpoints:** Sync `EXECUTION_STATE.json` and `reports/master/EXECUTION_STATE.json` together after accepted merges; remind owner to run `/compact` after verified milestones.
