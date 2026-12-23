@@ -852,11 +852,13 @@ fn true_process_restart_child_stage1_persist_e1() {
     let fills = oms.journal().unwrap().load_fills().unwrap();
     let e1_fill_id = fills
         .iter()
-        .find(|f| f.order_id == o1 && f.cumulative_qty == 15)
+        .find(|f| f.order_id == o1 && f.cumulative_qty == Some(15))
         .expect("persisted E1 fill required")
         .id
         .0;
-    std::fs::write(&ready_path, format!("{o1} {e1_fill_id}")).unwrap();
+    let ready_tmp = ready_path.with_extension("tmp");
+    std::fs::write(&ready_tmp, format!("{o1} {e1_fill_id}")).unwrap();
+    std::fs::rename(&ready_tmp, &ready_path).unwrap();
 
     // Hold open without running destructors until the parent terminates this OS process.
     loop {
@@ -1002,28 +1004,45 @@ fn true_process_restart_child_stage2_recover() {
 
 #[test]
 fn true_process_restart_recovers_85_25_60_and_completes_paths_a_and_b() {
+    struct ChildGuard(Option<std::process::Child>);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            if let Some(mut child) = self.0.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+    struct TempDbGuard(PathBuf);
+    impl Drop for TempDbGuard {
+        fn drop(&mut self) {
+            cleanup_db(&self.0);
+        }
+    }
+
     let exe = std::env::current_exe().unwrap();
     for mode in ["PATH_A", "PATH_B"] {
         let db = tmp_db(&format!("os-restart-{mode}"));
+        let _db_guard = TempDbGuard(db.clone());
         let ready = db.parent().unwrap().join("stage1.ready");
 
-        let mut child1 = std::process::Command::new(&exe)
-            .arg("true_process_restart_child_stage1_persist_e1")
-            .arg("--exact")
-            .arg("--nocapture")
-            .env("TIDE_V6_13_STAGE1_DB", &db)
-            .env("TIDE_V6_13_STAGE1_READY", &ready)
-            .spawn()
-            .unwrap();
+        let mut child1_guard = ChildGuard(Some(
+            std::process::Command::new(&exe)
+                .arg("true_process_restart_child_stage1_persist_e1")
+                .arg("--exact")
+                .arg("--nocapture")
+                .env("TIDE_V6_13_STAGE1_DB", &db)
+                .env("TIDE_V6_13_STAGE1_READY", &ready)
+                .spawn()
+                .unwrap(),
+        ));
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while !ready.exists() {
-            if let Some(status) = child1.try_wait().unwrap() {
+            if let Some(status) = child1_guard.0.as_mut().unwrap().try_wait().unwrap() {
                 panic!("stage1 child exited before ready ({mode}): {status}");
             }
             if std::time::Instant::now() >= deadline {
-                let _ = child1.kill();
-                let _ = child1.wait();
                 panic!("stage1 child timed out waiting for ready ({mode})");
             }
             std::thread::sleep(std::time::Duration::from_millis(15));
@@ -1031,8 +1050,10 @@ fn true_process_restart_recovers_85_25_60_and_completes_paths_a_and_b() {
         let meta = std::fs::read_to_string(&ready).unwrap();
 
         // Abrupt OS termination (no destructors run).
-        child1.kill().unwrap();
-        let _ = child1.wait().unwrap();
+        if let Some(mut child1) = child1_guard.0.take() {
+            child1.kill().unwrap();
+            let _ = child1.wait().unwrap();
+        }
 
         let status2 = std::process::Command::new(&exe)
             .arg("true_process_restart_child_stage2_recover")
@@ -1047,7 +1068,5 @@ fn true_process_restart_recovers_85_25_60_and_completes_paths_a_and_b() {
             status2.success(),
             "stage2 OS-restart child failed for {mode}: {status2}"
         );
-
-        cleanup_db(&db);
     }
 }

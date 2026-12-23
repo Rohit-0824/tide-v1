@@ -6103,6 +6103,11 @@ mod tests {
     // releases nothing; a later confirmed cancellation applies exactly once.
     #[test]
     fn cancellation_failure_is_visible_and_preserves_reservation() {
+        let _failure_guard = FAILURE_INJECTION_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _clear_guard = ClearFailuresOnDrop;
+        event_journal::test_failure_injection::clear_all_failures();
         let path = tmp_journal("cancelfail");
         let mut oms = OrderManager::new_with_account(ledger_config(), Some(path.clone()), 101, 1111, START, 1_000_000_000).unwrap();
         let md = md_for("RELIANCE");
@@ -6128,6 +6133,11 @@ mod tests {
     // the latch; the retry is recorded exactly once.
     #[test]
     fn reduce_only_journal_failure_fails_closed_without_dispatch() {
+        let _failure_guard = FAILURE_INJECTION_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _clear_guard = ClearFailuresOnDrop;
+        event_journal::test_failure_injection::clear_all_failures();
         let path = tmp_journal("ro-fail");
         let mut oms = OrderManager::new_with_account(ledger_config(), Some(path.clone()), 102, 2222, START, 1_000_000_000).unwrap();
         let md = md_for("RELIANCE");
