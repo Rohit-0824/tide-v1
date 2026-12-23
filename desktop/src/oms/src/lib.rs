@@ -4928,12 +4928,20 @@ mod tests {
 
     static FAILURE_INJECTION_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    struct ClearFailuresOnDrop;
+    impl Drop for ClearFailuresOnDrop {
+        fn drop(&mut self) {
+            event_journal::test_failure_injection::clear_all_failures();
+        }
+    }
+
     #[test]
     fn transaction_failure_no_partial_persist_and_retry_safe() {
         use event_journal::test_failure_injection::{clear_all_failures, set_fail_at_fill_tx};
         let _failure_guard = FAILURE_INJECTION_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        let _clear_guard = ClearFailuresOnDrop;
         clear_all_failures();
 
         let path = tmp_journal("txfail");
@@ -5113,6 +5121,7 @@ mod tests {
         let _failure_guard = FAILURE_INJECTION_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        let _clear_guard = ClearFailuresOnDrop;
         clear_all_failures();
 
         let path = tmp_journal("txfail_order");
@@ -6655,6 +6664,7 @@ mod tests {
         let _failure_guard = FAILURE_INJECTION_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        let _clear_guard = ClearFailuresOnDrop;
         clear_all_failures();
 
         let path = tmp_journal("v6-13-journal-fail");

@@ -262,6 +262,22 @@ fn duplicate_events_aa_and_aba_do_not_fabricate_liquidity() {
     assert_eq!(ds_aba.manifest.raw_row_count, 3);
     assert_eq!(ds_aba.manifest.deduplicated_row_count, 2);
     assert_eq!(ds_aba.manifest.duplicate_count, 1);
+
+    // Equal prices at distinct timestamps are genuine novel events, not duplicates.
+    let same_price_novel = concat!(
+        "now_ms,source_ms,bid_p,ask_p,bid_qty,ask_qty\n",
+        "1000,990,10000,10010,5,5\n",
+        "1100,1090,10000,10010,5,5\n",
+    );
+    let ds_same_price = ingestor
+        .ingest_csv_bytes(
+            same_price_novel.as_bytes(),
+            make_opts("same-price-novel", OutOfOrderPolicy::Reject),
+        )
+        .unwrap();
+    assert_eq!(ds_same_price.manifest.raw_row_count, 2);
+    assert_eq!(ds_same_price.manifest.deduplicated_row_count, 2);
+    assert_eq!(ds_same_price.manifest.duplicate_count, 0);
 }
 
 #[test]

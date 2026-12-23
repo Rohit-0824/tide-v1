@@ -782,3 +782,272 @@ fn replay_cohort_determinism_restart_parity_causality_and_idempotency() {
     cleanup_db(&db_mut);
     cleanup_db(&db_r);
 }
+
+#[test]
+fn true_process_restart_child_stage1_persist_e1() {
+    let Some(db_str) = std::env::var_os("TIDE_V6_13_STAGE1_DB") else {
+        return;
+    };
+    let ready_path = PathBuf::from(
+        std::env::var_os("TIDE_V6_13_STAGE1_READY").expect("stage1 ready path required"),
+    );
+    let db = PathBuf::from(db_str);
+    let start = Money(5_000_000);
+    let cfg = risk_config(start, 1310);
+    let (n, b) = norm("RELIANCE", 99_99, 100_01, 1_000);
+    let mut oms =
+        OrderManager::new_with_account(cfg, Some(db), 1310, 7010, start, 1).unwrap();
+    oms.set_validated_fee_policy(FeePolicyVersion::LegacyShare20V1);
+    oms.set_session_status(SessionStatus::Open);
+
+    seed_long(&mut oms, "proc-seed", "RELIANCE", Price(100_00), Qty(100), &n, &b, 1, 1_000);
+    assert_inventory(&oms, "RELIANCE", 100, 0, 100);
+    let o1 = oms
+        .submit_order_validated(
+            "proc-o1-sell-40",
+            "RELIANCE".into(),
+            Side::Sell,
+            Price(100_00),
+            Qty(40),
+            10,
+            &n,
+            &b,
+            1_000,
+        )
+        .unwrap();
+    assert_inventory(&oms, "RELIANCE", 100, 40, 60);
+    let reject_err = oms
+        .submit_order_validated(
+            "proc-o2-sell-61",
+            "RELIANCE".into(),
+            Side::Sell,
+            Price(100_00),
+            Qty(61),
+            11,
+            &n,
+            &b,
+            1_000,
+        )
+        .unwrap_err();
+    assert!(matches!(
+        reject_err,
+        OmsError::InsufficientHoldings(_, _, Qty(61), Qty(60))
+    ));
+    oms.process_simulation_events(
+        &[ExecutionEvent::Fill {
+            classification: EventClassification::SIMULATION_ONLY,
+            order_id: o1,
+            symbol: "RELIANCE".into(),
+            side: Side::Sell,
+            price: Price(100_00),
+            qty: Qty(15),
+            cumulative_qty: Qty(15),
+            timestamp_ns: 12,
+        }],
+        12,
+    )
+    .unwrap();
+    assert_inventory(&oms, "RELIANCE", 85, 25, 60);
+
+    let fills = oms.journal().unwrap().load_fills().unwrap();
+    let e1_fill_id = fills
+        .iter()
+        .find(|f| f.order_id == o1 && f.cumulative_qty == 15)
+        .expect("persisted E1 fill required")
+        .id
+        .0;
+    std::fs::write(&ready_path, format!("{o1} {e1_fill_id}")).unwrap();
+
+    // Hold open without running destructors until the parent terminates this OS process.
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+}
+
+#[test]
+fn true_process_restart_child_stage2_recover() {
+    let Some(db_str) = std::env::var_os("TIDE_V6_13_STAGE2_DB") else {
+        return;
+    };
+    let meta = std::env::var("TIDE_V6_13_STAGE2_META").expect("stage2 meta required");
+    let mode = std::env::var("TIDE_V6_13_STAGE2_MODE").expect("stage2 mode required");
+    let mut parts = meta.split_whitespace();
+    let o1: u64 = parts.next().unwrap().parse().unwrap();
+    let e1_fill_id: u64 = parts.next().unwrap().parse().unwrap();
+    let db = PathBuf::from(db_str);
+    let start = Money(5_000_000);
+    let cfg = risk_config(start, 1310);
+
+    let mut recovered = OrderManager::recover(cfg, db, 1310, 7010, 20).unwrap();
+    assert_inventory(&recovered, "RELIANCE", 85, 25, 60);
+    assert_eq!(recovered.get_order(o1).unwrap().filled_qty, Qty(15));
+    assert_eq!(
+        recovered.get_order(o1).unwrap().state,
+        OrderState::PartiallyFilled
+    );
+    let fills_before = recovered.journal().unwrap().load_fills().unwrap();
+    let ledger_before = recovered.journal().unwrap().load_ledger().unwrap().len();
+    assert!(fills_before.iter().any(|f| f.id.0 == e1_fill_id && f.order_id == o1));
+    let fills_len_before = fills_before.len();
+    let cash_before_dup_e1 = recovered.ledger().cash_balance;
+
+    // Duplicate E1 in the restarted OS process must be a strict no-op.
+    recovered
+        .process_simulation_events(
+            &[ExecutionEvent::Fill {
+                classification: EventClassification::SIMULATION_ONLY,
+                order_id: o1,
+                symbol: "RELIANCE".into(),
+                side: Side::Sell,
+                price: Price(100_00),
+                qty: Qty(15),
+                cumulative_qty: Qty(15),
+                timestamp_ns: 21,
+            }],
+            21,
+        )
+        .unwrap();
+    assert_inventory(&recovered, "RELIANCE", 85, 25, 60);
+    assert_eq!(recovered.ledger().cash_balance, cash_before_dup_e1);
+    assert_eq!(
+        recovered.journal().unwrap().load_fills().unwrap().len(),
+        fills_len_before
+    );
+    assert_eq!(
+        recovered.journal().unwrap().load_ledger().unwrap().len(),
+        ledger_before
+    );
+
+    match mode.as_str() {
+        "PATH_A" => {
+            recovered
+                .process_simulation_events(
+                    &[ExecutionEvent::Fill {
+                        classification: EventClassification::SIMULATION_ONLY,
+                        order_id: o1,
+                        symbol: "RELIANCE".into(),
+                        side: Side::Sell,
+                        price: Price(100_00),
+                        qty: Qty(25),
+                        cumulative_qty: Qty(40),
+                        timestamp_ns: 22,
+                    }],
+                    22,
+                )
+                .unwrap();
+            assert_inventory(&recovered, "RELIANCE", 60, 0, 60);
+            assert_eq!(recovered.get_order(o1).unwrap().state, OrderState::Filled);
+            let cash_after_e2 = recovered.ledger().cash_balance;
+            let fills_after_e2 = recovered.journal().unwrap().load_fills().unwrap().len();
+            let ledger_after_e2 = recovered.journal().unwrap().load_ledger().unwrap().len();
+
+            // Duplicate E2 ignored idempotently.
+            recovered
+                .process_simulation_events(
+                    &[ExecutionEvent::Fill {
+                        classification: EventClassification::SIMULATION_ONLY,
+                        order_id: o1,
+                        symbol: "RELIANCE".into(),
+                        side: Side::Sell,
+                        price: Price(100_00),
+                        qty: Qty(25),
+                        cumulative_qty: Qty(40),
+                        timestamp_ns: 23,
+                    }],
+                    23,
+                )
+                .unwrap();
+            assert_inventory(&recovered, "RELIANCE", 60, 0, 60);
+            assert_eq!(recovered.ledger().cash_balance, cash_after_e2);
+            assert_eq!(
+                recovered.journal().unwrap().load_fills().unwrap().len(),
+                fills_after_e2
+            );
+            assert_eq!(
+                recovered.journal().unwrap().load_ledger().unwrap().len(),
+                ledger_after_e2
+            );
+        }
+        "PATH_B" => {
+            recovered.cancel_order(o1, 22).unwrap();
+            assert_inventory(&recovered, "RELIANCE", 85, 0, 85);
+            assert_eq!(recovered.get_order(o1).unwrap().state, OrderState::Canceled);
+            let cash_after_cancel = recovered.ledger().cash_balance;
+            let ledger_after_cancel = recovered.journal().unwrap().load_ledger().unwrap().len();
+
+            let dup_ack = recovered
+                .process_simulation_events(
+                    &[ExecutionEvent::CancelAck {
+                        classification: EventClassification::SIMULATION_ONLY,
+                        order_id: o1,
+                        symbol: "RELIANCE".into(),
+                        timestamp_ns: 23,
+                    }],
+                    23,
+                )
+                .unwrap_err();
+            assert!(matches!(dup_ack, OmsError::TerminalOrder(id) if id == o1));
+            let dup_cancel = recovered.cancel_order(o1, 24).unwrap_err();
+            assert!(matches!(dup_cancel, OmsError::TerminalOrder(id) if id == o1));
+            assert_inventory(&recovered, "RELIANCE", 85, 0, 85);
+            assert_eq!(recovered.ledger().cash_balance, cash_after_cancel);
+            assert_eq!(
+                recovered.journal().unwrap().load_ledger().unwrap().len(),
+                ledger_after_cancel
+            );
+        }
+        other => panic!("unexpected mode: {other}"),
+    }
+}
+
+#[test]
+fn true_process_restart_recovers_85_25_60_and_completes_paths_a_and_b() {
+    let exe = std::env::current_exe().unwrap();
+    for mode in ["PATH_A", "PATH_B"] {
+        let db = tmp_db(&format!("os-restart-{mode}"));
+        let ready = db.parent().unwrap().join("stage1.ready");
+
+        let mut child1 = std::process::Command::new(&exe)
+            .arg("true_process_restart_child_stage1_persist_e1")
+            .arg("--exact")
+            .arg("--nocapture")
+            .env("TIDE_V6_13_STAGE1_DB", &db)
+            .env("TIDE_V6_13_STAGE1_READY", &ready)
+            .spawn()
+            .unwrap();
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !ready.exists() {
+            if let Some(status) = child1.try_wait().unwrap() {
+                panic!("stage1 child exited before ready ({mode}): {status}");
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = child1.kill();
+                let _ = child1.wait();
+                panic!("stage1 child timed out waiting for ready ({mode})");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        let meta = std::fs::read_to_string(&ready).unwrap();
+
+        // Abrupt OS termination (no destructors run).
+        child1.kill().unwrap();
+        let _ = child1.wait().unwrap();
+
+        let status2 = std::process::Command::new(&exe)
+            .arg("true_process_restart_child_stage2_recover")
+            .arg("--exact")
+            .arg("--nocapture")
+            .env("TIDE_V6_13_STAGE2_DB", &db)
+            .env("TIDE_V6_13_STAGE2_META", meta.trim())
+            .env("TIDE_V6_13_STAGE2_MODE", mode)
+            .status()
+            .unwrap();
+        assert!(
+            status2.success(),
+            "stage2 OS-restart child failed for {mode}: {status2}"
+        );
+
+        cleanup_db(&db);
+    }
+}
