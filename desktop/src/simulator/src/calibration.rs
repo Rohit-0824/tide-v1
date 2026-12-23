@@ -17,7 +17,6 @@ const IMPACT_CENTI_BPS_PER_BP: u128 = 100;
 const RATIO_SCALE_SQ: u128 = 1_000_000_000_000_000_000; // (1e9)^2
 const RATIO_SCALE: u128 = 1_000_000_000;
 const QUEUE_SCALE: i128 = 1_000_000;
-const BPS_DENOM: i128 = 10_000;
 const CENTI_BPS_DENOM: i128 = 1_000_000; // 10_000 bps * 100 centi-bps/bp
 
 /// Deterministic error variants. All invalid inputs fail closed.
@@ -671,6 +670,11 @@ impl CalibrationEngine {
         if scenario.initial_cash.0 < 0 {
             return Err(CalibrationError::InvalidCash(scenario.initial_cash.0));
         }
+        for qty in scenario.initial_positions.values() {
+            if qty.0 < 0 {
+                return Err(CalibrationError::InvalidQty(qty.0));
+            }
+        }
 
         // Validate events fail-closed before processing.
         let mut prev_ts: Option<u64> = None;
@@ -717,6 +721,12 @@ impl CalibrationEngine {
                     ask_qty,
                     timestamp_ns,
                 } => {
+                    if scenario.available_fidelity < FidelityTier::L1 {
+                        return Err(CalibrationError::InsufficientFidelity {
+                            claimed: FidelityTier::L1,
+                            available: scenario.available_fidelity,
+                        });
+                    }
                     if bid_price.0 <= 0 {
                         return Err(CalibrationError::InvalidPrice(bid_price.0));
                     }
@@ -741,6 +751,12 @@ impl CalibrationEngine {
                 CalibrationEvent::L2CancelAtLevel {
                     price, cancel_qty, ..
                 } => {
+                    if scenario.available_fidelity < FidelityTier::L2 {
+                        return Err(CalibrationError::InsufficientFidelity {
+                            claimed: FidelityTier::L2,
+                            available: scenario.available_fidelity,
+                        });
+                    }
                     if price.0 <= 0 {
                         return Err(CalibrationError::InvalidPrice(price.0));
                     }
@@ -749,6 +765,12 @@ impl CalibrationEngine {
                     }
                 }
                 CalibrationEvent::L2AggressorTrade { price, qty, .. } => {
+                    if scenario.available_fidelity < FidelityTier::L2 {
+                        return Err(CalibrationError::InsufficientFidelity {
+                            claimed: FidelityTier::L2,
+                            available: scenario.available_fidelity,
+                        });
+                    }
                     if price.0 <= 0 {
                         return Err(CalibrationError::InvalidPrice(price.0));
                     }
@@ -815,7 +837,6 @@ impl CalibrationEngine {
             });
         }
 
-        let mut _rng = SplitMix64::new(seed);
         let mut cash = scenario.initial_cash;
         let mut positions = scenario.initial_positions.clone();
         let mut fills: Vec<CalibrationFill> = Vec::new();
@@ -827,8 +848,6 @@ impl CalibrationEngine {
         for ev in &scenario.events {
             let ev_ts = ev.timestamp_ns();
             let ev_sym = ev.symbol();
-            // Seeded tie-break draw is deterministic and reproducible per event.
-            let _tie = _rng.next_u64();
 
             match ev {
                 CalibrationEvent::OhlcvBar {
@@ -969,6 +988,9 @@ impl CalibrationEngine {
                         }
                     }
                 }
+                // Resting-order acknowledgment semantics: `submit_ts_ns` is when the
+                // passive order is already resting on the book; `profile.latency_ns`
+                // applies to newly submitted aggressive market-crossing orders.
                 CalibrationEvent::L2CancelAtLevel {
                     side,
                     price,
@@ -1014,6 +1036,9 @@ impl CalibrationEngine {
                         }
                     }
                 }
+                // Resting-order acknowledgment semantics: `submit_ts_ns` is when the
+                // passive order is already resting on the book; `profile.latency_ns`
+                // applies to newly submitted aggressive market-crossing orders.
                 CalibrationEvent::L2AggressorTrade {
                     aggressor_side,
                     price,
@@ -1067,7 +1092,7 @@ impl CalibrationEngine {
                                     )?;
                                     cash = next_cash;
                                     st.remaining_qty -= fill_qty;
-                                    aggr_scaled -= (fill_qty as i128) * QUEUE_SCALE;
+                                    aggr_scaled = surplus - (fill_qty as i128) * QUEUE_SCALE;
                                     total_fees = total_fees
                                         .checked_add(fee_paid)
                                         .ok_or(CalibrationError::Overflow("total fees"))?;
@@ -1087,11 +1112,16 @@ impl CalibrationEngine {
                                         spread_fallback_applied: false,
                                         timestamp_ns: ev_ts,
                                     });
+                                } else {
+                                    aggr_scaled = surplus;
                                 }
                             }
                         }
                     }
                 }
+                // Resting-order acknowledgment semantics: stop-loss orders submitted
+                // prior to the overnight gap (`submit_ts_ns <= ev_ts`) trigger and
+                // execute strictly at the post-gap equilibrium price (or worse).
                 CalibrationEvent::OvernightGap {
                     post_gap_price,
                     available_qty,
@@ -1284,6 +1314,12 @@ fn apply_fill_accounting(
             let updated_cash = cash
                 .checked_add(net_credit)
                 .ok_or(CalibrationError::Overflow("cash add"))?;
+            if updated_cash.0 < 0 {
+                return Err(CalibrationError::InsufficientCash {
+                    required_paise: fee_paid.0.saturating_sub(notional.0),
+                    available_paise: cash.0,
+                });
+            }
             let updated_pos = cur
                 .checked_sub(qty)
                 .ok_or(CalibrationError::Overflow("position sub"))?;
@@ -1409,6 +1445,3 @@ fn push_kv_num(out: &mut String, key: &str, val: impl fmt::Display, first: bool)
     out.push(':');
     out.push_str(&val.to_string());
 }
-
-#[allow(dead_code)]
-const _BPS_DENOM_SANITY: i128 = BPS_DENOM;

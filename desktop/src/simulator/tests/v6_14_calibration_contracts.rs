@@ -378,3 +378,71 @@ fn three_profile_comparison_report_labels_uncalibrated_and_is_simulation_only() 
     assert!(json.contains("\"profile_id\":\"STRESSED\""));
     println!("V6_14_CALIBRATION_REPORT_JSON={json}");
 }
+
+#[test]
+fn event_fidelity_negative_positions_and_multi_order_queue_exhaustion_enforced() {
+    // (a) L2 event inside an OHLCV scenario must fail closed even with NoneAggressiveOnly.
+    let mut s_mismatch = base_l2_scenario();
+    s_mismatch.available_fidelity = FidelityTier::Ohlcv;
+    s_mismatch.claimed_fidelity = FidelityTier::Ohlcv;
+    let mut agg_only = CalibrationProfile::baseline();
+    agg_only.queue_model = QueueModel::NoneAggressiveOnly;
+    assert_eq!(
+        CalibrationEngine::run(&agg_only, &s_mismatch, 1),
+        Err(CalibrationError::InsufficientFidelity {
+            claimed: FidelityTier::L2,
+            available: FidelityTier::Ohlcv,
+        })
+    );
+
+    // (b) Negative initial_positions must fail closed.
+    let mut s_neg_pos = base_l2_scenario();
+    s_neg_pos.initial_positions.insert("INFY".to_string(), Qty(-5));
+    assert_eq!(
+        CalibrationEngine::run(&CalibrationProfile::baseline(), &s_neg_pos, 1),
+        Err(CalibrationError::InvalidQty(-5))
+    );
+
+    // (c) Multi-order L2 aggressor must consume queue_ahead of order 1 before reaching order 2.
+    let mut s_multi = base_l2_scenario();
+    s_multi.orders = vec![
+        CalibrationOrder {
+            order_id: 1,
+            submit_ts_ns: 1_000,
+            symbol: "INFY".to_string(),
+            side: Side::Buy,
+            qty: Qty(50),
+            kind: CalibrationOrderKind::PassiveLimit {
+                limit_price: Price(100_000),
+                initial_queue_ahead: Qty(300),
+            },
+        },
+        CalibrationOrder {
+            order_id: 2,
+            submit_ts_ns: 1_000,
+            symbol: "INFY".to_string(),
+            side: Side::Buy,
+            qty: Qty(50),
+            kind: CalibrationOrderKind::PassiveLimit {
+                limit_price: Price(100_000),
+                initial_queue_ahead: Qty(100),
+            },
+        },
+    ];
+    s_multi.events = vec![CalibrationEvent::L2AggressorTrade {
+        timestamp_ns: 2_000,
+        symbol: "INFY".to_string(),
+        aggressor_side: Side::Sell,
+        price: Price(100_000),
+        qty: Qty(320),
+    }];
+    let res = CalibrationEngine::run(&CalibrationProfile::conservative(), &s_multi, 1)
+        .expect("multi-order run");
+    // Order 1 consumes 300 ahead + 20 fill (remaining 30), leaving aggr_scaled = 0.
+    // Order 2 must NOT double-spend the 300 already consumed ahead of order 1.
+    assert_eq!(res.fills.len(), 1);
+    assert_eq!(res.fills[0].order_id, 1);
+    assert_eq!(res.fills[0].filled_qty, Qty(20));
+    assert_eq!(res.remaining_by_order.get(&1), Some(&Qty(30)));
+    assert_eq!(res.remaining_by_order.get(&2), Some(&Qty(50)));
+}
