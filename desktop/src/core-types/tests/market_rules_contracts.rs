@@ -218,6 +218,35 @@ fn order_admission_enforces_session_reduce_only_and_tick_alignment() {
         ),
         OrderAdmissionDecision::Admitted(MarketSessionState::Continuous)
     );
+    // Market orders must reject Some(order_price) fail-closed and admit None.
+    assert_eq!(
+        admit_order_for_session(
+            d,
+            IstTimeSeconds::from_hms(10, 0, 0).unwrap(),
+            &cal,
+            CasEligibility::FnoCashEligible,
+            RuleOrderType::Market,
+            Some(Price(150_000)),
+            Qty(10),
+            TickRuleInput::ReferencePrice(Price(150_000)),
+            false,
+        ),
+        OrderAdmissionDecision::Rejected(OrderAdmissionRejection::InvalidPrice)
+    );
+    assert_eq!(
+        admit_order_for_session(
+            d,
+            IstTimeSeconds::from_hms(10, 0, 0).unwrap(),
+            &cal,
+            CasEligibility::FnoCashEligible,
+            RuleOrderType::Market,
+            None,
+            Qty(10),
+            TickRuleInput::ReferencePrice(Price(150_000)),
+            false,
+        ),
+        OrderAdmissionDecision::Admitted(MarketSessionState::Continuous)
+    );
 }
 
 #[test]

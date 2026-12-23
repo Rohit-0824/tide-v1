@@ -450,6 +450,8 @@ pub fn admit_order_for_session(
         if !aligned {
             return OrderAdmissionDecision::Rejected(OrderAdmissionRejection::TickMisaligned);
         }
+    } else if order_price.is_some() {
+        return OrderAdmissionDecision::Rejected(OrderAdmissionRejection::InvalidPrice);
     }
     OrderAdmissionDecision::Admitted(state)
 }
