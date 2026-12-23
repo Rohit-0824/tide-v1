@@ -1,0 +1,19 @@
+{
+  "mission_id": "V6-06",
+  "pull_request": "https://github.com/Rohit-0824/tide-v1/pull/18",
+  "branch": "feat/v6-06-ledger-differential",
+  "git_sha": "565c1b25cc7fa2a28354dbbe5ef6777ce517c962",
+  "workflow_run_id": 51114383212,
+  "workflow_url": "https://github.com/Rohit-0824/tide-v1/actions/runs/51114383212",
+  "target": "x86_64-pc-windows-gnu",
+  "cargo_lock_sha256": "03109acacdff569111fda805fbf79fedc15c8c0e7f72a76823f7886235471319",
+  "command": "cargo test --locked --no-fail-fast --manifest-path desktop/Cargo.toml --target x86_64-pc-windows-gnu -j 2 -p oms --all-targets -- --test-threads=1",
+  "exit_code": 0,
+  "passed": 82,
+  "failed": 0,
+  "ignored": 0,
+  "breakdown": { "oms_lib": "77/77", "reference_ledger_differential": "5/5" },
+  "local_archive_path": "E:\\Tide-Workspace\\Cloud-Artifacts\\ci-runs\\run-51114383212-565c1b25",
+  "classification": "CLOUD_VERIFIED_V6_06",
+  "notes": "Test-only NaiveReferenceLedger differential suite (zero production edits). PR #18 open for owner merge review."
+}

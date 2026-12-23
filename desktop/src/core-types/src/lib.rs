@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
 pub mod fees;
+pub mod market_rules;
+pub mod rules;
 
 use thiserror::Error;
 use serde::{Deserialize, Serialize};
@@ -20,6 +22,8 @@ pub enum CoreTypeError {
     DivisionByZero,
     #[error("invalid decimal text")]
     InvalidDecimal,
+    #[error("invalid positive persistent identity: {0}")]
+    InvalidIdentity(u64),
 }
 
 pub type CoreTypeResult<T> = Result<T, CoreTypeError>;
@@ -130,6 +134,12 @@ impl Money {
     pub fn checked_div(self, rhs: Self) -> Option<Self> {
         if rhs.0 == 0 { None } else { self.0.checked_div(rhs.0).map(Self) }
     }
+    pub fn checked_neg(self) -> Option<Self> {
+        self.0.checked_neg().map(Self)
+    }
+    pub fn checked_abs(self) -> Option<Self> {
+        self.0.checked_abs().map(Self)
+    }
     pub fn from_inr_decimal_str(text: &str) -> CoreTypeResult<Self> {
         parse_scaled_decimal(text, MONEY_SCALE).map(Self)
     }
@@ -164,6 +174,9 @@ impl Price {
     }
     pub fn checked_sub(self, rhs: Self) -> Option<Self> {
         self.0.checked_sub(rhs.0).map(Self)
+    }
+    pub fn is_multiple_of_tick(self, tick: Price) -> bool {
+        self.0 > 0 && tick.0 > 0 && self.0 % tick.0 == 0
     }
     pub fn checked_mul_qty(self, qty: Qty) -> Option<i128> {
         (self.0 as i128).checked_mul(qty.0 as i128)
@@ -259,6 +272,138 @@ impl<'de> serde::Deserialize<'de> for Qty {
             return Err(serde::de::Error::custom("quantity must be non-negative"));
         }
         Ok(Qty(value))
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[repr(transparent)]
+pub struct OrderId(u64);
+
+impl OrderId {
+    pub fn new(raw: u64) -> CoreTypeResult<Self> {
+        if raw == 0 || i64::try_from(raw).is_err() {
+            Err(CoreTypeError::InvalidIdentity(raw))
+        } else {
+            Ok(Self(raw))
+        }
+    }
+
+    pub const fn as_u64(self) -> u64 {
+        self.0
+    }
+
+    pub fn as_sql_i64(self) -> CoreTypeResult<i64> {
+        i64::try_from(self.0).map_err(|_| CoreTypeError::InvalidIdentity(self.0))
+    }
+}
+
+impl fmt::Display for OrderId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for OrderId {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = u64::deserialize(deserializer)?;
+        Self::new(value).map_err(serde::de::Error::custom)
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[repr(transparent)]
+pub struct ExecutionId(u64);
+
+impl ExecutionId {
+    pub fn new(raw: u64) -> CoreTypeResult<Self> {
+        if raw == 0 || i64::try_from(raw).is_err() {
+            Err(CoreTypeError::InvalidIdentity(raw))
+        } else {
+            Ok(Self(raw))
+        }
+    }
+
+    pub const fn as_u64(self) -> u64 {
+        self.0
+    }
+
+    pub fn as_sql_i64(self) -> CoreTypeResult<i64> {
+        i64::try_from(self.0).map_err(|_| CoreTypeError::InvalidIdentity(self.0))
+    }
+}
+
+impl fmt::Display for ExecutionId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ExecutionId {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = u64::deserialize(deserializer)?;
+        Self::new(value).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Structural zero-sized capability marker certifying that an operation is
+/// restricted to simulation / paper-only execution. No `Default`, no
+/// `Deserialize`, and no live-execution constructor exist in this crate.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct PaperOnlyProof(());
+
+impl PaperOnlyProof {
+    pub const fn simulation_only() -> Self {
+        Self(())
+    }
+
+    pub const fn classification(self) -> &'static str {
+        "SIMULATION_ONLY"
+    }
+}
+
+/// Explicit isolated operating modes for Tide V6. Real-money live order
+/// submission remains permanently disabled (`allows_live_order_submission == false`)
+/// across every variant in default builds.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TradingMode {
+    OfflineResearch,
+    HistoricalReplay,
+    LivePaper,
+    ShadowExecution,
+    LiveExecutionLocked,
+    Halted,
+}
+
+impl TradingMode {
+    pub const fn allows_live_order_submission(self) -> bool {
+        false
+    }
+
+    pub const fn allows_paper_simulation(self) -> bool {
+        matches!(
+            self,
+            Self::OfflineResearch
+                | Self::HistoricalReplay
+                | Self::LivePaper
+                | Self::ShadowExecution
+        )
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::OfflineResearch => "OFFLINE_RESEARCH",
+            Self::HistoricalReplay => "HISTORICAL_REPLAY",
+            Self::LivePaper => "LIVE_PAPER",
+            Self::ShadowExecution => "SHADOW_EXECUTION",
+            Self::LiveExecutionLocked => "LIVE_EXECUTION_LOCKED",
+            Self::Halted => "HALTED",
+        }
     }
 }
 
@@ -536,5 +681,54 @@ mod tests {
         assert_eq!(average_price(Money(-7), Qty(2)), Some(Price(-4))); // -3.5 -> -4 (even)
         // Documented current convention (not a validated price): zero qty yields Price::ZERO.
         assert_eq!(average_price(Money(100), Qty(0)), Some(Price::ZERO));
+    }
+
+    #[test]
+    fn order_and_execution_ids_enforce_sql_positive_bounds() {
+        assert_eq!(OrderId::new(0), Err(CoreTypeError::InvalidIdentity(0)));
+        assert_eq!(ExecutionId::new(0), Err(CoreTypeError::InvalidIdentity(0)));
+        let max_valid = i64::MAX as u64;
+        assert_eq!(OrderId::new(1).unwrap().as_sql_i64(), Ok(1));
+        assert_eq!(OrderId::new(max_valid).unwrap().as_sql_i64(), Ok(i64::MAX));
+        assert_eq!(OrderId::new(max_valid + 1), Err(CoreTypeError::InvalidIdentity(max_valid + 1)));
+        assert_eq!(ExecutionId::new(max_valid).unwrap().as_u64(), max_valid);
+        assert_eq!(ExecutionId::new(max_valid + 1), Err(CoreTypeError::InvalidIdentity(max_valid + 1)));
+        assert!(serde_json::from_str::<OrderId>("0").is_err());
+        assert!(serde_json::from_str::<OrderId>(&format!("{}", max_valid + 1)).is_err());
+        assert_eq!(serde_json::from_str::<OrderId>("42").unwrap().as_u64(), 42);
+        assert!(serde_json::from_str::<ExecutionId>("0").is_err());
+        assert_eq!(serde_json::from_str::<ExecutionId>("7").unwrap().as_u64(), 7);
+    }
+
+    #[test]
+    fn checked_neg_abs_and_tick_multiple() {
+        assert_eq!(Money(i64::MIN).checked_neg(), None);
+        assert_eq!(Money(i64::MIN).checked_abs(), None);
+        assert_eq!(Money(-42).checked_neg(), Some(Money(42)));
+        assert_eq!(Money(-42).checked_abs(), Some(Money(42)));
+        assert!(Price(250_05).is_multiple_of_tick(Price(5)));
+        assert!(!Price(250_01).is_multiple_of_tick(Price(5)));
+        assert!(!Price(0).is_multiple_of_tick(Price(1)));
+        assert!(!Price(100).is_multiple_of_tick(Price(0)));
+    }
+
+    #[test]
+    fn paper_only_proof_and_trading_modes_forbid_live_orders() {
+        let proof = PaperOnlyProof::simulation_only();
+        assert_eq!(proof.classification(), "SIMULATION_ONLY");
+        for mode in [
+            TradingMode::OfflineResearch,
+            TradingMode::HistoricalReplay,
+            TradingMode::LivePaper,
+            TradingMode::ShadowExecution,
+            TradingMode::LiveExecutionLocked,
+            TradingMode::Halted,
+        ] {
+            assert!(!mode.allows_live_order_submission(), "{mode:?} must never allow live orders");
+        }
+        assert!(TradingMode::LivePaper.allows_paper_simulation());
+        assert!(!TradingMode::LiveExecutionLocked.allows_paper_simulation());
+        assert!(!TradingMode::Halted.allows_paper_simulation());
+        assert_eq!(TradingMode::LiveExecutionLocked.as_str(), "LIVE_EXECUTION_LOCKED");
     }
 }

@@ -5,6 +5,11 @@ Sanitized historical receipts live under `reports/master/evidence/`. **Historica
 ## Cloud CI verification (active on `Rohit-0824/tide-v1`)
 | Receipt / Run | Scope / Result | Classification |
 |---|---|---|
+| `cloud-V6-09-51144388561.json` ([run 51144388561](https://github.com/Rohit-0824/tide-v1/actions/runs/51144388561)) | PR #21 `feat/v6-09-sqlite-resilience` @ `25b0ab40`: `event-journal --all-targets` **34/34** (6 new resilience tests: UNC/cloud guard, `VACUUM INTO`, pre-migration backup, corruption, `SQLITE_FULL`, concurrent `AlreadyHeld`) | CLOUD_VERIFIED_V6_09 |
+| `cloud-V6-08-51144669777.json` ([run 51144669777](https://github.com/Rohit-0824/tide-v1/actions/runs/51144669777)) | PR #20 `feat/v6-08-risk-emergency` @ `e1df55d8`: `risk-engine` **44/44** + `hft-app` **53+2+1+2** (**102/102** passed, 0 failed) | CLOUD_VERIFIED_V6_08 |
+| `cloud-V6-07-51115455522.json` ([run 51115455522](https://github.com/Rohit-0824/tide-v1/actions/runs/51115455522)) | PR #19 `feat/v6-07-oms-lifecycle` @ `3e2f2025`: `oms --lib` **77/77** + `order_lifecycle_invariants` **5/5** (**82/82** passed, 0 failed) | CLOUD_VERIFIED_V6_07 |
+| `cloud-V6-06-51114383212.json` ([run 51114383212](https://github.com/Rohit-0824/tide-v1/actions/runs/51114383212)) | PR #18 `feat/v6-06-ledger-differential` @ `565c1b25`: `oms --lib` **77/77** + `reference_ledger_differential` **5/5** (**82/82** passed, 0 failed) | CLOUD_VERIFIED_V6_06 |
+| `cloud-V6-05-51112585266.json` ([run 51112585266](https://github.com/Rohit-0824/tide-v1/actions/runs/51112585266)) | PR #17 `feat/v6-05-financial-domain` @ `9cc8bd25`: `core-types` **28/28** + `simulator` **10/10** (**38/38** passed, 0 failed) | CLOUD_VERIFIED_V6_05 |
 | `cloud-T13-packaging-51053876210.json` ([run 51053876210](https://github.com/Rohit-0824/tide-v1/actions/runs/51053876210)) | `main` @ `1de6ee22`: `0.1.0-rc1` `UNSIGNED_CANDIDATE` zip (`16.36 MB`, SHA-256 `05f54c4e...`), `0` extra DLLs, startup checks exit `0`, `cargo tree` no `test-barrier`, `7/7` installer fixture tests, release `perf_bench` p50 `203 µs` / p95 `264 µs` / **p99 `470 µs`** | UNSIGNED_CANDIDATE |
 | `cloud-T12-security-perf-51026551289.json` ([run 51026551289](https://github.com/Rohit-0824/tide-v1/actions/runs/51026551289)) | `feat/t12-security-reliability-perf` @ `778f5f1e`: single-revision **all 9 crates 390/390** (`crash_test_helper` built), RustSec **0** target findings, static unsafe/live-route clean | CLOUD_VERIFIED_T12 |
 | `cloud-T11-desktop-ui-51023521094.json` ([run 51023521094](https://github.com/Rohit-0824/tide-v1/actions/runs/51023521094)) | `feat/t11-desktop-ui-parity` @ `3833c3b4`: `desktop-ui` **32/32** lib + **1/1** bin + `hft-app`/`desktop-ui` build PASSED (`hft-app` 56/56 on `51022304972`) | CLOUD_VERIFIED_T11 |
@@ -25,7 +30,8 @@ Sanitized historical receipts live under `reports/master/evidence/`. **Historica
 
 ## Local Cloud Artifact Archive (V6-00, 2026-12-22)
 - **Archive root:** `E:\Tide-Workspace\Cloud-Artifacts\` (`manifests\artifact-archive-index.json`)
-- **Live artifacts archived:** **17/17** non-expired GitHub Actions artifacts downloaded from `Rohit-0824/tide-v1` across runs `51053876210`, `51040657690`, `51034627469`, and prior Wave 4–5 runs.
+- **Live artifacts archived:** **21/21** live artifacts (**27 total indexed**) downloaded from `Rohit-0824/tide-v1` including all Wave 4–5 and Phase B (`V6-05`–`V6-09`) runs.
+- **Research archive preserved:** `E:\Tide-Workspace\Research\Tide_Master_Research_DR01-DR80.zip` (`155,909` B, SHA-256 `DD4193A594E6D0901A1D2ED49D12BC622F78C37FA1D059FADFBE3D2CBCFF8DA7`, `39` docs extracted to `DR01-DR80-20261222\`). `DR81–DR95` unavailable locally/via HTTP.
 - **Preserved candidate:** `E:\Tide-Workspace\Cloud-Artifacts\releases\0.1.0-rc1-1de6ee22-run51053876210\`
   - Outer ZIP: `Tide-0.1.0-rc1-windows-x86_64-gnu.zip` (`16,362,289` B, SHA-256 `05f54c4eeb8379916ddcf198cdfe9b10b1e8706ebfdccbb7ddbe77ba6d67f218`)
   - Inner `SHA256SUMS.txt`: **7/7** files verified (`Cargo.lock`, `desktop-ui.exe`, `hft-app.exe`, `Install-Tide.ps1`, `operator-guide.md`, `payload-manifest.json`, `test-log.txt`)

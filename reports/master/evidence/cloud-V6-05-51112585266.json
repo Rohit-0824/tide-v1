@@ -1,0 +1,19 @@
+{
+  "mission_id": "V6-05",
+  "pull_request": "https://github.com/Rohit-0824/tide-v1/pull/17",
+  "branch": "feat/v6-05-financial-domain",
+  "git_sha": "9cc8bd255cf2c6e6d6bf045e7ce025028cb0bc15",
+  "workflow_run_id": 51112585266,
+  "workflow_url": "https://github.com/Rohit-0824/tide-v1/actions/runs/51112585266",
+  "target": "x86_64-pc-windows-gnu",
+  "cargo_lock_sha256": "03109acacdff569111fda805fbf79fedc15c8c0e7f72a76823f7886235471319",
+  "command": "cargo test --locked --no-fail-fast --manifest-path desktop/Cargo.toml --target x86_64-pc-windows-gnu -j 2 -p core-types -p simulator --all-targets -- --test-threads=1",
+  "exit_code": 0,
+  "passed": 38,
+  "failed": 0,
+  "ignored": 0,
+  "breakdown": { "core-types": "28/28", "simulator": "10/10" },
+  "local_archive_path": "E:\\Tide-Workspace\\Cloud-Artifacts\\ci-runs\\run-51112585266-9cc8bd25",
+  "classification": "CLOUD_VERIFIED_V6_05",
+  "notes": "PR #17 open for owner merge review; not yet merged or combined-tested with PRs #18-#21."
+}

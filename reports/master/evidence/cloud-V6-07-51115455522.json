@@ -1,0 +1,19 @@
+{
+  "mission_id": "V6-07",
+  "pull_request": "https://github.com/Rohit-0824/tide-v1/pull/19",
+  "branch": "feat/v6-07-oms-lifecycle",
+  "git_sha": "3e2f20257e3fbc9116e49666add2df3649d91e25",
+  "workflow_run_id": 51115455522,
+  "workflow_url": "https://github.com/Rohit-0824/tide-v1/actions/runs/51115455522",
+  "target": "x86_64-pc-windows-gnu",
+  "cargo_lock_sha256": "03109acacdff569111fda805fbf79fedc15c8c0e7f72a76823f7886235471319",
+  "command": "cargo test --locked --no-fail-fast --manifest-path desktop/Cargo.toml --target x86_64-pc-windows-gnu -j 2 -p oms --all-targets -- --test-threads=1",
+  "exit_code": 0,
+  "passed": 82,
+  "failed": 0,
+  "ignored": 0,
+  "breakdown": { "oms_lib": "77/77", "order_lifecycle_invariants": "5/5" },
+  "local_archive_path": "E:\\Tide-Workspace\\Cloud-Artifacts\\ci-runs\\run-51115455522-3e2f2025",
+  "classification": "CLOUD_VERIFIED_V6_07",
+  "notes": "Test-only order lifecycle invariants (zero production edits). PR #19 open for owner merge review."
+}

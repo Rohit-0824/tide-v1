@@ -42,7 +42,9 @@ pub mod book;
 pub mod contracts;
 pub mod feed;
 pub mod feed_supervisor;
+pub mod historical;
 pub mod instrument;
+pub mod port;
 pub mod replay;
 
 pub use analytics::{
@@ -64,6 +66,17 @@ pub use feed_supervisor::{
     FeedAction, FeedEvent, FeedFailure, FeedStatus, FeedSupervisor, BOOK_FRESHNESS_MS,
     CONNECT_TIMEOUT_MS, HEARTBEAT_TIMEOUT_MS, MAX_JITTER_MS, MAX_RECONNECT_MS,
 };
+pub use historical::{
+    sha256_hex, DatasetManifest, DatasetProvenance, GapKind, GapReport, HistoricalError,
+    HistoricalIngestor, HistoricalRecord, HistoricalStore, IngestOptions, IngestedDataset,
+    OutOfOrderPolicy, StorageQuota, TimestampDomain, MAX_HISTORICAL_DATASETS, MAX_HISTORICAL_ROWS,
+    MIN_HISTORICAL_EPOCH_MS,
+};
 pub use instrument::{
     InstrumentError, InstrumentMetadata, InstrumentRegistry, RawInstrumentMetadata,
+};
+pub use port::{
+    FixtureMarketDataAdapter, MarketDataPort, MockMarketDataAdapter, PortConnectionState,
+    PortEnvelope, PortError, PortHealth, PortNormalizerBridge, ProviderIdentity,
+    MAX_PORT_QUEUE_CAPACITY, MAX_PROVIDER_ID_LEN,
 };

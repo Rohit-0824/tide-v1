@@ -1,8 +1,8 @@
 {
   "mission": "TIDE_MASTER_V6",
-  "updated": "2026-12-22",
-  "revision": "4ca159a9d071087127ec98f6f673ef4cbd9090a1",
-  "working_tree": "V6_00_04_FOUNDATION_IMPLEMENTED_PENDING_PR16_REVIEW (17 cloud artifacts archived; 0.1.0-rc1 7/7 SHA256SUMS verified; DR01-DR36 & Stitch UI docs complete)",
+  "updated": "2026-12-23",
+  "revision": "0d6eac4f1555756169b7e0669fcdccf9fe59214a",
+  "working_tree": "PHASE_B_CLOUD_VERIFIED_PENDING_PR17_22_REVIEW (PR #16 merged; V6-05..09 all green on Windows GNU CI; DR01-DR80 merged; 27 artifacts indexed)",
   "commander_model": "Antigravity Commander (Gemini Neon High)",
   "worker_receipts": [
     {"task": "W-FEE-CONTRACT", "model": "opencode/deepseek-v4.1-flash-free", "status": "BLOCKED_QUOTA", "session": "ses_d715aedaeffeNyJpipBluCAwIq"},
@@ -297,22 +297,28 @@
       "index_path": "E:\\Tide-Workspace\\Cloud-Artifacts\\manifests\\artifact-archive-index.json"
     },
     "V6_01_04_AND_UI_FOUNDATION": {
-      "status": "IMPLEMENTED",
+      "status": "INTEGRATED",
       "branch": "feat/v6-00-04-foundation",
       "base_main": "4ca159a9d071087127ec98f6f673ef4cbd9090a1",
-      "deliverables": [
-        "scripts/Sync-TideWorkspace.ps1",
-        "scripts/Get-TideCloudArtifacts.ps1",
-        "scripts/Verify-TideArtifact.ps1",
-        "scripts/Get-TideMissionStatus.ps1",
-        "scripts/check-arch-dag.py",
-        "docs/v6/* (12 files)",
-        "docs/ui/* (8 files)"
-      ],
+      "pr": "https://github.com/Rohit-0824/tide-v1/pull/16",
+      "merge_commit": "0d6eac4f1555756169b7e0669fcdccf9fe59214a",
+      "merged_at": "2026-12-22T18:57:25Z",
       "design_archive_sha256": "19f2d48e09cd271dcaa478e95ce04497c883b74b949ec4ab51402a9d6a54fa2d",
-      "note": "Docs/scripts PR #16 opened for owner review; do not merge without owner approval. 0 CI minutes consumed."
+      "note": "PR #16 merged into main with owner authorization."
+    },
+    "PHASE_B_V6_05_09_CLOUD_VERIFIED": {
+      "status": "CLOUD_VERIFIED_PENDING_MERGE",
+      "V6_05": {"pr": 17, "branch": "feat/v6-05-financial-domain", "sha": "9cc8bd255cf2c6e6d6bf045e7ce025028cb0bc15", "run_id": 51112585266, "passed": 38, "failed": 0, "receipt": "reports/master/evidence/cloud-V6-05-51112585266.json"},
+      "V6_06": {"pr": 18, "branch": "feat/v6-06-ledger-differential", "sha": "565c1b25cc7fa2a28354dbbe5ef6777ce517c962", "run_id": 51114383212, "passed": 82, "failed": 0, "receipt": "reports/master/evidence/cloud-V6-06-51114383212.json"},
+      "V6_07": {"pr": 19, "branch": "feat/v6-07-oms-lifecycle", "sha": "3e2f20257e3fbc9116e49666add2df3649d91e25", "run_id": 51115455522, "passed": 82, "failed": 0, "receipt": "reports/master/evidence/cloud-V6-07-51115455522.json"},
+      "V6_08": {"pr": 20, "branch": "feat/v6-08-risk-emergency", "sha": "e1df55d88120348c89bcd5678f1b26fb57de730a", "run_id": 51144669777, "passed": 102, "failed": 0, "receipt": "reports/master/evidence/cloud-V6-08-51144669777.json"},
+      "V6_09": {"pr": 21, "branch": "feat/v6-09-sqlite-resilience", "sha": "25b0ab40bbfc15648632c3569e11a9ca9f4edaae", "run_id": 51144388561, "passed": 34, "failed": 0, "receipt": "reports/master/evidence/cloud-V6-09-51144388561.json"},
+      "dr01_dr80_archive_sha256": "DD4193A594E6D0901A1D2ED49D12BC622F78C37FA1D059FADFBE3D2CBCFF8DA7",
+      "dr81_dr95_status": "UNAVAILABLE_LOCAL_AND_BROWSER",
+      "cloud_artifacts_indexed": 27,
+      "note": "PRs #17-#21 passed independently on Windows GNU CI; NOT merged yet. Combined post-merge regression required after owner approves merging."
     }
   },
   "owner_pause_handover": {"status":"RESUMED","report":"reports/master/CODEX_WORK_HANDOVER.md","interrupted_drafts":["desktop/Cargo.toml release profile","scripts/New-TideReleasePackage.ps1","scripts/release/Install-Tide.ps1.in","desktop/src/market-data/src/feed_supervisor.rs"],"verification":"scripts/release/operator-guide.md created; scripts/Test-TideReleasePackage.ps1 7/7 passed; W11 reviewed feed_supervisor.rs (unregistered in lib.rs). Cargo builds blocked at 0.997 GiB free physical RAM (<1.0 GiB guard)."},
-  "next_actionable": "Owner reviews and approves PR #16 (feat/v6-00-04-foundation -> main), chooses next implementation slice (V6-05..V6-09 backend hardening vs V6-22..V6-28 UI parity), and runs native Windows acceptance (GUI, replay, Win+L, signing, clean install/rollback) on archived 0.1.0-rc1. Live trading remains permanently disabled."
+  "next_actionable": "Owner reviews and authorizes merging PRs #17-#22 (V6-05..V6-09 + DR01-DR80/evidence). After merge, run combined affected regression suite, then proceed to V6-10 / V6-35..36 (MarketDataPort + Broker SPI / MockBrokerServer). Native Windows acceptance (GUI, replay, Win+L, signing, clean install) and DR81-DR95 retrieval remain independent pending gates."
 }

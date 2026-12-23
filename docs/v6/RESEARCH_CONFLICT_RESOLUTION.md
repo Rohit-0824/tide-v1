@@ -16,3 +16,18 @@ Where advisory research blueprints (Phase 1 DR01–DR26, Phase 2 DR27–DR36) co
 | 7 | **Live Trading Authorization screen in supplied Stitch HTML** | Supplied `live_trading_authorization_vajra_autonomous_trading/code.html` mock vs permanent paper-only mandate | **Render permanently locked to `LIVE TRADING UNAVAILABLE` (`SIMULATION_ONLY`)** | Non-negotiable requirement: no real-money execution or live broker order-submission paths. Preserves visual continuity of the design while preventing deceptive affordances. |
 | 8 | **2025–2027 regulatory / fee / calendar / broker API claims** | DR02, DR27, DR28, DR34 citing specific circulars, Dec 2026 CAS, 6-tier tick table, 2026 STT/2027 BSE fees, Upstox/Zerodha terms, Aug 2026 retail study | **Marked `REQUIRES_VERIFICATION` against primary official sources before coding V6-05/V6-10/V6-12** | Research reports are advisory documents, not verified legal or regulatory sources. Never encode unverified fee/calendar/ToS claims as settled fact. |
 | 9 | **Unrendered Phase 1 DOM sections (`DR03`, `DR08`, `DR09`)** | Master Index references vs missing standalone bodies in shared Gemini DOM | **Disclosed honestly without inventing text** | `DR03`/`DR08` marked `REQUIRES_VERIFICATION` (supplemented by rendered `DR28`/`DR30`). `DR09` is already independently verified by `reports/master/UPSTREAM_EVALUATION.md` (7/7 evaluated). |
+
+---
+
+## Consolidated Phase 3–4 Conflict Resolutions (C1–C8 from `DR01–DR80` Archive)
+
+| ID | Conflict Area | Authoritative Resolution for Tide V6 |
+|---|---|---|
+| **C1** | **Paper-Only vs Optional Live Execution** | Default builds remain strictly **`SIMULATION_ONLY`** (`TradingMode::allows_live_order_submission() == false` across all 6 variants in PR #17). Any future live capability must stay isolated behind separate opt-in crates/features, separate DBs, Static IP, daily 2FA, Algo ID, MPP, and explicit owner authorization. |
+| **C2** | **SQLite-Only vs Polyglot Storage** | Keep SQLite (`WAL`, `synchronous=FULL`, `3.55.0`) strictly for transactional state (orders, fills, ledger, audit, experiment metadata). Route future high-volume ticks/bars/options to Zstd Parquet + DuckDB/Polars (V6-39) — never PostgreSQL. |
+| **C3** | **Local 3B–4B LLMs vs 8 GB Windows RAM** | Disable local 4B LLMs by default on `≤8 GB` hosts. Use Tier 0 deterministic Rust templates (0 MB) default + optional ONNX INT8 FinBERT / `≤1.7B` Q4 sidecar gated by `dwMemoryLoad < 82%` + optional BYO-key Flash-Lite cloud API. |
+| **C4** | **HFT / Market Making vs Retail API & SEBI Rules** | Reject live market-making & short-horizon microstructure momentum (`70–300 ms` retail RTT, `10 OPS` cap, Budget 2026 F&O STT). Restrict to offline fill calibration / execution timing overlays. |
+| **C5** | **Desktop-Only Execution vs Static IP & Sleep** | Keep Windows laptop as interactive UI, paper simulator & research lab (`₹0/mo`). Optional future live execution uses a separate Mumbai Static-IP relay (`tide-exec-relay`, `≤64 MB`) over WireGuard/mTLS. |
+| **C6** | **Mission Backlog Scope (`V6-35..46` vs `V6-47..50`)** | Canonicalized to **`47` missions (`V6-00`–`V6-46`)** in `DEVELOPMENT_MISSION_BACKLOG.json`, preserving all `V6-00`–`V6-34` IDs intact. |
+| **C7** | **Windows GNU vs MSVC Toolchain** | Keep `x86_64-pc-windows-gnu` as authoritative CI/packaging target; isolate heavy C++ libs (`duckdb` in Python lab, `ort` behind feature flag) to avoid MinGW ABI friction. |
+| **C8** | **Research Thresholds & Cost Estimates** | All targets (`DSR ≥0.95`, `PBO <0.25`, `40–60d` paper, `p99 <500 µs`, monthly cost projections) remain **`PROPOSED` hypotheses** requiring empirical calibration on actual Tide data. |
