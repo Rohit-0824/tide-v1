@@ -1,4 +1,4 @@
-# Master Research Index — Tide V6 (DR01–DR36)
+# Master Research Index — Tide V6 (DR01–DR95)
 
 **Date:** 2026-12-22
 **Program:** Tide V6 Master Development Program (V6-02)
@@ -11,12 +11,14 @@
 | **Phase 1** | DR01–DR26 (26 topics) | https://share.gemini.google/HZSThcEQiief | 218 citations, 181,855 chars | Read via browser session. Standalone bodies for `03_MARKET_MICROSTRUCTURE.md` (DR03), `08_AI_RESEARCH_SYSTEM.md` (DR08), and `09_OPEN_SOURCE_EVALUATION.md` (DR09) **did not render** in the shared DOM (present only via Master Index & cross-references). DR04, DR10, DR13 rendered without filename `h2` headers. DR09 is already covered independently by `reports/master/UPSTREAM_EVALUATION.md`. |
 | **Phase 2** | DR27–DR36 (10 topics) | https://share.gemini.google/lpo0PO7XgRsk | 272 citations, 148,596 chars | Full bodies rendered and reconciled. |
 | **Phases 3–4 (Consolidated)** | DR37–DR80 (44 new topics inside 80-record archive) | `E:\Tide-Workspace\Research\Tide_Master_Research_DR01-DR80.zip` (SHA-256 `DD4193A594E6D0901A1D2ED49D12BC622F78C37FA1D059FADFBE3D2CBCFF8DA7`) | `39` docs, `80` records, `47` missions | Copied & verified from Downloads; extracted to `E:\Tide-Workspace\Research\DR01-DR80-20261222\Tide_Master_Research\`. Research-proposed crate paths (`crates/tide-*`) and workflow names (`ci-dag.yml`) are advisory and mapped onto existing `desktop/src/*` and `.github/workflows/tide-rust-ci.yml`. |
-| **Phase 5** | DR81–DR95 | https://share.gemini.google/1Q1hz0kCjm0f | **UNAVAILABLE** | JS-rendered Gemini share URL unreachable via HTTP fetch; Chrome remote debugging inactive (`DevToolsActivePort` missing); not present locally in Downloads or `E:\Tide-Workspace\`. **Zero DR81–DR95 content invented.** |
+| **Phase 5** | DR81–DR95 (15 topics) | `E:\Tide-Workspace\Research\Tide-V6-GitHub-Kit.zip` (SHA-256 `d82ac02ff9abc94bd496f30736e7a9f0febaeff7a6c2046959de80979e922fe0`) | `67` files, `DR01–DR95` map | Reconciled from `docs/Research-map.md`. Mapped onto existing 47-mission baseline (`V6-00`–`V6-46`); proposed `V6-47`–`V6-52` retained outside baseline as `DEFERRED_OUTSIDE_BASELINE`. |
 
 ## Primary-Source Verifications Completed (2026-12-22)
 
 - **SEBI Retail Algo Trading (`SEBI/HO/MIRSD/MIRSD-PoD/P/CIR/2025/0000013`, Feb 4, 2025; rollout Apr 1, 2026):** Mandatory Static IP whitelisting for API order placement, daily 2FA/OAuth, generic/approved Algo ID (`≤10` OPS retail exempt from strategy registration; `>10` OPS requires exchange-approved Algo ID), mandatory Market Price Protection (MPP).
-- **NSE Equity Cash 6-Tier Tick Size (`NSE/CMTR/62174` May 24, 2024; `NSE/CMTR/66133` / Ref `33/2025` Mar 13, 2025, effective Apr 15, 2025):** Implemented & tested in `desktop/src/core-types/src/rules.rs` (PR #17, V6-05).
+- **NSE Equity Cash 6-Tier Tick Size (`NSE/CMTR/62174` May 24, 2024; `NSE/CMTR/67133` / Ref `33/2025` Mar 13, 2025, effective Apr 15, 2025 — corrects earlier doc typo `66133`):** Implemented & tested in `desktop/src/core-types/src/rules.rs` (PR #17/#28, V6-05).
+- **NSE Closing Auction Session (CAS 2.0):** `NSE/CMTR/77355` (detailed modalities) & `NSE/CMTR/77754` (Dec 3, 2026 implementation notice, eff. Dec 7, 2026).
+- **BSE Transaction Charges (pending `V6-35`):** `20261217-21` (cash group A, eff. Jan 1, 2027, ₹300 per ₹1 crore/side) vs `20261217-22` (derivatives — never cross-apply).
 - **NSE Cash Statutory Fees (`SEBI/HO/MRD/TPD-1/P/CIR/2024/92` + `NSE/FA/64232` eff. Oct 1, 2024 + Finance Act 2024/2026):** Exchange `0.00297%` + IPFT `0.0001%` = `0.00307%` (exact match to `fees.rs` `307`); equity intraday STT `0.025%` sell-side & delivery `0.1%` both sides unchanged in Finance Act 2026.
 - **SEBI/NSE Closing Auction Session (CAS):** `SEBI/HO/47/11/11(3)2025-MRD-POD2/I/2765/2026` (Jan 16, 2026), `HO/47/11/11(3)2025-MRD-POD2/I/23843/2026` (Oct 15, 2026), `NSE/CMTR/73362` (Mar 18, 2026).
 - **Broker APIs:** Upstox API v3 permits personal local market-data storage (no retention cap) & private paper trading (no redistribution/public paper apps), has Sandbox, Static IP + `X-Algo-Name` + 10 req/s retail order bucket. Zerodha Kite Connect (`₹500/mo`) has no native sandbox/paper trading and restricts permanent raw feed warehousing.
