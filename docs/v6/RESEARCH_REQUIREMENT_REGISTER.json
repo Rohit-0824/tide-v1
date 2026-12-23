@@ -7,7 +7,8 @@
     "phase_2": "https://share.gemini.google/lpo0PO7XgRsk",
     "phase_3": "https://share.gemini.google/6vJHzs4Asj7j (consolidated inside Tide_Master_Research_DR01-DR80.zip)",
     "phase_4": "Tide_Master_Research_DR01-DR80.zip (DR55-DR80)",
-    "phase_5": "https://share.gemini.google/1Q1hz0kCjm0f (UNAVAILABLE)"
+    "phase_5": "https://share.gemini.google/1Q1hz0kCjm0f (UNAVAILABLE)",
+    "phase_5_kit": "E:\\Tide-Workspace\\Research\\Tide-V6-GitHub-Kit.zip (SHA-256 d82ac02ff9abc94bd496f30736e7a9f0febaeff7a6c2046959de80979e922fe0)"
   },
   "epistemic_note": "Advisory inputs only. Standalone Phase 1 DOM bodies for DR03, DR08, and DR09 did not render in the shared page; regulatory/circular/tariff/API claims remain REQUIRES_VERIFICATION against primary official sources.",
   "requirements": [
@@ -638,7 +639,7 @@
       "acceptance_criteria": "All 7 Compliance Gates enforced deterministically; any unmet gate blocks Live arming.",
       "verification_procedure": "Unit + integration gate tests; negative tests with expired token, >5 OPS, or MARKET order in CTS.",
       "estimated_complexity": "High",
-      "resource_implications": "Zero local RAM overhead; ₹0 dev; Static IP required for live",
+      "resource_implications": "Zero local RAM overhead; \u20b90 dev; Static IP required for live",
       "known_risks": "Undertaking omission fines broker; distribution triggers SEBI RA + empanelment",
       "unresolved_questions": "SEBI has not issued explicit rules on AI-assisted personal white-box strategies; Indian vs foreign IP interpretation varies by broker.",
       "mission": "V6-35, V6-38",
@@ -661,7 +662,7 @@
       "acceptance_criteria": "Adapters swap via config without altering strategies/OMS; 0 panics on fuzz binary frames; rate limiter respects per-sec/min/day limits.",
       "verification_procedure": "Fuzz binary decoders + MockBrokerServer 429/403/504/postback tests + optional manual sandbox run.",
       "estimated_complexity": "High",
-      "resource_implications": "<40 MB RAM; ₹0 Tier 0 (Upstox Std); ₹499+GST/mo Tier 2 (Dhan Data)",
+      "resource_implications": "<40 MB RAM; \u20b90 Tier 0 (Upstox Std); \u20b9499+GST/mo Tier 2 (Dhan Data)",
       "known_risks": "FYERS >3/min breach triggers full-day ban; Kite ToS local DB archival ambiguity; Kotak IPv6 dual-stack rejection",
       "unresolved_questions": "Exact Upstox Plus tariff & Zerodha private local archival ToS confirmation needed before paid use.",
       "mission": "V6-36",
@@ -708,7 +709,7 @@
       "acceptance_criteria": "100% t_observed >= t_published; 0 uncorroborated rumors emit alpha; 100/100 injection payloads contained; zero OMS/credential deps.",
       "verification_procedure": "500-filing Indian entity testset, 100-payload injection test suite, cargo-deny dependency boundary check.",
       "estimated_complexity": "Medium-High",
-      "resource_implications": "<=60 MB RAM; ₹0 official RSS; optional ₹999+GST (Dhan Pro) or $15-$50/mo licensed news API",
+      "resource_implications": "<=60 MB RAM; \u20b90 official RSS; optional \u20b9999+GST (Dhan Pro) or $15-$50/mo licensed news API",
       "known_risks": "NSE website scraping explicitly banned by ToS; US-centric news APIs lack independent NSE ticker recall benchmarks",
       "unresolved_questions": "Evaluate Indian NSE ticker recall on MarketNewsAPI/Marketaux via free trial before subscribing.",
       "mission": "V6-41",
@@ -730,7 +731,7 @@
       "acceptance_criteria": "News features beat price/volume baseline OOS (Diebold-Mariano p<0.05) on strictly post-cutoff t_observed timestamps; negative shocks trigger avoidance/tight stops.",
       "verification_procedure": "Event-study synthetic oracle test, zero-trade-before-t_observed linter, 2x2 post-cutoff backtest validation.",
       "estimated_complexity": "Medium",
-      "resource_implications": "Runs in off-hours Python/Rust research; ₹0 extra compute",
+      "resource_implications": "Runs in off-hours Python/Rust research; \u20b90 extra compute",
       "known_risks": "Rapid alpha decay of public LLM headline sentiment (SR 6.54->1.22); pre-event leakage; SLBM shorting limits",
       "unresolved_questions": "Measure empirical post-2026 Indian Reg-30 PEAD net of 2026 delivery costs on Tide's dataset.",
       "mission": "V6-41, V6-45",
@@ -753,7 +754,7 @@
       "acceptance_criteria": "Internal tick-to-risk P99 <500 us (PROPOSED target) at 10k ticks/s; zero hot-path allocations; UI never stalls trading loop.",
       "verification_procedure": "Criterion microbenchmark + dhat-rs allocation profile + sandbox network RTT benchmark.",
       "estimated_complexity": "Medium",
-      "resource_implications": "<15-25% laptop CPU; ₹543-₹1,303/mo Mumbai VPS for <15 ms relay hop",
+      "resource_implications": "<15-25% laptop CPU; \u20b9543-\u20b91,303/mo Mumbai VPS for <15 ms relay hop",
       "known_risks": "09:15-09:30 open-burst broker tail spikes (300-600+ ms); public internet jitter",
       "unresolved_questions": "Measure actual Mumbai Lightsail -> Upstox/Dhan/Zerodha sandbox RTT during 09:15-09:30 IST.",
       "mission": "V6-40, V6-46",
@@ -801,7 +802,7 @@
       "acceptance_criteria": "Local p99 <25 ms; AI RSS <=270 MB; FP32-vs-INT8 flip audit passed; 0 schema escapes; hard monthly spend cap enforced.",
       "verification_procedure": "FP32-vs-INT8 parity benchmark, 100-payload prompt-injection suite, 4-benchmark Tide empirical harness.",
       "estimated_complexity": "Medium-High",
-      "resource_implications": "<=270 MB RAM; ₹0 local / ~₹193-₹394/mo Cloud Flash-Lite",
+      "resource_implications": "<=270 MB RAM; \u20b90 local / ~\u20b9193-\u20b9394/mo Cloud Flash-Lite",
       "known_risks": "INT8 static quantization can flip borderline predictions; local 4B overflows 8 GB RAM (114.2%); LLM API drift",
       "unresolved_questions": "Benchmark exact MiniLM-FinBERT INT8 decision-flip rate on 500 Indian Reg-30 disclosures.",
       "mission": "V6-42",
@@ -935,14 +936,14 @@
       "verified_finding": "Real & simulated triple-ledger financial reporting & Implementation Shortfall",
       "proposed_capability": "Implement physically separated Backtest/LivePaper/LiveReal double-entry integer-paise ledgers, FIFO delivery lots, conservative Bid/Ask MTM, itemized statutory costs, and 4-part Perold IS discrepancy waterfall.",
       "existing_implementation": "See REQUIREMENT_GAP_MATRIX.md; research-proposed crate names mapped to actual desktop/src/* crates.",
-      "missing_implementation": "Gross - Itemized Charges == Net to exact paise; Paper and Real never merged; contract-note variance >₹0.01 raises alert.",
+      "missing_implementation": "Gross - Itemized Charges == Net to exact paise; Paper and Real never merged; contract-note variance >\u20b90.01 raises alert.",
       "module": "M21_Financial_Reporting",
       "dependencies": [
         "DR05",
         "DR13",
         "DR47"
       ],
-      "acceptance_criteria": "Gross - Itemized Charges == Net to exact paise; Paper and Real never merged; contract-note variance >₹0.01 raises alert.",
+      "acceptance_criteria": "Gross - Itemized Charges == Net to exact paise; Paper and Real never merged; contract-note variance >\u20b90.01 raises alert.",
       "verification_procedure": "12-scenario Indian cost oracle tests, proptest double-entry balance invariance, contract-note diff test.",
       "estimated_complexity": "Medium",
       "resource_implications": "<25 MB RAM",
@@ -969,7 +970,7 @@
       "acceptance_criteria": "0 plaintext secrets on disk/logs/CI; 1-byte tamper blocks startup; dirty Git build blocks Live arming; 0 RustSec advisories.",
       "verification_procedure": "Log-redaction test, Ed25519 tamper test, gitleaks/cargo-audit CI gate, 100-payload injection test.",
       "estimated_complexity": "High",
-      "resource_implications": "<10 MB RAM; ₹0 dev (optional ~$219/yr EV signing for SmartScreen)",
+      "resource_implications": "<10 MB RAM; \u20b90 dev (optional ~$219/yr EV signing for SmartScreen)",
       "known_risks": "DPAPI is bound to Windows user profile; VPS daily token theft risk mitigated by volatile RAM + UFW egress allowlist",
       "unresolved_questions": "Evaluate Azure Trusted Signing vs EV Code Signing eligibility for an individual Indian developer.",
       "mission": "V6-40, V6-46",
@@ -1005,7 +1006,7 @@
       "source": "Tide_Master_Research_DR01-DR80.zip (SHA-256 DD4193A5...8DA7), GitHub Actions 2026 pricing ($12 Free credit, $0.006 Linux / $0.010 Windows); AWS Lightsail Mumbai; Oracle Free 7-day idle reclaim",
       "evidence_quality": "VERIFIED_PRIMARY_SOURCE",
       "verified_finding": "Performance, 8 GB hardware envelope, Mumbai VPS static-IP & zero-cost limits",
-      "proposed_capability": "Keep Tier 0 (Paper/Research/CI) at ₹0/mo; deploy optional Tier 1-2 Mumbai Linux VPS (tide-exec-relay, <=64 MB RAM) for SEBI static-IP live routing; prohibit GitHub Actions & Oracle Always Free as live hosts.",
+      "proposed_capability": "Keep Tier 0 (Paper/Research/CI) at \u20b90/mo; deploy optional Tier 1-2 Mumbai Linux VPS (tide-exec-relay, <=64 MB RAM) for SEBI static-IP live routing; prohibit GitHub Actions & Oracle Always Free as live hosts.",
       "existing_implementation": "See REQUIREMENT_GAP_MATRIX.md; research-proposed crate names mapped to actual desktop/src/* crates.",
       "missing_implementation": "6.5h laptop soak <=950 MB RSS; CI stays $0 overage; Mumbai VPS relay <=64 MB RAM.",
       "module": "M25_Cloud_Verification_and_Packaging",
@@ -1017,7 +1018,7 @@
       "acceptance_criteria": "6.5h laptop soak <=950 MB RSS; CI stays $0 overage; Mumbai VPS relay <=64 MB RAM.",
       "verification_procedure": "6.5h native Windows soak test, GitHub Actions billing audit, Lightsail Mumbai relay memory/latency benchmark.",
       "estimated_complexity": "Medium",
-      "resource_implications": "Tier 0 ₹0/mo; Tier 1 ~₹736/mo; Tier 2 ~₹5,283/mo (PROPOSED cost models)",
+      "resource_implications": "Tier 0 \u20b90/mo; Tier 1 ~\u20b9736/mo; Tier 2 ~\u20b95,283/mo (PROPOSED cost models)",
       "known_risks": "FX rate & cloud pricing changes; Oracle Always Free reclaims idle VMs breaking SEBI 1/wk IP limit",
       "unresolved_questions": "Verify current INR/GST billing on Lightsail Mumbai / CloudPe prior to Tier 1 purchase.",
       "mission": "V6-46",
@@ -1133,8 +1134,8 @@
       "acceptance_criteria": "Adapter swap passes identical contract tests; primary WS drop fails over to secondary within 10s.",
       "verification_procedure": "Contract test suite + simulated primary WS disconnect failover test.",
       "estimated_complexity": "Medium",
-      "resource_implications": "Tier 0 ₹0/mo; Tier 2 ₹499+GST/mo (Dhan Data)",
-      "known_risks": "IB India adds TWS/Gateway overhead unnecessary for NSE-only INR capital; NSE direct L1 costs ₹24L/yr",
+      "resource_implications": "Tier 0 \u20b90/mo; Tier 2 \u20b9499+GST/mo (Dhan Data)",
+      "known_risks": "IB India adds TWS/Gateway overhead unnecessary for NSE-only INR capital; NSE direct L1 costs \u20b924L/yr",
       "unresolved_questions": "Confirm TrueData/GDFL direct personal tariffs if third-party historical tick vendor is ever needed.",
       "mission": "V6-36, V6-39",
       "decision": "ADAPT"
@@ -1189,14 +1190,14 @@
       "source": "Tide_Master_Research_DR01-DR80.zip (SHA-256 DD4193A5...8DA7), Content-addressed experiment tracking; Bayesian TPE; SPRT/Page-Hinkley",
       "evidence_quality": "PROPOSED",
       "verified_finding": "Autonomous research laboratory (BARL), immutable registry & self-modification locks",
-      "proposed_capability": "Implement immutable Experiment Registry (content-addressed sha256), budgeted BARL off-hours scheduler, ±20% parameter perturbation plateau checks, Markdown/UI research dossiers, and hard filesystem/DB locks preventing self-modification.",
+      "proposed_capability": "Implement immutable Experiment Registry (content-addressed sha256), budgeted BARL off-hours scheduler, \u00b120% parameter perturbation plateau checks, Markdown/UI research dossiers, and hard filesystem/DB locks preventing self-modification.",
       "existing_implementation": "See REQUIREMENT_GAP_MATRIX.md; research-proposed crate names mapped to actual desktop/src/* crates.",
-      "missing_implementation": "100% failed trials persisted; ±20% param stress logged; zero write permissions from BARL to risk_policy.toml or tide_live.db.",
+      "missing_implementation": "100% failed trials persisted; \u00b120% param stress logged; zero write permissions from BARL to risk_policy.toml or tide_live.db.",
       "module": "M10_Research_Laboratory",
       "dependencies": [
         "DR45"
       ],
-      "acceptance_criteria": "100% failed trials persisted; ±20% param stress logged; zero write permissions from BARL to risk_policy.toml or tide_live.db.",
+      "acceptance_criteria": "100% failed trials persisted; \u00b120% param stress logged; zero write permissions from BARL to risk_policy.toml or tide_live.db.",
       "verification_procedure": "OS/DB permission negative test, parameter-perturbation harness test, dossier schema test.",
       "estimated_complexity": "High",
       "resource_implications": "Off-hours Python <=1.2 GB RAM",
@@ -1303,7 +1304,7 @@
     {
       "id": "DR66",
       "phase": 4,
-      "source": "Tide_Master_Research_DR01-DR80.zip (SHA-256 DD4193A5...8DA7), Union Budget 2026 STT (Apr 1, 2026); BSE Jan 1, 2027 tariff; Income-tax Act 2025 / Finance Act 2024-2026 (STCG 20%, LTCG 12.5% >₹1.25L, s.43(5) Speculative vs Non-Speculative)",
+      "source": "Tide_Master_Research_DR01-DR80.zip (SHA-256 DD4193A5...8DA7), Union Budget 2026 STT (Apr 1, 2026); BSE Jan 1, 2027 tariff; Income-tax Act 2025 / Finance Act 2024-2026 (STCG 20%, LTCG 12.5% >\u20b91.25L, s.43(5) Speculative vs Non-Speculative)",
       "evidence_quality": "VERIFIED_PRIMARY_SOURCE",
       "verified_finding": "Indian transaction costs, Income-tax Act 2025/2026 classification & versioned fee engine",
       "proposed_capability": "Implement date-versioned FeeSchedule engine (applying historical rates to historical backtests & post-Apr 2026/Jan 2027 rates forward), FIFO delivery tax lots, and ITR-3/Capital Gains tax-bucket tagging (Delivery CG, Intraday Speculative, F&O Non-Speculative).",
@@ -1318,7 +1319,7 @@
       "verification_procedure": "Date-boundary fee-schedule tests (Mar 31 vs Apr 1, 2026; Dec 31, 2026 vs Jan 1, 2027) + FIFO tax-lot tests.",
       "estimated_complexity": "Medium",
       "resource_implications": "<10 MB RAM",
-      "known_risks": "Tax audit turnover thresholds (₹10 Cr digital) & state-specific nuances require CA verification",
+      "known_risks": "Tax audit turnover thresholds (\u20b910 Cr digital) & state-specific nuances require CA verification",
       "unresolved_questions": "Owner must verify annual ITR-3 / Capital Gains filings with a qualified Indian Chartered Accountant.",
       "mission": "V6-35",
       "decision": "ADAPT"
@@ -1409,7 +1410,7 @@
       "acceptance_criteria": "UI crash does not orphan paper/live orders; 30s WireGuard loss triggers relay HALT_AND_CANCEL_OPEN; GitHub Actions never used as host.",
       "verification_procedure": "Daemon-detach test, WireGuard tunnel-drop failsafe test, systemd watchdog restart test.",
       "estimated_complexity": "High",
-      "resource_implications": "Local <=950 MB; Mumbai VPS <=64 MB RAM (~₹543-₹1,303/mo)",
+      "resource_implications": "Local <=950 MB; Mumbai VPS <=64 MB RAM (~\u20b9543-\u20b91,303/mo)",
       "known_risks": "Home ISP/power outages break local-only live execution; VPS requires SSH/UFW hardening",
       "unresolved_questions": "Validate WireGuard/mTLS reconnect behavior across home broadband IP changes.",
       "mission": "V6-40, V6-46",
@@ -1527,7 +1528,7 @@
       "acceptance_criteria": "Doc-only commits cost $0; CI stays strictly within $12 Free credit & 500 MB artifacts; Windows GNU + release artifacts verified; zero live creds in CI.",
       "verification_procedure": "Trigger ci-dag.yml & windows-release.yml on PR; verify manifest checksums and billing usage.",
       "estimated_complexity": "Medium",
-      "resource_implications": "₹0/month within GitHub Free allowance",
+      "resource_implications": "\u20b90/month within GitHub Free allowance",
       "known_risks": "Failed runs consume billed minutes; MinGW/GNU linking with C++ crates (ort/duckdb) may require MSVC fallback for native release binary",
       "unresolved_questions": "Empirically verify whether all crates (eframe, rusqlite, ort, windows-sys) link cleanly on x86_64-pc-windows-gnu.",
       "mission": "V6-46",
@@ -1559,7 +1560,7 @@
     {
       "id": "DR77",
       "phase": 4,
-      "source": "Tide_Master_Research_DR01-DR80.zip (SHA-256 DD4193A5...8DA7), eframe/egui; Stitch user archive (inaccessible — preserve tokens locally); Okabe-Ito palette",
+      "source": "Tide_Master_Research_DR01-DR80.zip (SHA-256 DD4193A5...8DA7), eframe/egui; Stitch user archive (inaccessible \u2014 preserve tokens locally); Okabe-Ito palette",
       "evidence_quality": "PROPOSED",
       "verified_finding": "Complete 22-screen Stitch-consistent UI/UX integration & accessibility",
       "proposed_capability": "Specify and wire all 22 required screens (Home through Emergency Controls) to typed backend contracts with unambiguous Paper vs Real separation, loading/empty/error states, accessibility, and beginner-friendly risk explanations.",
@@ -1575,7 +1576,7 @@
       "verification_procedure": "UI state test harness + 1M-point chart FPS test + local Stitch visual parity check.",
       "estimated_complexity": "High",
       "resource_implications": "<=280 MB RAM; >=55 FPS",
-      "known_risks": "Stitch reference archive unavailable during consolidation — Antigravity must inspect local Stitch files first",
+      "known_risks": "Stitch reference archive unavailable during consolidation \u2014 Antigravity must inspect local Stitch files first",
       "unresolved_questions": "Locate and catalog exact Stitch design reference path inside E:\\Tide-Workspace.",
       "mission": "V6-45",
       "decision": "REQUIRES_VERIFICATION"
@@ -1621,7 +1622,7 @@
       "acceptance_criteria": "Every mission declares measurable Gate A/B/C criteria; Gate E requires Gates C1-C7 + 40-60d paper + 5d shadow + owner sign-off.",
       "verification_procedure": "Automated CI Gates A-B + PowerShell native acceptance script Gate C + Qualification/Compliance dossiers Gates D-E.",
       "estimated_complexity": "High",
-      "resource_implications": "Runs mostly in Cloud CI (₹0); Gate C runs on physical Windows laptop",
+      "resource_implications": "Runs mostly in Cloud CI (\u20b90); Gate C runs on physical Windows laptop",
       "known_risks": "Skipping native Windows soak tests hides DPAPI, sleep/resume, and 8 GB swap bugs",
       "unresolved_questions": "Execute full Gate C suite on owner's physical HP Pavilion laptop after V6-45.",
       "mission": "V6-46",
@@ -1649,14 +1650,289 @@
       "unresolved_questions": "Antigravity must reconcile actual V6-00..V6-34 statuses from E:\\Tide-Workspace first.",
       "mission": "V6-35, V6-46",
       "decision": "REQUIRES_VERIFICATION"
+    },
+    {
+      "id": "DR81",
+      "phase": "Phase 5 (Tide-V6-GitHub-Kit S5+S7)",
+      "source": "E:\\Tide-Workspace\\Research\\Tide-V6-GitHub-Kit.zip (SHA-256 d82ac02ff9abc94bd496f30736e7a9f0febaeff7a6c2046959de80979e922fe0) docs/Research-map.md",
+      "evidence_quality": "PROPOSED_EXTENSION_ADVISORY",
+      "verified_finding": "Bounded research roles (mapped from Tide-V6-GitHub-Kit Research-map.md; requires primary implementation verification when scheduled).",
+      "proposed_capability": "Bounded research roles",
+      "existing_implementation": "Partial/none; advisory mapping onto existing mission scope.",
+      "missing_implementation": "Scoped under V6-19.",
+      "module": "research/agents",
+      "dependencies": [
+        "V6-19"
+      ],
+      "acceptance_criteria": "Verified against V6-19 acceptance tests without weakening SIMULATION_ONLY or 8 GB RAM limits.",
+      "mission": "V6-19",
+      "resource_implications": "Must preserve 8 GB RAM budget and free-tier CI.",
+      "decision": "PROPOSED_EXTENSION"
+    },
+    {
+      "id": "DR82",
+      "phase": "Phase 5 (Tide-V6-GitHub-Kit S5+S7)",
+      "source": "E:\\Tide-Workspace\\Research\\Tide-V6-GitHub-Kit.zip (SHA-256 d82ac02ff9abc94bd496f30736e7a9f0febaeff7a6c2046959de80979e922fe0) docs/Research-map.md",
+      "evidence_quality": "PROPOSED_EXTENSION_ADVISORY",
+      "verified_finding": "Acyclic task coordination (mapped from Tide-V6-GitHub-Kit Research-map.md; requires primary implementation verification when scheduled).",
+      "proposed_capability": "Acyclic task coordination",
+      "existing_implementation": "Partial/none; advisory mapping onto existing mission scope.",
+      "missing_implementation": "Scoped under V6-40.",
+      "module": "hft-app/supervisor",
+      "dependencies": [
+        "V6-40"
+      ],
+      "acceptance_criteria": "Verified against V6-40 acceptance tests without weakening SIMULATION_ONLY or 8 GB RAM limits.",
+      "mission": "V6-40",
+      "resource_implications": "Must preserve 8 GB RAM budget and free-tier CI.",
+      "decision": "PROPOSED_EXTENSION"
+    },
+    {
+      "id": "DR83",
+      "phase": "Phase 5 (Tide-V6-GitHub-Kit S5+S7)",
+      "source": "E:\\Tide-Workspace\\Research\\Tide-V6-GitHub-Kit.zip (SHA-256 d82ac02ff9abc94bd496f30736e7a9f0febaeff7a6c2046959de80979e922fe0) docs/Research-map.md",
+      "evidence_quality": "PROPOSED_EXTENSION_ADVISORY",
+      "verified_finding": "Drift monitoring and shadow models (mapped from Tide-V6-GitHub-Kit Research-map.md; requires primary implementation verification when scheduled).",
+      "proposed_capability": "Drift monitoring and shadow models",
+      "existing_implementation": "Partial/none; advisory mapping onto existing mission scope.",
+      "missing_implementation": "Scoped under V6-44.",
+      "module": "lab/qualification",
+      "dependencies": [
+        "V6-44"
+      ],
+      "acceptance_criteria": "Verified against V6-44 acceptance tests without weakening SIMULATION_ONLY or 8 GB RAM limits.",
+      "mission": "V6-44",
+      "resource_implications": "Must preserve 8 GB RAM budget and free-tier CI.",
+      "decision": "PROPOSED_EXTENSION"
+    },
+    {
+      "id": "DR84",
+      "phase": "Phase 5 (Tide-V6-GitHub-Kit S5+S7)",
+      "source": "E:\\Tide-Workspace\\Research\\Tide-V6-GitHub-Kit.zip (SHA-256 d82ac02ff9abc94bd496f30736e7a9f0febaeff7a6c2046959de80979e922fe0) docs/Research-map.md",
+      "evidence_quality": "PROPOSED_EXTENSION_ADVISORY",
+      "verified_finding": "Constrained hypothesis discovery (mapped from Tide-V6-GitHub-Kit Research-map.md; requires primary implementation verification when scheduled).",
+      "proposed_capability": "Constrained hypothesis discovery",
+      "existing_implementation": "Partial/none; advisory mapping onto existing mission scope.",
+      "missing_implementation": "Scoped under V6-17.",
+      "module": "lab",
+      "dependencies": [
+        "V6-17"
+      ],
+      "acceptance_criteria": "Verified against V6-17 acceptance tests without weakening SIMULATION_ONLY or 8 GB RAM limits.",
+      "mission": "V6-17",
+      "resource_implications": "Must preserve 8 GB RAM budget and free-tier CI.",
+      "decision": "PROPOSED_EXTENSION"
+    },
+    {
+      "id": "DR85",
+      "phase": "Phase 5 (Tide-V6-GitHub-Kit S5+S7)",
+      "source": "E:\\Tide-Workspace\\Research\\Tide-V6-GitHub-Kit.zip (SHA-256 d82ac02ff9abc94bd496f30736e7a9f0febaeff7a6c2046959de80979e922fe0) docs/Research-map.md",
+      "evidence_quality": "PROPOSED_EXTENSION_ADVISORY",
+      "verified_finding": "Research-only regime proposals (mapped from Tide-V6-GitHub-Kit Research-map.md; requires primary implementation verification when scheduled).",
+      "proposed_capability": "Research-only regime proposals",
+      "existing_implementation": "Partial/none; advisory mapping onto existing mission scope.",
+      "missing_implementation": "Scoped under V6-44.",
+      "module": "lab/qualification",
+      "dependencies": [
+        "V6-44"
+      ],
+      "acceptance_criteria": "Verified against V6-44 acceptance tests without weakening SIMULATION_ONLY or 8 GB RAM limits.",
+      "mission": "V6-44",
+      "resource_implications": "Must preserve 8 GB RAM budget and free-tier CI.",
+      "decision": "PROPOSED_EXTENSION"
+    },
+    {
+      "id": "DR86",
+      "phase": "Phase 5 (Tide-V6-GitHub-Kit S5+S7)",
+      "source": "E:\\Tide-Workspace\\Research\\Tide-V6-GitHub-Kit.zip (SHA-256 d82ac02ff9abc94bd496f30736e7a9f0febaeff7a6c2046959de80979e922fe0) docs/Research-map.md",
+      "evidence_quality": "PROPOSED_EXTENSION_ADVISORY",
+      "verified_finding": "Time-aware multimodal inputs (mapped from Tide-V6-GitHub-Kit Research-map.md; requires primary implementation verification when scheduled).",
+      "proposed_capability": "Time-aware multimodal inputs",
+      "existing_implementation": "Partial/none; advisory mapping onto existing mission scope.",
+      "missing_implementation": "Scoped under V6-41.",
+      "module": "feed/news",
+      "dependencies": [
+        "V6-41"
+      ],
+      "acceptance_criteria": "Verified against V6-41 acceptance tests without weakening SIMULATION_ONLY or 8 GB RAM limits.",
+      "mission": "V6-41",
+      "resource_implications": "Must preserve 8 GB RAM budget and free-tier CI.",
+      "decision": "PROPOSED_EXTENSION"
+    },
+    {
+      "id": "DR87",
+      "phase": "Phase 5 (Tide-V6-GitHub-Kit S5+S7)",
+      "source": "E:\\Tide-Workspace\\Research\\Tide-V6-GitHub-Kit.zip (SHA-256 d82ac02ff9abc94bd496f30736e7a9f0febaeff7a6c2046959de80979e922fe0) docs/Research-map.md",
+      "evidence_quality": "PROPOSED_EXTENSION_ADVISORY",
+      "verified_finding": "Historical entity relationships (mapped from Tide-V6-GitHub-Kit Research-map.md; requires primary implementation verification when scheduled).",
+      "proposed_capability": "Historical entity relationships",
+      "existing_implementation": "Partial/none; advisory mapping onto existing mission scope.",
+      "missing_implementation": "Scoped under V6-39.",
+      "module": "market-data/historical",
+      "dependencies": [
+        "V6-39"
+      ],
+      "acceptance_criteria": "Verified against V6-39 acceptance tests without weakening SIMULATION_ONLY or 8 GB RAM limits.",
+      "mission": "V6-39",
+      "resource_implications": "Must preserve 8 GB RAM budget and free-tier CI.",
+      "decision": "PROPOSED_EXTENSION"
+    },
+    {
+      "id": "DR88",
+      "phase": "Phase 5 (Tide-V6-GitHub-Kit S5+S7)",
+      "source": "E:\\Tide-Workspace\\Research\\Tide-V6-GitHub-Kit.zip (SHA-256 d82ac02ff9abc94bd496f30736e7a9f0febaeff7a6c2046959de80979e922fe0) docs/Research-map.md",
+      "evidence_quality": "PROPOSED_EXTENSION_ADVISORY",
+      "verified_finding": "Verified memory and expiry (mapped from Tide-V6-GitHub-Kit Research-map.md; requires primary implementation verification when scheduled).",
+      "proposed_capability": "Verified memory and expiry",
+      "existing_implementation": "Partial/none; advisory mapping onto existing mission scope.",
+      "missing_implementation": "Scoped under V6-42.",
+      "module": "ai-provider",
+      "dependencies": [
+        "V6-42"
+      ],
+      "acceptance_criteria": "Verified against V6-42 acceptance tests without weakening SIMULATION_ONLY or 8 GB RAM limits.",
+      "mission": "V6-42",
+      "resource_implications": "Must preserve 8 GB RAM budget and free-tier CI.",
+      "decision": "PROPOSED_EXTENSION"
+    },
+    {
+      "id": "DR89",
+      "phase": "Phase 5 (Tide-V6-GitHub-Kit S5+S7)",
+      "source": "E:\\Tide-Workspace\\Research\\Tide-V6-GitHub-Kit.zip (SHA-256 d82ac02ff9abc94bd496f30736e7a9f0febaeff7a6c2046959de80979e922fe0) docs/Research-map.md",
+      "evidence_quality": "PROPOSED_EXTENSION_ADVISORY",
+      "verified_finding": "Deterministic error attribution (mapped from Tide-V6-GitHub-Kit Research-map.md; requires primary implementation verification when scheduled).",
+      "proposed_capability": "Deterministic error attribution",
+      "existing_implementation": "Partial/none; advisory mapping onto existing mission scope.",
+      "missing_implementation": "Scoped under V6-43.",
+      "module": "lab/backtest",
+      "dependencies": [
+        "V6-43"
+      ],
+      "acceptance_criteria": "Verified against V6-43 acceptance tests without weakening SIMULATION_ONLY or 8 GB RAM limits.",
+      "mission": "V6-43",
+      "resource_implications": "Must preserve 8 GB RAM budget and free-tier CI.",
+      "decision": "PROPOSED_EXTENSION"
+    },
+    {
+      "id": "DR90",
+      "phase": "Phase 5 (Tide-V6-GitHub-Kit S5+S7)",
+      "source": "E:\\Tide-Workspace\\Research\\Tide-V6-GitHub-Kit.zip (SHA-256 d82ac02ff9abc94bd496f30736e7a9f0febaeff7a6c2046959de80979e922fe0) docs/Research-map.md",
+      "evidence_quality": "PROPOSED_EXTENSION_ADVISORY",
+      "verified_finding": "Provider quality and privacy (mapped from Tide-V6-GitHub-Kit Research-map.md; requires primary implementation verification when scheduled).",
+      "proposed_capability": "Provider quality and privacy",
+      "existing_implementation": "Partial/none; advisory mapping onto existing mission scope.",
+      "missing_implementation": "Scoped under V6-20.",
+      "module": "ai-provider",
+      "dependencies": [
+        "V6-20"
+      ],
+      "acceptance_criteria": "Verified against V6-20 acceptance tests without weakening SIMULATION_ONLY or 8 GB RAM limits.",
+      "mission": "V6-20",
+      "resource_implications": "Must preserve 8 GB RAM budget and free-tier CI.",
+      "decision": "PROPOSED_EXTENSION"
+    },
+    {
+      "id": "DR91",
+      "phase": "Phase 5 (Tide-V6-GitHub-Kit S5+S7)",
+      "source": "E:\\Tide-Workspace\\Research\\Tide-V6-GitHub-Kit.zip (SHA-256 d82ac02ff9abc94bd496f30736e7a9f0febaeff7a6c2046959de80979e922fe0) docs/Research-map.md",
+      "evidence_quality": "PROPOSED_EXTENSION_ADVISORY",
+      "verified_finding": "Inference resource admission (mapped from Tide-V6-GitHub-Kit Research-map.md; requires primary implementation verification when scheduled).",
+      "proposed_capability": "Inference resource admission",
+      "existing_implementation": "Partial/none; advisory mapping onto existing mission scope.",
+      "missing_implementation": "Scoped under V6-30.",
+      "module": "hft-app/resources",
+      "dependencies": [
+        "V6-30"
+      ],
+      "acceptance_criteria": "Verified against V6-30 acceptance tests without weakening SIMULATION_ONLY or 8 GB RAM limits.",
+      "mission": "V6-30",
+      "resource_implications": "Must preserve 8 GB RAM budget and free-tier CI.",
+      "decision": "PROPOSED_EXTENSION"
+    },
+    {
+      "id": "DR92",
+      "phase": "Phase 5 (Tide-V6-GitHub-Kit S5+S7)",
+      "source": "E:\\Tide-Workspace\\Research\\Tide-V6-GitHub-Kit.zip (SHA-256 d82ac02ff9abc94bd496f30736e7a9f0febaeff7a6c2046959de80979e922fe0) docs/Research-map.md",
+      "evidence_quality": "PROPOSED_EXTENSION_ADVISORY",
+      "verified_finding": "Trigger and cooldown budgets (mapped from Tide-V6-GitHub-Kit Research-map.md; requires primary implementation verification when scheduled).",
+      "proposed_capability": "Trigger and cooldown budgets",
+      "existing_implementation": "Partial/none; advisory mapping onto existing mission scope.",
+      "missing_implementation": "Scoped under V6-40.",
+      "module": "hft-app/supervisor",
+      "dependencies": [
+        "V6-40"
+      ],
+      "acceptance_criteria": "Verified against V6-40 acceptance tests without weakening SIMULATION_ONLY or 8 GB RAM limits.",
+      "mission": "V6-40",
+      "resource_implications": "Must preserve 8 GB RAM budget and free-tier CI.",
+      "decision": "PROPOSED_EXTENSION"
+    },
+    {
+      "id": "DR93",
+      "phase": "Phase 5 (Tide-V6-GitHub-Kit S5+S7)",
+      "source": "E:\\Tide-Workspace\\Research\\Tide-V6-GitHub-Kit.zip (SHA-256 d82ac02ff9abc94bd496f30736e7a9f0febaeff7a6c2046959de80979e922fe0) docs/Research-map.md",
+      "evidence_quality": "PROPOSED_EXTENSION_ADVISORY",
+      "verified_finding": "Traceable explanations (mapped from Tide-V6-GitHub-Kit Research-map.md; requires primary implementation verification when scheduled).",
+      "proposed_capability": "Traceable explanations",
+      "existing_implementation": "Partial/none; advisory mapping onto existing mission scope.",
+      "missing_implementation": "Scoped under V6-27.",
+      "module": "desktop-ui",
+      "dependencies": [
+        "V6-27"
+      ],
+      "acceptance_criteria": "Verified against V6-27 acceptance tests without weakening SIMULATION_ONLY or 8 GB RAM limits.",
+      "mission": "V6-27",
+      "resource_implications": "Must preserve 8 GB RAM budget and free-tier CI.",
+      "decision": "PROPOSED_EXTENSION"
+    },
+    {
+      "id": "DR94",
+      "phase": "Phase 5 (Tide-V6-GitHub-Kit S5+S7)",
+      "source": "E:\\Tide-Workspace\\Research\\Tide-V6-GitHub-Kit.zip (SHA-256 d82ac02ff9abc94bd496f30736e7a9f0febaeff7a6c2046959de80979e922fe0) docs/Research-map.md",
+      "evidence_quality": "PROPOSED_EXTENSION_ADVISORY",
+      "verified_finding": "Controlled change and rollback (mapped from Tide-V6-GitHub-Kit Research-map.md; requires primary implementation verification when scheduled).",
+      "proposed_capability": "Controlled change and rollback",
+      "existing_implementation": "Partial/none; advisory mapping onto existing mission scope.",
+      "missing_implementation": "Scoped under V6-46.",
+      "module": "release/ops",
+      "dependencies": [
+        "V6-46"
+      ],
+      "acceptance_criteria": "Verified against V6-46 acceptance tests without weakening SIMULATION_ONLY or 8 GB RAM limits.",
+      "mission": "V6-46",
+      "resource_implications": "Must preserve 8 GB RAM budget and free-tier CI.",
+      "decision": "PROPOSED_EXTENSION"
+    },
+    {
+      "id": "DR95",
+      "phase": "Phase 5 (Tide-V6-GitHub-Kit S5+S7)",
+      "source": "E:\\Tide-Workspace\\Research\\Tide-V6-GitHub-Kit.zip (SHA-256 d82ac02ff9abc94bd496f30736e7a9f0febaeff7a6c2046959de80979e922fe0) docs/Research-map.md",
+      "evidence_quality": "PROPOSED_EXTENSION_ADVISORY",
+      "verified_finding": "Intelligence integration plan (mapped from Tide-V6-GitHub-Kit Research-map.md; requires primary implementation verification when scheduled).",
+      "proposed_capability": "Intelligence integration plan",
+      "existing_implementation": "Partial/none; advisory mapping onto existing mission scope.",
+      "missing_implementation": "Scoped under V6-02.",
+      "module": "docs/v6",
+      "dependencies": [
+        "V6-02"
+      ],
+      "acceptance_criteria": "Verified against V6-02 acceptance tests without weakening SIMULATION_ONLY or 8 GB RAM limits.",
+      "mission": "V6-02",
+      "resource_implications": "Must preserve 8 GB RAM budget and free-tier CI.",
+      "decision": "PROPOSED_EXTENSION"
     }
   ],
-  "total_records": 80,
+  "total_records": 95,
   "dr01_dr80_archive": {
     "local_zip": "E:\\Tide-Workspace\\Research\\Tide_Master_Research_DR01-DR80.zip",
     "local_extracted": "E:\\Tide-Workspace\\Research\\DR01-DR80-20261222\\Tide_Master_Research",
     "sha256": "DD4193A594E6D0901A1D2ED49D12BC622F78C37FA1D059FADFBE3D2CBCFF8DA7",
     "docs_count": 39
   },
-  "dr81_dr95_status": "UNAVAILABLE_LOCAL_AND_BROWSER (share link https://share.gemini.google/1Q1hz0kCjm0f is JS-rendered and Chrome remote debugging is off; not present locally; zero content invented)"
+  "dr81_dr95_status": "RECONCILED_FROM_TIDE_V6_GITHUB_KIT (mapped onto existing V6-00..V6-46 missions; V6-47..V6-52 kept outside 47-mission baseline)",
+  "circular_reconciliation": {
+    "tick_size": "NSE/CMTR/67133 (corrects earlier doc typo NSE/CMTR/66133; https://nsearchives.nseindia.com/content/circulars/CMTR67133.pdf)",
+    "closing_auction_session": "NSE/CMTR/77754 (3 Dec 2026 implementation notice, CMTR77754.pdf) alongside NSE/CMTR/77355 (detailed modalities)",
+    "bse_transaction_charges": "BSE 20261217-21 (cash group A, eff. 1 Jan 2027, INR 300 per INR 1 crore/side) vs 20261217-22 (derivatives \u2014 never cross-apply)"
+  }
 }

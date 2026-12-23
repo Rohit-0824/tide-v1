@@ -5,6 +5,8 @@ Sanitized historical receipts live under `reports/master/evidence/`. **Historica
 ## Cloud CI verification (active on `Rohit-0824/tide-v1`)
 | Receipt / Run | Scope / Result | Classification |
 |---|---|---|
+| `cloud-phase-bc-51310464203.json` ([run 51310464203](https://github.com/Rohit-0824/tide-v1/actions/runs/51310464203)) | **PR #28** `integration/v6-phase-b-c` @ `1e0212fd` -> **`main` @ `38bddb44`** (incorporates PRs `#17–#27`): **448/448** Rust tests passed (`0` failed, `0` ignored), `hft-app` + `desktop-ui` build passed, offline RustSec **0** target-resolved (`4` off-target), `Cargo.lock` unchanged (`03109aca...`). Goldfish `b19084fa`: **`APPROVE_FOR_MAIN_MERGE`** (`0` blockers, `0` majors). | CLOUD_VERIFIED_PHASE_BC |
+| `cloud-feed-51310475116.json` ([run 51310475116](https://github.com/Rohit-0824/tide-v1/actions/runs/51310475116)) | **PR #28** `integration/v6-phase-b-c` @ `1e0212fd` -> **`main` @ `38bddb44`**: Python `feed` **10/10** passed (`0.461s`). | CLOUD_VERIFIED_FEED |
 | `cloud-V6-09-51144388561.json` ([run 51144388561](https://github.com/Rohit-0824/tide-v1/actions/runs/51144388561)) | PR #21 `feat/v6-09-sqlite-resilience` @ `25b0ab40`: `event-journal --all-targets` **34/34** (6 new resilience tests: UNC/cloud guard, `VACUUM INTO`, pre-migration backup, corruption, `SQLITE_FULL`, concurrent `AlreadyHeld`) | CLOUD_VERIFIED_V6_09 |
 | `cloud-V6-08-51144669777.json` ([run 51144669777](https://github.com/Rohit-0824/tide-v1/actions/runs/51144669777)) | PR #20 `feat/v6-08-risk-emergency` @ `e1df55d8`: `risk-engine` **44/44** + `hft-app` **53+2+1+2** (**102/102** passed, 0 failed) | CLOUD_VERIFIED_V6_08 |
 | `cloud-V6-07-51115455522.json` ([run 51115455522](https://github.com/Rohit-0824/tide-v1/actions/runs/51115455522)) | PR #19 `feat/v6-07-oms-lifecycle` @ `3e2f2025`: `oms --lib` **77/77** + `order_lifecycle_invariants` **5/5** (**82/82** passed, 0 failed) | CLOUD_VERIFIED_V6_07 |
@@ -30,8 +32,8 @@ Sanitized historical receipts live under `reports/master/evidence/`. **Historica
 
 ## Local Cloud Artifact Archive (V6-00, 2026-12-22)
 - **Archive root:** `E:\Tide-Workspace\Cloud-Artifacts\` (`manifests\artifact-archive-index.json`)
-- **Live artifacts archived:** **21/21** live artifacts (**27 total indexed**) downloaded from `Rohit-0824/tide-v1` including all Wave 4–5 and Phase B (`V6-05`–`V6-09`) runs.
-- **Research archive preserved:** `E:\Tide-Workspace\Research\Tide_Master_Research_DR01-DR80.zip` (`155,909` B, SHA-256 `DD4193A594E6D0901A1D2ED49D12BC622F78C37FA1D059FADFBE3D2CBCFF8DA7`, `39` docs extracted to `DR01-DR80-20261222\`). `DR81–DR95` unavailable locally/via HTTP.
+- **Live artifacts archived:** **36 total indexed** (`SYNC_COMPLETE`, `failed: []`) downloaded from `Rohit-0824/tide-v1` including Phase B+C runs `51310464203` & `51310475116`.
+- **Research archives preserved:** `E:\Tide-Workspace\Research\Tide_Master_Research_DR01-DR80.zip` (`155,909` B, SHA-256 `DD4193A594E6D0901A1D2ED49D12BC622F78C37FA1D059FADFBE3D2CBCFF8DA7`, `39` docs extracted to `DR01-DR80-20261222\`) and `E:\Tide-Workspace\Research\Tide-V6-GitHub-Kit.zip` (SHA-256 `d82ac02ff9abc94bd496f30736e7a9f0febaeff7a6c2046959de80979e922fe0`, `67` files extracted to `Tide-V6-GitHub-Kit\`, reconciling `DR81–DR95`).
 - **Preserved candidate:** `E:\Tide-Workspace\Cloud-Artifacts\releases\0.1.0-rc1-1de6ee22-run51053876210\`
   - Outer ZIP: `Tide-0.1.0-rc1-windows-x86_64-gnu.zip` (`16,362,289` B, SHA-256 `05f54c4eeb8379916ddcf198cdfe9b10b1e8706ebfdccbb7ddbe77ba6d67f218`)
   - Inner `SHA256SUMS.txt`: **7/7** files verified (`Cargo.lock`, `desktop-ui.exe`, `hft-app.exe`, `Install-Tide.ps1`, `operator-guide.md`, `payload-manifest.json`, `test-log.txt`)

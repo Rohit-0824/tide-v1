@@ -1,980 +1,1057 @@
-﻿{
-    "schema":  2,
-    "program":  "TIDE_V6",
-    "updated":  "2026-12-23",
-    "baseline_main":  "0d6eac4f1555756169b7e0669fcdccf9fe59214a",
-    "active_branch":  "feat/v6-00-04-foundation",
-    "missions":  [
-                     {
-                         "id":  "V6-00",
-                         "wave":  "A",
-                         "title":  "Existing release preservation",
-                         "stage":  "CLOUD_VERIFIED",
-                         "depends_on":  [
-
-                                        ],
-                         "maps_to":  [
-                                         "R17",
-                                         "M43",
-                                         "T13",
-                                         "DR13"
-                                     ],
-                         "owner_zone":  "G",
-                         "notes":  "17 live artifacts archived to E:\\Tide-Workspace\\Cloud-Artifacts\\; 0.1.0-rc1 7/7 SHA256SUMS verified."
-                     },
-                     {
-                         "id":  "V6-01",
-                         "wave":  "A",
-                         "title":  "Hybrid workspace synchronization",
-                         "stage":  "IMPLEMENTED",
-                         "depends_on":  [
-                                            "V6-00"
-                                        ],
-                         "maps_to":  [
-                                         "R02",
-                                         "M01",
-                                         "DR26"
-                                     ],
-                         "owner_zone":  "G",
-                         "notes":  "Sync-TideWorkspace.ps1, Get-TideCloudArtifacts.ps1, Verify-TideArtifact.ps1, Get-TideMissionStatus.ps1."
-                     },
-                     {
-                         "id":  "V6-02",
-                         "wave":  "A",
-                         "title":  "Unified research reconciliation",
-                         "stage":  "IMPLEMENTED",
-                         "depends_on":  [
-                                            "V6-00"
-                                        ],
-                         "maps_to":  [
-                                         "R02",
-                                         "M02",
-                                         "DR01-DR36"
-                                     ],
-                         "owner_zone":  "G",
-                         "notes":  "MASTER_RESEARCH_INDEX.md, RESEARCH_REQUIREMENT_REGISTER.json (36 items), RESEARCH_CONFLICT_RESOLUTION.md, REQUIREMENT_GAP_MATRIX.md."
-                     },
-                     {
-                         "id":  "V6-03",
-                         "wave":  "A",
-                         "title":  "Modular contracts and dependency enforcement",
-                         "stage":  "IMPLEMENTED",
-                         "depends_on":  [
-                                            "V6-01"
-                                        ],
-                         "maps_to":  [
-                                         "R01",
-                                         "M03",
-                                         "DR19",
-                                         "DR20",
-                                         "DR24",
-                                         "DR25",
-                                         "DR32"
-                                     ],
-                         "owner_zone":  "G",
-                         "notes":  "MODULE_REGISTRY.md, MODULE_CONTRACTS.md, ARCHITECTURE_DEPENDENCY_GRAPH.md, scripts/check-arch-dag.py."
-                     },
-                     {
-                         "id":  "V6-04",
-                         "wave":  "A",
-                         "title":  "Cloud verification infrastructure",
-                         "stage":  "IMPLEMENTED",
-                         "depends_on":  [
-                                            "V6-01",
-                                            "V6-02",
-                                            "V6-03"
-                                        ],
-                         "maps_to":  [
-                                         "R01",
-                                         "M04",
-                                         "DR13",
-                                         "DR14",
-                                         "DR16",
-                                         "DR22",
-                                         "DR23",
-                                         "DR26",
-                                         "DR35"
-                                     ],
-                         "owner_zone":  "G",
-                         "notes":  "Roadmap, backlog JSON, cloud/artifact/verification guides."
-                     },
-                     {
-                         "id":  "V6-05",
-                         "wave":  "B",
-                         "title":  "Financial domain types",
-                         "stage":  "CLOUD_VERIFIED",
-                         "depends_on":  [
-                                            "V6-03"
-                                        ],
-                         "maps_to":  [
-                                         "R06",
-                                         "M03",
-                                         "T-FEE-LEDGER",
-                                         "DR02",
-                                         "DR07"
-                                     ],
-                         "owner_zone":  "A",
-                         "notes":  "PR #17 (9cc8bd25, run 51112585266): 38/38 passed (core-types 28/28, simulator 10/10). Pending owner merge."
-                     },
-                     {
-                         "id":  "V6-06",
-                         "wave":  "B",
-                         "title":  "Accounting and portfolio ledger",
-                         "stage":  "CLOUD_VERIFIED",
-                         "depends_on":  [
-                                            "V6-05"
-                                        ],
-                         "maps_to":  [
-                                         "R06",
-                                         "M11",
-                                         "M12",
-                                         "DR07",
-                                         "DR31"
-                                     ],
-                         "owner_zone":  "A",
-                         "notes":  "PR #18 (565c1b25, run 51114383212): 82/82 passed (oms 77/77 + 5/5 NaiveReferenceLedger differential). Pending owner merge."
-                     },
-                     {
-                         "id":  "V6-07",
-                         "wave":  "B",
-                         "title":  "Order management",
-                         "stage":  "CLOUD_VERIFIED",
-                         "depends_on":  [
-                                            "V6-06"
-                                        ],
-                         "maps_to":  [
-                                         "R03",
-                                         "M10",
-                                         "DR07",
-                                         "DR31"
-                                     ],
-                         "owner_zone":  "A",
-                         "notes":  "PR #19 (3e2f2025, run 51115455522): 82/82 passed (oms 77/77 + 5/5 order_lifecycle_invariants). Pending owner merge."
-                     },
-                     {
-                         "id":  "V6-08",
-                         "wave":  "B",
-                         "title":  "Risk and emergency controls",
-                         "stage":  "CLOUD_VERIFIED",
-                         "depends_on":  [
-                                            "V6-07"
-                                        ],
-                         "maps_to":  [
-                                         "R04",
-                                         "R10",
-                                         "M13",
-                                         "M14",
-                                         "T09",
-                                         "DR07",
-                                         "DR11",
-                                         "DR33"
-                                     ],
-                         "owner_zone":  "A/D",
-                         "notes":  "PR #20 (e1df55d8, run 51144669777): 102/102 passed (risk-engine 44/44, hft-app 53+2+1+2). Native Win+L pending; PR open for merge."
-                     },
-                     {
-                         "id":  "V6-09",
-                         "wave":  "B",
-                         "title":  "Persistence and recovery",
-                         "stage":  "CLOUD_VERIFIED",
-                         "depends_on":  [
-                                            "V6-03"
-                                        ],
-                         "maps_to":  [
-                                         "R09",
-                                         "M15",
-                                         "M16",
-                                         "DR11",
-                                         "DR21",
-                                         "DR33"
-                                     ],
-                         "owner_zone":  "B",
-                         "notes":  "PR #21 (25b0ab40, run 51144388561): 34/34 passed (incl. 6 new resilience tests). Pending owner merge."
-                     },
-                     {
-                         "id":  "V6-10",
-                         "wave":  "C",
-                         "title":  "Market-data adapters",
-                         "stage":  "PARTIAL",
-                         "depends_on":  [
-                                            "V6-03"
-                                        ],
-                         "maps_to":  [
-                                         "R14",
-                                         "M37",
-                                         "M38",
-                                         "M39",
-                                         "DR27"
-                                     ],
-                         "owner_zone":  "C",
-                         "notes":  "MarketDataPort trait; verify Upstox/broker ToS before any read-only live adapter."
-                     },
-                     {
-                         "id":  "V6-11",
-                         "wave":  "C",
-                         "title":  "Historical data and quality",
-                         "stage":  "PARTIAL",
-                         "depends_on":  [
-                                            "V6-10"
-                                        ],
-                         "maps_to":  [
-                                         "R07",
-                                         "M05",
-                                         "M06",
-                                         "DR27"
-                                     ],
-                         "owner_zone":  "C",
-                         "notes":  "Bounded storage quota, duplicate/gap audit, provenance badge."
-                     },
-                     {
-                         "id":  "V6-12",
-                         "wave":  "C",
-                         "title":  "Market rules and corporate actions",
-                         "stage":  "PARTIAL",
-                         "depends_on":  [
-                                            "V6-05",
-                                            "V6-11"
-                                        ],
-                         "maps_to":  [
-                                         "R07",
-                                         "M36",
-                                         "DR02"
-                                     ],
-                         "owner_zone":  "C",
-                         "notes":  "Official NSE/BSE calendar, tick tiers, CAS \u0026 corp-action fixtures pending verification."
-                     },
-                     {
-                         "id":  "V6-13",
-                         "wave":  "C",
-                         "title":  "Deterministic replay and matching",
-                         "stage":  "PARTIAL",
-                         "depends_on":  [
-                                            "V6-07",
-                                            "V6-12"
-                                        ],
-                         "maps_to":  [
-                                         "R05",
-                                         "R08",
-                                         "M07",
-                                         "M08",
-                                         "T08",
-                                         "DR03",
-                                         "DR28"
-                                     ],
-                         "owner_zone":  "A/C",
-                         "notes":  "T08 verified in cloud; owner native replay and dual-clock checks pending."
-                     },
-                     {
-                         "id":  "V6-14",
-                         "wave":  "C",
-                         "title":  "Simulator calibration",
-                         "stage":  "CLOUD_VERIFIED",
-                         "depends_on":  [
-                                            "V6-13"
-                                        ],
-                         "maps_to":  [
-                                         "R08",
-                                         "M09",
-                                         "DR03",
-                                         "DR28"
-                                     ],
-                         "owner_zone":  "C",
-                         "notes":  "Add Conservative/Baseline/Stress profiles + queue-uncertainty disclosures."
-                     },
-                     {
-                         "id":  "V6-15",
-                         "wave":  "D",
-                         "title":  "Strategy interface and registry",
-                         "stage":  "PARTIAL",
-                         "depends_on":  [
-                                            "V6-03"
-                                        ],
-                         "maps_to":  [
-                                         "R11",
-                                         "M17",
-                                         "T10",
-                                         "DR05",
-                                         "DR20"
-                                     ],
-                         "owner_zone":  "F",
-                         "notes":  "Formalize StrategyPort trait and versioned strategy config schema."
-                     },
-                     {
-                         "id":  "V6-16",
-                         "wave":  "D",
-                         "title":  "Quantitative mathematics",
-                         "stage":  "PLANNED",
-                         "depends_on":  [
-                                            "V6-15"
-                                        ],
-                         "maps_to":  [
-                                         "R11",
-                                         "M18",
-                                         "T10",
-                                         "DR04"
-                                     ],
-                         "owner_zone":  "F",
-                         "notes":  "Pure-Rust DSR, MinBTL, Sharpe/Sortino/drawdown vs reference calculations."
-                     },
-                     {
-                         "id":  "V6-17",
-                         "wave":  "D",
-                         "title":  "Research laboratory",
-                         "stage":  "PARTIAL",
-                         "depends_on":  [
-                                            "V6-14",
-                                            "V6-16"
-                                        ],
-                         "maps_to":  [
-                                         "R11",
-                                         "M19",
-                                         "M20",
-                                         "M21",
-                                         "T10",
-                                         "DR05",
-                                         "DR29"
-                                     ],
-                         "owner_zone":  "F",
-                         "notes":  "T10 lab 22/22 + agents 7/7 verified; add versioned ExperimentManifest storage."
-                     },
-                     {
-                         "id":  "V6-18",
-                         "wave":  "D",
-                         "title":  "Statistical strategy validation",
-                         "stage":  "PARTIAL",
-                         "depends_on":  [
-                                            "V6-17"
-                                        ],
-                         "maps_to":  [
-                                         "R12",
-                                         "M22",
-                                         "M23",
-                                         "T10",
-                                         "DR04",
-                                         "DR06",
-                                         "DR29"
-                                     ],
-                         "owner_zone":  "F",
-                         "notes":  "Add Purged K-Fold/CPCV, PBO, Hansen Step-SPA, Thresholdout, single-touch Holdout Vault."
-                     },
-                     {
-                         "id":  "V6-19",
-                         "wave":  "D",
-                         "title":  "Autonomous research supervisor",
-                         "stage":  "PLANNED",
-                         "depends_on":  [
-                                            "V6-18"
-                                        ],
-                         "maps_to":  [
-                                         "R12",
-                                         "M24",
-                                         "T09",
-                                         "T10",
-                                         "DR08",
-                                         "DR29"
-                                     ],
-                         "owner_zone":  "F",
-                         "notes":  "Bounded PreRegistrationLedger, iteration/time limits, fail-closed rejections."
-                     },
-                     {
-                         "id":  "V6-20",
-                         "wave":  "D",
-                         "title":  "AI provider module",
-                         "stage":  "PLANNED",
-                         "depends_on":  [
-                                            "V6-03"
-                                        ],
-                         "maps_to":  [
-                                         "DR08",
-                                         "DR20",
-                                         "DR30"
-                                     ],
-                         "owner_zone":  "D/F",
-                         "notes":  "LlmProviderPort: Tier 0 templates (0 MB) default + optional Tier 1 \u003c=1.7B Q4_K_M + optional BYO cloud."
-                     },
-                     {
-                         "id":  "V6-21",
-                         "wave":  "D",
-                         "title":  "AI research assistant",
-                         "stage":  "PLANNED",
-                         "depends_on":  [
-                                            "V6-17",
-                                            "V6-20"
-                                        ],
-                         "maps_to":  [
-                                         "DR08",
-                                         "DR30",
-                                         "DR34"
-                                     ],
-                         "owner_zone":  "D/F",
-                         "notes":  "FTS5/sqlite-vec Hybrid RAG, NumericFidelityGuard, TideBench-6."
-                     },
-                     {
-                         "id":  "V6-22",
-                         "wave":  "E",
-                         "title":  "UI/UX research and design system",
-                         "stage":  "IMPLEMENTED",
-                         "depends_on":  [
-                                            "V6-02"
-                                        ],
-                         "maps_to":  [
-                                         "R13",
-                                         "M25",
-                                         "T11",
-                                         "DR10"
-                                     ],
-                         "owner_zone":  "E",
-                         "notes":  "docs/ui/* complete in PR #16 grounded in stitch_autonomous_trading_ui_system (4).zip."
-                     },
-                     {
-                         "id":  "V6-23",
-                         "wave":  "E",
-                         "title":  "Desktop application shell",
-                         "stage":  "PARTIAL",
-                         "depends_on":  [
-                                            "V6-22"
-                                        ],
-                         "maps_to":  [
-                                         "R13",
-                                         "M26",
-                                         "M27",
-                                         "T11",
-                                         "DR10"
-                                     ],
-                         "owner_zone":  "E",
-                         "notes":  "Loading/offline/error states, keyboard focus, navigation polish."
-                     },
-                     {
-                         "id":  "V6-24",
-                         "wave":  "E",
-                         "title":  "Dashboard and market workstation",
-                         "stage":  "PARTIAL",
-                         "depends_on":  [
-                                            "V6-23",
-                                            "V6-13"
-                                        ],
-                         "maps_to":  [
-                                         "R13",
-                                         "M28",
-                                         "M29",
-                                         "T11",
-                                         "DR10"
-                                     ],
-                         "owner_zone":  "E",
-                         "notes":  "Price/depth visuals from authoritative backend snapshots."
-                     },
-                     {
-                         "id":  "V6-25",
-                         "wave":  "E",
-                         "title":  "Strategy laboratory UI",
-                         "stage":  "PARTIAL",
-                         "depends_on":  [
-                                            "V6-23",
-                                            "V6-18"
-                                        ],
-                         "maps_to":  [
-                                         "R13",
-                                         "M30",
-                                         "T11",
-                                         "DR10",
-                                         "DR34"
-                                     ],
-                         "owner_zone":  "E",
-                         "notes":  "Experiment setup, comparison views, validation gates, rejection codes."
-                     },
-                     {
-                         "id":  "V6-26",
-                         "wave":  "E",
-                         "title":  "Orders, positions and reporting UI",
-                         "stage":  "PARTIAL",
-                         "depends_on":  [
-                                            "V6-23",
-                                            "V6-07"
-                                        ],
-                         "maps_to":  [
-                                         "R13",
-                                         "M31",
-                                         "M32",
-                                         "M33",
-                                         "T11",
-                                         "DR10",
-                                         "DR34"
-                                     ],
-                         "owner_zone":  "E",
-                         "notes":  "PnlWaterfallBuilder gross-to-net breakdown, reservations, exportable reports."
-                     },
-                     {
-                         "id":  "V6-27",
-                         "wave":  "E",
-                         "title":  "AI and explainability UI",
-                         "stage":  "PLANNED",
-                         "depends_on":  [
-                                            "V6-21",
-                                            "V6-26"
-                                        ],
-                         "maps_to":  [
-                                         "R13",
-                                         "DR34"
-                                     ],
-                         "owner_zone":  "E",
-                         "notes":  "Q-driven explanation drawer, 50-dot dotplots/HOPs, zero gamification."
-                     },
-                     {
-                         "id":  "V6-28",
-                         "wave":  "E",
-                         "title":  "Settings, onboarding and accessibility",
-                         "stage":  "PARTIAL",
-                         "depends_on":  [
-                                            "V6-22",
-                                            "V6-23"
-                                        ],
-                         "maps_to":  [
-                                         "R13",
-                                         "M34",
-                                         "M35",
-                                         "T11",
-                                         "DR10"
-                                     ],
-                         "owner_zone":  "E",
-                         "notes":  "First-Time Setup wizard, beginner/advanced toggle, WCAG 2.1 AA contrast \u0026 privacy controls."
-                     },
-                     {
-                         "id":  "V6-29",
-                         "wave":  "F",
-                         "title":  "Independent correctness and security",
-                         "stage":  "CLOUD_VERIFIED",
-                         "depends_on":  [
-                                            "V6-08",
-                                            "V6-09",
-                                            "V6-20"
-                                        ],
-                         "maps_to":  [
-                                         "R16",
-                                         "M40",
-                                         "M41",
-                                         "T12",
-                                         "DR09",
-                                         "DR11",
-                                         "DR31"
-                                     ],
-                         "owner_zone":  "A/B/G",
-                         "notes":  "0 RustSec target findings on 51026551289; re-audit when deps/DPAPI added."
-                     },
-                     {
-                         "id":  "V6-30",
-                         "wave":  "F",
-                         "title":  "Performance and resource optimization",
-                         "stage":  "PARTIAL",
-                         "depends_on":  [
-                                            "V6-24"
-                                        ],
-                         "maps_to":  [
-                                         "R15",
-                                         "M42",
-                                         "T12",
-                                         "T13",
-                                         "DR01",
-                                         "DR12",
-                                         "DR35"
-                                     ],
-                         "owner_zone":  "D/E/G",
-                         "notes":  "Synthetic perf_bench p99 470 us; expand to W1-W8 incl. measured desktop RSS \u003c=400 MB."
-                     },
-                     {
-                         "id":  "V6-31",
-                         "wave":  "F",
-                         "title":  "System integration and resilience",
-                         "stage":  "CLOUD_VERIFIED",
-                         "depends_on":  [
-                                            "V6-09",
-                                            "V6-14",
-                                            "V6-26"
-                                        ],
-                         "maps_to":  [
-                                         "R09",
-                                         "R10",
-                                         "M16",
-                                         "M41",
-                                         "T12",
-                                         "DR14",
-                                         "DR24",
-                                         "DR33"
-                                     ],
-                         "owner_zone":  "G",
-                         "notes":  "Cross-module contract suite \u0026 10-mode FMEA recovery matrix."
-                     },
-                     {
-                         "id":  "V6-32",
-                         "wave":  "F",
-                         "title":  "Windows distribution",
-                         "stage":  "PARTIAL",
-                         "depends_on":  [
-                                            "V6-29",
-                                            "V6-31"
-                                        ],
-                         "maps_to":  [
-                                         "R17",
-                                         "M43",
-                                         "M44",
-                                         "T13",
-                                         "DR13"
-                                     ],
-                         "owner_zone":  "G",
-                         "notes":  "Unsigned 0.1.0-rc1 verified locally; Authenticode signing pending owner cert."
-                     },
-                     {
-                         "id":  "V6-33",
-                         "wave":  "F",
-                         "title":  "Native acceptance",
-                         "stage":  "NOT_RUN",
-                         "depends_on":  [
-                                            "V6-32"
-                                        ],
-                         "maps_to":  [
-                                         "R04",
-                                         "R05",
-                                         "R13",
-                                         "R17",
-                                         "M45",
-                                         "M46",
-                                         "T14",
-                                         "DR14"
-                                     ],
-                         "owner_zone":  "Owner",
-                         "notes":  "Owner executes GUI walkthrough, replay, Win+L, clean install \u0026 rollback."
-                     },
-                     {
-                         "id":  "V6-34",
-                         "wave":  "F",
-                         "title":  "Final release and maintenance handoff",
-                         "stage":  "PARTIAL",
-                         "depends_on":  [
-                                            "V6-33"
-                                        ],
-                         "maps_to":  [
-                                         "R18",
-                                         "M47",
-                                         "T14",
-                                         "DR36"
-                                     ],
-                         "owner_zone":  "G",
-                         "notes":  "Mark VERIFIED only after every mandatory gate has valid evidence."
-                     },
-                     {
-                         "id":  "V6-35",
-                         "wave":  "EXPANSION",
-                         "title":  "Indian Microstructure, Post-April 2026 Fee Engine \u0026 CAS 2.0",
-                         "priority":  "P0",
-                         "stage":  "PLANNED",
-                         "depends_on":  [
-                                            "V6-00"
-                                        ],
-                         "research_deps":  [
-                                               "DR37",
-                                               "DR39",
-                                               "DR50",
-                                               "DR66",
-                                               "DR69",
-                                               "DR71",
-                                               "DR72"
-                                           ],
-                         "maps_to":  [
-                                         "M01_Core_Financial_Types",
-                                         "M03_Financial_Ledger",
-                                         "M19_Transaction_Cost_Calculation"
-                                     ],
-                         "owner_zone":  "TBD (map onto desktop/src/* crates; see MODULE_REGISTRY.md)",
-                         "objective":  "Implement NSE 6-band monthly integer-paise tick grids, CAS 2.0 / F\u0026O 15:45 session FSM, date-versioned post-April 2026 IndianCostEngine (incl. Jan 2027 BSE \u0026 FIFO tax buckets), and sealed ExecutionDomain foundation.",
-                         "notes":  "Reconciled from DR01-DR80 archive (32_DEVELOPMENT_MISSION_BACKLOG.json). Proposed crate paths and ci-dag.yml names are advisory; map to actual desktop/src/* crates and .github/workflows/tide-rust-ci.yml before coding.",
-                         "acceptance":  "CLOUD_VERIFIED with 100% exact paise match across all 12 cost scenarios and NSE tick/CAS boundary tests."
-                     },
-                     {
-                         "id":  "V6-36",
-                         "wave":  "EXPANSION",
-                         "title":  "Provider-Neutral Broker SPI, Binary Feeds \u0026 MockBrokerServer",
-                         "priority":  "P0",
-                         "stage":  "PLANNED",
-                         "depends_on":  [
-                                            "V6-35"
-                                        ],
-                         "research_deps":  [
-                                               "DR38",
-                                               "DR58",
-                                               "DR67"
-                                           ],
-                         "maps_to":  [
-                                         "M17_Broker_Adapter_Interfaces",
-                                         "M06_Live_Market_Data"
-                                     ],
-                         "owner_zone":  "TBD (map onto desktop/src/* crates; see MODULE_REGISTRY.md)",
-                         "objective":  "Build 4-trait tide-broker-spi (Auth, MarketData, OrderExecution\u003cLiveMode\u003e, Reconciliation), 80%-cap HierarchicalRateLimiter with cancel headroom, feature-gated Upstox/Dhan/Zerodha/FYERS adapters, and deterministic MockBrokerServer.",
-                         "notes":  "Reconciled from DR01-DR80 archive (32_DEVELOPMENT_MISSION_BACKLOG.json). Proposed crate paths and ci-dag.yml names are advisory; map to actual desktop/src/* crates and .github/workflows/tide-rust-ci.yml before coding.",
-                         "acceptance":  "CLOUD_VERIFIED with adapter swap passing identical contract suite and zero live credentials in CI."
-                     },
-                     {
-                         "id":  "V6-37",
-                         "wave":  "EXPANSION",
-                         "title":  "Compile-Time Dual Execution Isolation \u0026 Crash-Safe OMS",
-                         "priority":  "P0",
-                         "stage":  "PLANNED",
-                         "depends_on":  [
-                                            "V6-35",
-                                            "V6-36"
-                                        ],
-                         "research_deps":  [
-                                               "DR47",
-                                               "DR64",
-                                               "DR67",
-                                               "DR72"
-                                           ],
-                         "maps_to":  [
-                                         "M14_Order_Management",
-                                         "M03_Financial_Ledger",
-                                         "M04_Event_Journal",
-                                         "M16_Paper_Execution"
-                                     ],
-                         "owner_zone":  "TBD (map onto desktop/src/* crates; see MODULE_REGISTRY.md)",
-                         "objective":  "Enforce compile-time PaperMode/LiveMode typestate isolation (trybuild verified), physically separate tide_paper.db \u0026 tide_live.db (WAL synchronous=FULL), and implement idempotent OMS FSM with AMBIGUOUS_RECON_REQUIRED \u0026 REST truth sync.",
-                         "notes":  "Reconciled from DR01-DR80 archive (32_DEVELOPMENT_MISSION_BACKLOG.json). Proposed crate paths and ci-dag.yml names are advisory; map to actual desktop/src/* crates and .github/workflows/tide-rust-ci.yml before coding.",
-                         "acceptance":  "CLOUD_VERIFIED with proven compile-fail isolation and 0 duplicate or lost orders across chaos/crash tests."
-                     },
-                     {
-                         "id":  "V6-38",
-                         "wave":  "EXPANSION",
-                         "title":  "Production Capital Protection, Compliance Gates C1â€“C7 \u0026 Emergency Playbooks",
-                         "priority":  "P0",
-                         "stage":  "PLANNED",
-                         "depends_on":  [
-                                            "V6-37"
-                                        ],
-                         "research_deps":  [
-                                               "DR37",
-                                               "DR48",
-                                               "DR68",
-                                               "DR69"
-                                           ],
-                         "maps_to":  [
-                                         "M15_Risk_Management",
-                                         "M02_Application_Configuration",
-                                         "M23_Security_and_Credentials"
-                                     ],
-                         "owner_zone":  "TBD (map onto desktop/src/* crates; see MODULE_REGISTRY.md)",
-                         "objective":  "Harden deterministic tide-risk-engine with non-constructible RiskApprovedOrder\u003cM\u003e, Compliance Gates C1â€“C7, LPP/MPP collars, 5 OPS / 30:1 OTR / STP guards, Ed25519 policy checks, and split HALT_AND_CANCEL_OPEN vs short-before-long CONTROLLED_FLATTEN.",
-                         "notes":  "Reconciled from DR01-DR80 archive (32_DEVELOPMENT_MISSION_BACKLOG.json). Proposed crate paths and ci-dag.yml names are advisory; map to actual desktop/src/* crates and .github/workflows/tide-rust-ci.yml before coding.",
-                         "acceptance":  "CLOUD_VERIFIED with zero bypass paths, zero AI/UI dependencies, and 100% Compliance Gate C1â€“C7 enforcement."
-                     },
-                     {
-                         "id":  "V6-39",
-                         "wave":  "EXPANSION",
-                         "title":  "Hot/Cold Polyglot Storage (Parquet + DuckDB/Polars) \u0026 Feed Integrity",
-                         "priority":  "P1",
-                         "stage":  "PLANNED",
-                         "depends_on":  [
-                                            "V6-36"
-                                        ],
-                         "research_deps":  [
-                                               "DR39",
-                                               "DR58",
-                                               "DR73",
-                                               "DR78"
-                                           ],
-                         "maps_to":  [
-                                         "M05_Historical_Market_Data",
-                                         "M06_Live_Market_Data"
-                                     ],
-                         "owner_zone":  "TBD (map onto desktop/src/* crates; see MODULE_REGISTRY.md)",
-                         "objective":  "Implement fixed-size L2 MBP order book, L2/L3 staleness circuit breakers, hot-standby feed failover, 16:00 IST Zstd Parquet archival, NSE UDiFF Bhavcopy + corporate-action dual price series, and DuckDB/Polars research layer.",
-                         "notes":  "Reconciled from DR01-DR80 archive (32_DEVELOPMENT_MISSION_BACKLOG.json). Proposed crate paths and ci-dag.yml names are advisory; map to actual desktop/src/* crates and .github/workflows/tide-rust-ci.yml before coding.",
-                         "acceptance":  "CLOUD_VERIFIED with bit-exact Parquet replay, \u003e=4x compression, and working DuckDB/Polars Bhavcopy pipeline."
-                     },
-                     {
-                         "id":  "V6-40",
-                         "wave":  "EXPANSION",
-                         "title":  "Supervised 9-Actor Runtime, Windows Power/DPAPI \u0026 Mumbai Static-IP Relay",
-                         "priority":  "P1",
-                         "stage":  "PLANNED",
-                         "depends_on":  [
-                                            "V6-37",
-                                            "V6-38"
-                                        ],
-                         "research_deps":  [
-                                               "DR42",
-                                               "DR49",
-                                               "DR51",
-                                               "DR57",
-                                               "DR70",
-                                               "DR72",
-                                               "DR74"
-                                           ],
-                         "maps_to":  [
-                                         "M22_Background_Supervisor",
-                                         "M23_Security_and_Credentials",
-                                         "M18_Isolated_Live_Execution_Capability"
-                                     ],
-                         "owner_zone":  "TBD (map onto desktop/src/* crates; see MODULE_REGISTRY.md)",
-                         "objective":  "Refactor background runtime into 9 supervised Tokio actors with bounded queues, 6-span HdrHistogram telemetry, Win32 WM_POWERBROADCAST/WTS_SESSION_LOCK/DPAPI security, and optional headless Linux tide-exec-relay (\u003c=64 MB RAM).",
-                         "notes":  "Reconciled from DR01-DR80 archive (32_DEVELOPMENT_MISSION_BACKLOG.json). Proposed crate paths and ci-dag.yml names are advisory; map to actual desktop/src/* crates and .github/workflows/tide-rust-ci.yml before coding.",
-                         "acceptance":  "CLOUD_VERIFIED + NATIVE_VERIFIED for Windows power/DPAPI hooks and \u003c=64 MB relay binary."
-                     },
-                     {
-                         "id":  "V6-41",
-                         "wave":  "EXPANSION",
-                         "title":  "Quarantined Financial News Intelligence Pipeline (tide-news-intel)",
-                         "priority":  "P1",
-                         "stage":  "PLANNED",
-                         "depends_on":  [
-                                            "V6-35",
-                                            "V6-40"
-                                        ],
-                         "research_deps":  [
-                                               "DR40",
-                                               "DR41",
-                                               "DR59",
-                                               "DR74"
-                                           ],
-                         "maps_to":  [
-                                         "M07_Financial_News_Intelligence"
-                                     ],
-                         "owner_zone":  "TBD (map onto desktop/src/* crates; see MODULE_REGISTRY.md)",
-                         "objective":  "Build quarantined tide-news-intel ingesting official RBI/SEBI/MoSPI RSS, exchange disclosures, and licensed feeds with 4 timestamps, sanitization, deduplication, ISIN resolution, SEV_1â€“4 taxonomy, Rumor Quarantine, and priced-in filters.",
-                         "notes":  "Reconciled from DR01-DR80 archive (32_DEVELOPMENT_MISSION_BACKLOG.json). Proposed crate paths and ci-dag.yml names are advisory; map to actual desktop/src/* crates and .github/workflows/tide-rust-ci.yml before coding.",
-                         "acceptance":  "CLOUD_VERIFIED with 100/100 injection containment, zero uncorroborated signal leaks, and strict dependency quarantine."
-                     },
-                     {
-                         "id":  "V6-42",
-                         "wave":  "EXPANSION",
-                         "title":  "Quarantined Multi-Model AI Provider (ONNX FinBERT + LightGBM + Cloud Flash-Lite)",
-                         "priority":  "P1",
-                         "stage":  "PLANNED",
-                         "depends_on":  [
-                                            "V6-41"
-                                        ],
-                         "research_deps":  [
-                                               "DR44",
-                                               "DR60",
-                                               "DR78"
-                                           ],
-                         "maps_to":  [
-                                         "M08_AI_Provider_Interfaces"
-                                     ],
-                         "owner_zone":  "TBD (map onto desktop/src/* crates; see MODULE_REGISTRY.md)",
-                         "objective":  "Implement swappable tool-free tide-ai-provider hosting in-process ONNX INT8 MiniLM-FinBERT, compact embeddings, LightGBM+TreeSHAP, and stateless Cloud Flash-Lite behind CaMeL verbatim verification and hard monthly INR spend caps.",
-                         "notes":  "Reconciled from DR01-DR80 archive (32_DEVELOPMENT_MISSION_BACKLOG.json). Proposed crate paths and ci-dag.yml names are advisory; map to actual desktop/src/* crates and .github/workflows/tide-rust-ci.yml before coding.",
-                         "acceptance":  "CLOUD_VERIFIED with 0 schema escapes, verified INT8 parity, \u003c=270 MB RSS, and hard INR spend enforcement."
-                     },
-                     {
-                         "id":  "V6-43",
-                         "wave":  "EXPANSION",
-                         "title":  "Event-Driven Backtester, Live Paper Parity \u0026 Stage 1â€“2 Core Strategy Pack",
-                         "priority":  "P1",
-                         "stage":  "PLANNED",
-                         "depends_on":  [
-                                            "V6-37",
-                                            "V6-39",
-                                            "V6-42"
-                                        ],
-                         "research_deps":  [
-                                               "DR41",
-                                               "DR43",
-                                               "DR55",
-                                               "DR56",
-                                               "DR63",
-                                               "DR64",
-                                               "DR78"
-                                           ],
-                         "maps_to":  [
-                                         "M09_Quantitative_Strategy_Engine",
-                                         "M11_Backtesting",
-                                         "M12_Market_Regime_Detection",
-                                         "M16_Paper_Execution"
-                                     ],
-                         "owner_zone":  "TBD (map onto desktop/src/* crates; see MODULE_REGISTRY.md)",
-                         "objective":  "Upgrade tide-simulator with HftBacktest-adapted latency/queue fill physics, 3-way parity verification, and implement Stage 1â€“2 prioritized strategies (Multi-Factor, TSMOM, Regime HMM, Adaptive Execution, Mean Reversion, PEAD/News).",
-                         "notes":  "Reconciled from DR01-DR80 archive (32_DEVELOPMENT_MISSION_BACKLOG.json). Proposed crate paths and ci-dag.yml names are advisory; map to actual desktop/src/* crates and .github/workflows/tide-rust-ci.yml before coding.",
-                         "acceptance":  "CLOUD_VERIFIED with 100% LivePaper-vs-Replay signal parity and verified Stage 1â€“2 strategies."
-                     },
-                     {
-                         "id":  "V6-44",
-                         "wave":  "EXPANSION",
-                         "title":  "Financial Math Engine (17 Estimators), BARL Research Lab \u0026 9-Stage Qualification",
-                         "priority":  "P1",
-                         "stage":  "PLANNED",
-                         "depends_on":  [
-                                            "V6-43"
-                                        ],
-                         "research_deps":  [
-                                               "DR45",
-                                               "DR46",
-                                               "DR61",
-                                               "DR62",
-                                               "DR65"
-                                           ],
-                         "maps_to":  [
-                                         "M10_Research_Laboratory",
-                                         "M13_Strategy_Qualification",
-                                         "M20_Portfolio_Management",
-                                         "M21_Financial_Reporting"
-                                     ],
-                         "owner_zone":  "TBD (map onto desktop/src/* crates; see MODULE_REGISTRY.md)",
-                         "objective":  "Implement all 17 DR62 statistical estimators (1e-8 Rust-Python parity), Immutable Experiment Registry, budgeted off-hours BARL scheduler, One-Shot Sealed Lockbox, 9-stage Lifecycle FSM, Ed25519 certs, and SPRT/Page-Hinkley decay monitor.",
-                         "notes":  "Reconciled from DR01-DR80 archive (32_DEVELOPMENT_MISSION_BACKLOG.json). Proposed crate paths and ci-dag.yml names are advisory; map to actual desktop/src/* crates and .github/workflows/tide-rust-ci.yml before coding.",
-                         "acceptance":  "CLOUD_VERIFIED with exact statistical parity, immutable failure logging, and zero auto-promotion bypasses."
-                     },
-                     {
-                         "id":  "V6-45",
-                         "wave":  "EXPANSION",
-                         "title":  "Additive Stitch-Consistent 22-Screen Desktop UI, LTTB Charts \u0026 Reporting",
-                         "priority":  "P1",
-                         "stage":  "PLANNED",
-                         "depends_on":  [
-                                            "V6-40",
-                                            "V6-41",
-                                            "V6-42",
-                                            "V6-44"
-                                        ],
-                         "research_deps":  [
-                                               "DR50",
-                                               "DR52",
-                                               "DR77"
-                                           ],
-                         "maps_to":  [
-                                         "M24_Desktop_UI",
-                                         "M21_Financial_Reporting"
-                                     ],
-                         "owner_zone":  "TBD (map onto desktop/src/* crates; see MODULE_REGISTRY.md)",
-                         "objective":  "Inspect local Stitch design archive, extract StitchThemeTokens without inventing assets, and wire all 22 screens, 32px Mode Ribbon, pinned Emergency Controls, 60 FPS LTTB charts, plain-English AI/Risk drawers, and Okabeâ€“Ito accessibility.",
-                         "notes":  "Reconciled from DR01-DR80 archive (32_DEVELOPMENT_MISSION_BACKLOG.json). Proposed crate paths and ci-dag.yml names are advisory; map to actual desktop/src/* crates and .github/workflows/tide-rust-ci.yml before coding.",
-                         "acceptance":  "CLOUD_VERIFIED + NATIVE_VERIFIED across all 22 screens preserving Stitch design language and \u003e=55 FPS charts."
-                     },
-                     {
-                         "id":  "V6-46",
-                         "wave":  "EXPANSION",
-                         "title":  "Cloud CI (Windows GNU/Release), Local Sync Tooling, Gate C Soak \u0026 Live Readiness",
-                         "priority":  "P1",
-                         "stage":  "PLANNED",
-                         "depends_on":  [
-                                            "V6-45"
-                                        ],
-                         "research_deps":  [
-                                               "DR53",
-                                               "DR54",
-                                               "DR65",
-                                               "DR69",
-                                               "DR75",
-                                               "DR76",
-                                               "DR79",
-                                               "DR80"
-                                           ],
-                         "maps_to":  [
-                                         "M25_Cloud_Verification_and_Packaging",
-                                         "M26_Artifact_Synchronisation",
-                                         "M18_Isolated_Live_Execution_Capability"
-                                     ],
-                         "owner_zone":  "TBD (map onto desktop/src/* crates; see MODULE_REGISTRY.md)",
-                         "objective":  "Finalize cost-capped Workspace-DAG GitHub Actions (incl. Windows GNU verification \u0026 installer packaging), ship E:\\Tide-Workspace PowerShell sync scripts, pass full 16-layer Gate C Native Windows 8 GB soak, and establish Gates Dâ€“E for 40â€“60d Live Paper -\u003e 25% Pilot Live.",
-                         "notes":  "Reconciled from DR01-DR80 archive (32_DEVELOPMENT_MISSION_BACKLOG.json). Proposed crate paths and ci-dag.yml names are advisory; map to actual desktop/src/* crates and .github/workflows/tide-rust-ci.yml before coding.",
-                         "acceptance":  "Gate C NATIVE_VERIFIED for Tier 0 Release; Gates Dâ€“E QUALIFIED/ACCEPTED strictly after empirical 40â€“60d paper parity, SEBI C1â€“C7, and owner sign-off."
-                     }
-                 ],
-    "total_missions":  47
+{
+  "schema": 2,
+  "program": "TIDE_V6",
+  "updated": "2026-12-23",
+  "baseline_main": "38bddb447be36f71b54e40384790f2de819fcdeb",
+  "active_branch": "main",
+  "missions": [
+    {
+      "id": "V6-00",
+      "wave": "A",
+      "title": "Existing release preservation",
+      "stage": "CLOUD_VERIFIED",
+      "depends_on": [],
+      "maps_to": [
+        "R17",
+        "M43",
+        "T13",
+        "DR13"
+      ],
+      "owner_zone": "G",
+      "notes": "17 live artifacts archived to E:\\Tide-Workspace\\Cloud-Artifacts\\; 0.1.0-rc1 7/7 SHA256SUMS verified."
+    },
+    {
+      "id": "V6-01",
+      "wave": "A",
+      "title": "Hybrid workspace synchronization",
+      "stage": "IMPLEMENTED",
+      "depends_on": [
+        "V6-00"
+      ],
+      "maps_to": [
+        "R02",
+        "M01",
+        "DR26"
+      ],
+      "owner_zone": "G",
+      "notes": "Sync-TideWorkspace.ps1, Get-TideCloudArtifacts.ps1, Verify-TideArtifact.ps1, Get-TideMissionStatus.ps1."
+    },
+    {
+      "id": "V6-02",
+      "wave": "A",
+      "title": "Unified research reconciliation",
+      "stage": "IMPLEMENTED",
+      "depends_on": [
+        "V6-00"
+      ],
+      "maps_to": [
+        "R02",
+        "M02",
+        "DR01-DR36"
+      ],
+      "owner_zone": "G",
+      "notes": "MASTER_RESEARCH_INDEX.md, RESEARCH_REQUIREMENT_REGISTER.json (36 items), RESEARCH_CONFLICT_RESOLUTION.md, REQUIREMENT_GAP_MATRIX.md."
+    },
+    {
+      "id": "V6-03",
+      "wave": "A",
+      "title": "Modular contracts and dependency enforcement",
+      "stage": "IMPLEMENTED",
+      "depends_on": [
+        "V6-01"
+      ],
+      "maps_to": [
+        "R01",
+        "M03",
+        "DR19",
+        "DR20",
+        "DR24",
+        "DR25",
+        "DR32"
+      ],
+      "owner_zone": "G",
+      "notes": "MODULE_REGISTRY.md, MODULE_CONTRACTS.md, ARCHITECTURE_DEPENDENCY_GRAPH.md, scripts/check-arch-dag.py."
+    },
+    {
+      "id": "V6-04",
+      "wave": "A",
+      "title": "Cloud verification infrastructure",
+      "stage": "IMPLEMENTED",
+      "depends_on": [
+        "V6-01",
+        "V6-02",
+        "V6-03"
+      ],
+      "maps_to": [
+        "R01",
+        "M04",
+        "DR13",
+        "DR14",
+        "DR16",
+        "DR22",
+        "DR23",
+        "DR26",
+        "DR35"
+      ],
+      "owner_zone": "G",
+      "notes": "Roadmap, backlog JSON, cloud/artifact/verification guides."
+    },
+    {
+      "id": "V6-05",
+      "wave": "B",
+      "title": "Financial domain types",
+      "stage": "CLOUD_VERIFIED_MERGED",
+      "depends_on": [
+        "V6-03"
+      ],
+      "maps_to": [
+        "R06",
+        "M03",
+        "T-FEE-LEDGER",
+        "DR02",
+        "DR07"
+      ],
+      "owner_zone": "A",
+      "notes": "PR #17 (9cc8bd25, run 51112585266): 38/38 passed (core-types 28/28, simulator 10/10). Pending owner merge. [Merged via PR #17 / #23 / #28 at 38bddb44; Goldfish b19084fa APPROVE_FOR_MAIN_MERGE]",
+      "implementation_status": "MERGED_TO_MAIN",
+      "cloud_verification": "PASS (mission run 51112585266; combined Phase B+C run 51310464203 448/448 + feed 51310475116 10/10 at 1e0212fd -> main 38bddb44)",
+      "native_verification": "NOT_RUN",
+      "operational_qualification": "NOT_APPLICABLE_SIMULATION_ONLY"
+    },
+    {
+      "id": "V6-06",
+      "wave": "B",
+      "title": "Accounting and portfolio ledger",
+      "stage": "CLOUD_VERIFIED_MERGED",
+      "depends_on": [
+        "V6-05"
+      ],
+      "maps_to": [
+        "R06",
+        "M11",
+        "M12",
+        "DR07",
+        "DR31"
+      ],
+      "owner_zone": "A",
+      "notes": "PR #18 (565c1b25, run 51114383212): 82/82 passed (oms 77/77 + 5/5 NaiveReferenceLedger differential). Pending owner merge. [Merged via PR #18 / #23 / #28 at 38bddb44; Goldfish b19084fa APPROVE_FOR_MAIN_MERGE]",
+      "implementation_status": "MERGED_TO_MAIN",
+      "cloud_verification": "PASS (mission run 51114383212; combined Phase B+C run 51310464203 448/448 + feed 51310475116 10/10 at 1e0212fd -> main 38bddb44)",
+      "native_verification": "NOT_RUN",
+      "operational_qualification": "NOT_APPLICABLE_SIMULATION_ONLY"
+    },
+    {
+      "id": "V6-07",
+      "wave": "B",
+      "title": "Order management",
+      "stage": "CLOUD_VERIFIED_MERGED",
+      "depends_on": [
+        "V6-06"
+      ],
+      "maps_to": [
+        "R03",
+        "M10",
+        "DR07",
+        "DR31"
+      ],
+      "owner_zone": "A",
+      "notes": "PR #19 (3e2f2025, run 51115455522): 82/82 passed (oms 77/77 + 5/5 order_lifecycle_invariants). Pending owner merge. [Merged via PR #19 / #23 / #28 at 38bddb44; Goldfish b19084fa APPROVE_FOR_MAIN_MERGE]",
+      "implementation_status": "MERGED_TO_MAIN",
+      "cloud_verification": "PASS (mission run 51115455522; combined Phase B+C run 51310464203 448/448 + feed 51310475116 10/10 at 1e0212fd -> main 38bddb44)",
+      "native_verification": "NOT_RUN",
+      "operational_qualification": "NOT_APPLICABLE_SIMULATION_ONLY"
+    },
+    {
+      "id": "V6-08",
+      "wave": "B",
+      "title": "Risk and emergency controls",
+      "stage": "CLOUD_VERIFIED_MERGED",
+      "depends_on": [
+        "V6-07"
+      ],
+      "maps_to": [
+        "R04",
+        "R10",
+        "M13",
+        "M14",
+        "T09",
+        "DR07",
+        "DR11",
+        "DR33"
+      ],
+      "owner_zone": "A/D",
+      "notes": "PR #20 (e1df55d8, run 51144669777): 102/102 passed (risk-engine 44/44, hft-app 53+2+1+2). Native Win+L pending; PR open for merge. [Merged via PR #20 / #23 / #28 at 38bddb44; Goldfish b19084fa APPROVE_FOR_MAIN_MERGE]",
+      "implementation_status": "MERGED_TO_MAIN",
+      "cloud_verification": "PASS (mission run 51144669777; combined Phase B+C run 51310464203 448/448 + feed 51310475116 10/10 at 1e0212fd -> main 38bddb44)",
+      "native_verification": "NOT_RUN",
+      "operational_qualification": "NOT_APPLICABLE_SIMULATION_ONLY"
+    },
+    {
+      "id": "V6-09",
+      "wave": "B",
+      "title": "Persistence and recovery",
+      "stage": "CLOUD_VERIFIED_MERGED",
+      "depends_on": [
+        "V6-03"
+      ],
+      "maps_to": [
+        "R09",
+        "M15",
+        "M16",
+        "DR11",
+        "DR21",
+        "DR33"
+      ],
+      "owner_zone": "B",
+      "notes": "PR #21 (25b0ab40, run 51144388561): 34/34 passed (incl. 6 new resilience tests). Pending owner merge. [Merged via PR #21 / #23 / #28 at 38bddb44; Goldfish b19084fa APPROVE_FOR_MAIN_MERGE]",
+      "implementation_status": "MERGED_TO_MAIN",
+      "cloud_verification": "PASS (mission run 51144388561; combined Phase B+C run 51310464203 448/448 + feed 51310475116 10/10 at 1e0212fd -> main 38bddb44)",
+      "native_verification": "NOT_RUN",
+      "operational_qualification": "NOT_APPLICABLE_SIMULATION_ONLY"
+    },
+    {
+      "id": "V6-10",
+      "wave": "C",
+      "title": "Market-data adapters",
+      "stage": "CLOUD_VERIFIED_MERGED",
+      "depends_on": [
+        "V6-03"
+      ],
+      "maps_to": [
+        "R14",
+        "M37",
+        "M38",
+        "M39",
+        "DR27"
+      ],
+      "owner_zone": "C",
+      "notes": "MarketDataPort trait; verify Upstox/broker ToS before any read-only live adapter. [Merged via PR #24 / #28 at 38bddb44; Goldfish b19084fa APPROVE_FOR_MAIN_MERGE]",
+      "implementation_status": "MERGED_TO_MAIN",
+      "cloud_verification": "PASS (mission run 51148512134; combined Phase B+C run 51310464203 448/448 + feed 51310475116 10/10 at 1e0212fd -> main 38bddb44)",
+      "native_verification": "NOT_RUN",
+      "operational_qualification": "NOT_APPLICABLE_SIMULATION_ONLY"
+    },
+    {
+      "id": "V6-11",
+      "wave": "C",
+      "title": "Historical data and quality",
+      "stage": "CLOUD_VERIFIED_MERGED",
+      "depends_on": [
+        "V6-10"
+      ],
+      "maps_to": [
+        "R07",
+        "M05",
+        "M06",
+        "DR27"
+      ],
+      "owner_zone": "C",
+      "notes": "Bounded storage quota, duplicate/gap audit, provenance badge. [Merged via PR #25 / #28 at 38bddb44; Goldfish b19084fa APPROVE_FOR_MAIN_MERGE]",
+      "implementation_status": "MERGED_TO_MAIN",
+      "cloud_verification": "PASS (mission run 51155276347; combined Phase B+C run 51310464203 448/448 + feed 51310475116 10/10 at 1e0212fd -> main 38bddb44)",
+      "native_verification": "NOT_RUN",
+      "operational_qualification": "NOT_APPLICABLE_SIMULATION_ONLY"
+    },
+    {
+      "id": "V6-12",
+      "wave": "C",
+      "title": "Market rules and corporate actions",
+      "stage": "CLOUD_VERIFIED_MERGED",
+      "depends_on": [
+        "V6-05",
+        "V6-11"
+      ],
+      "maps_to": [
+        "R07",
+        "M36",
+        "DR02"
+      ],
+      "owner_zone": "C",
+      "notes": "Official NSE/BSE calendar, tick tiers, CAS & corp-action fixtures pending verification. [Merged via PR #26 / #28 at 38bddb44; Goldfish b19084fa APPROVE_FOR_MAIN_MERGE]",
+      "implementation_status": "MERGED_TO_MAIN",
+      "cloud_verification": "PASS (mission run 51155584463; combined Phase B+C run 51310464203 448/448 + feed 51310475116 10/10 at 1e0212fd -> main 38bddb44)",
+      "native_verification": "NOT_RUN",
+      "operational_qualification": "NOT_APPLICABLE_SIMULATION_ONLY"
+    },
+    {
+      "id": "V6-13",
+      "wave": "C",
+      "title": "Deterministic replay and matching",
+      "stage": "NEXT_UNBLOCKED",
+      "depends_on": [
+        "V6-07",
+        "V6-12"
+      ],
+      "maps_to": [
+        "R05",
+        "R08",
+        "M07",
+        "M08",
+        "T08",
+        "DR03",
+        "DR28"
+      ],
+      "owner_zone": "A/C",
+      "notes": "T08 verified in cloud; owner native replay and dual-clock checks pending.",
+      "implementation_status": "PLANNED",
+      "cloud_verification": "NOT_RUN",
+      "native_verification": "NOT_RUN"
+    },
+    {
+      "id": "V6-14",
+      "wave": "C",
+      "title": "Simulator calibration",
+      "stage": "CLOUD_VERIFIED",
+      "depends_on": [
+        "V6-13"
+      ],
+      "maps_to": [
+        "R08",
+        "M09",
+        "DR03",
+        "DR28"
+      ],
+      "owner_zone": "C",
+      "notes": "Add Conservative/Baseline/Stress profiles + queue-uncertainty disclosures."
+    },
+    {
+      "id": "V6-15",
+      "wave": "D",
+      "title": "Strategy interface and registry",
+      "stage": "PARTIAL",
+      "depends_on": [
+        "V6-03"
+      ],
+      "maps_to": [
+        "R11",
+        "M17",
+        "T10",
+        "DR05",
+        "DR20"
+      ],
+      "owner_zone": "F",
+      "notes": "Formalize StrategyPort trait and versioned strategy config schema."
+    },
+    {
+      "id": "V6-16",
+      "wave": "D",
+      "title": "Quantitative mathematics",
+      "stage": "PLANNED",
+      "depends_on": [
+        "V6-15"
+      ],
+      "maps_to": [
+        "R11",
+        "M18",
+        "T10",
+        "DR04"
+      ],
+      "owner_zone": "F",
+      "notes": "Pure-Rust DSR, MinBTL, Sharpe/Sortino/drawdown vs reference calculations."
+    },
+    {
+      "id": "V6-17",
+      "wave": "D",
+      "title": "Research laboratory",
+      "stage": "PARTIAL",
+      "depends_on": [
+        "V6-14",
+        "V6-16"
+      ],
+      "maps_to": [
+        "R11",
+        "M19",
+        "M20",
+        "M21",
+        "T10",
+        "DR05",
+        "DR29"
+      ],
+      "owner_zone": "F",
+      "notes": "T10 lab 22/22 + agents 7/7 verified; add versioned ExperimentManifest storage."
+    },
+    {
+      "id": "V6-18",
+      "wave": "D",
+      "title": "Statistical strategy validation",
+      "stage": "PARTIAL",
+      "depends_on": [
+        "V6-17"
+      ],
+      "maps_to": [
+        "R12",
+        "M22",
+        "M23",
+        "T10",
+        "DR04",
+        "DR06",
+        "DR29"
+      ],
+      "owner_zone": "F",
+      "notes": "Add Purged K-Fold/CPCV, PBO, Hansen Step-SPA, Thresholdout, single-touch Holdout Vault."
+    },
+    {
+      "id": "V6-19",
+      "wave": "D",
+      "title": "Autonomous research supervisor",
+      "stage": "PLANNED",
+      "depends_on": [
+        "V6-18"
+      ],
+      "maps_to": [
+        "R12",
+        "M24",
+        "T09",
+        "T10",
+        "DR08",
+        "DR29"
+      ],
+      "owner_zone": "F",
+      "notes": "Bounded PreRegistrationLedger, iteration/time limits, fail-closed rejections."
+    },
+    {
+      "id": "V6-20",
+      "wave": "D",
+      "title": "AI provider module",
+      "stage": "PLANNED",
+      "depends_on": [
+        "V6-03"
+      ],
+      "maps_to": [
+        "DR08",
+        "DR20",
+        "DR30"
+      ],
+      "owner_zone": "D/F",
+      "notes": "LlmProviderPort: Tier 0 templates (0 MB) default + optional Tier 1 <=1.7B Q4_K_M + optional BYO cloud."
+    },
+    {
+      "id": "V6-21",
+      "wave": "D",
+      "title": "AI research assistant",
+      "stage": "PLANNED",
+      "depends_on": [
+        "V6-17",
+        "V6-20"
+      ],
+      "maps_to": [
+        "DR08",
+        "DR30",
+        "DR34"
+      ],
+      "owner_zone": "D/F",
+      "notes": "FTS5/sqlite-vec Hybrid RAG, NumericFidelityGuard, TideBench-6."
+    },
+    {
+      "id": "V6-22",
+      "wave": "E",
+      "title": "UI/UX research and design system",
+      "stage": "IMPLEMENTED",
+      "depends_on": [
+        "V6-02"
+      ],
+      "maps_to": [
+        "R13",
+        "M25",
+        "T11",
+        "DR10"
+      ],
+      "owner_zone": "E",
+      "notes": "docs/ui/* complete in PR #16 grounded in stitch_autonomous_trading_ui_system (4).zip."
+    },
+    {
+      "id": "V6-23",
+      "wave": "E",
+      "title": "Desktop application shell",
+      "stage": "PARTIAL",
+      "depends_on": [
+        "V6-22"
+      ],
+      "maps_to": [
+        "R13",
+        "M26",
+        "M27",
+        "T11",
+        "DR10"
+      ],
+      "owner_zone": "E",
+      "notes": "Loading/offline/error states, keyboard focus, navigation polish."
+    },
+    {
+      "id": "V6-24",
+      "wave": "E",
+      "title": "Dashboard and market workstation",
+      "stage": "PARTIAL",
+      "depends_on": [
+        "V6-23",
+        "V6-13"
+      ],
+      "maps_to": [
+        "R13",
+        "M28",
+        "M29",
+        "T11",
+        "DR10"
+      ],
+      "owner_zone": "E",
+      "notes": "Price/depth visuals from authoritative backend snapshots."
+    },
+    {
+      "id": "V6-25",
+      "wave": "E",
+      "title": "Strategy laboratory UI",
+      "stage": "PARTIAL",
+      "depends_on": [
+        "V6-23",
+        "V6-18"
+      ],
+      "maps_to": [
+        "R13",
+        "M30",
+        "T11",
+        "DR10",
+        "DR34"
+      ],
+      "owner_zone": "E",
+      "notes": "Experiment setup, comparison views, validation gates, rejection codes."
+    },
+    {
+      "id": "V6-26",
+      "wave": "E",
+      "title": "Orders, positions and reporting UI",
+      "stage": "PARTIAL",
+      "depends_on": [
+        "V6-23",
+        "V6-07"
+      ],
+      "maps_to": [
+        "R13",
+        "M31",
+        "M32",
+        "M33",
+        "T11",
+        "DR10",
+        "DR34"
+      ],
+      "owner_zone": "E",
+      "notes": "PnlWaterfallBuilder gross-to-net breakdown, reservations, exportable reports."
+    },
+    {
+      "id": "V6-27",
+      "wave": "E",
+      "title": "AI and explainability UI",
+      "stage": "PLANNED",
+      "depends_on": [
+        "V6-21",
+        "V6-26"
+      ],
+      "maps_to": [
+        "R13",
+        "DR34"
+      ],
+      "owner_zone": "E",
+      "notes": "Q-driven explanation drawer, 50-dot dotplots/HOPs, zero gamification."
+    },
+    {
+      "id": "V6-28",
+      "wave": "E",
+      "title": "Settings, onboarding and accessibility",
+      "stage": "PARTIAL",
+      "depends_on": [
+        "V6-22",
+        "V6-23"
+      ],
+      "maps_to": [
+        "R13",
+        "M34",
+        "M35",
+        "T11",
+        "DR10"
+      ],
+      "owner_zone": "E",
+      "notes": "First-Time Setup wizard, beginner/advanced toggle, WCAG 2.1 AA contrast & privacy controls."
+    },
+    {
+      "id": "V6-29",
+      "wave": "F",
+      "title": "Independent correctness and security",
+      "stage": "CLOUD_VERIFIED",
+      "depends_on": [
+        "V6-08",
+        "V6-09",
+        "V6-20"
+      ],
+      "maps_to": [
+        "R16",
+        "M40",
+        "M41",
+        "T12",
+        "DR09",
+        "DR11",
+        "DR31"
+      ],
+      "owner_zone": "A/B/G",
+      "notes": "0 RustSec target findings on 51026551289; re-audit when deps/DPAPI added."
+    },
+    {
+      "id": "V6-30",
+      "wave": "F",
+      "title": "Performance and resource optimization",
+      "stage": "PARTIAL",
+      "depends_on": [
+        "V6-24"
+      ],
+      "maps_to": [
+        "R15",
+        "M42",
+        "T12",
+        "T13",
+        "DR01",
+        "DR12",
+        "DR35"
+      ],
+      "owner_zone": "D/E/G",
+      "notes": "Synthetic perf_bench p99 470 us; expand to W1-W8 incl. measured desktop RSS <=400 MB."
+    },
+    {
+      "id": "V6-31",
+      "wave": "F",
+      "title": "System integration and resilience",
+      "stage": "CLOUD_VERIFIED",
+      "depends_on": [
+        "V6-09",
+        "V6-14",
+        "V6-26"
+      ],
+      "maps_to": [
+        "R09",
+        "R10",
+        "M16",
+        "M41",
+        "T12",
+        "DR14",
+        "DR24",
+        "DR33"
+      ],
+      "owner_zone": "G",
+      "notes": "Cross-module contract suite & 10-mode FMEA recovery matrix."
+    },
+    {
+      "id": "V6-32",
+      "wave": "F",
+      "title": "Windows distribution",
+      "stage": "PARTIAL",
+      "depends_on": [
+        "V6-29",
+        "V6-31"
+      ],
+      "maps_to": [
+        "R17",
+        "M43",
+        "M44",
+        "T13",
+        "DR13"
+      ],
+      "owner_zone": "G",
+      "notes": "Unsigned 0.1.0-rc1 verified locally; Authenticode signing pending owner cert."
+    },
+    {
+      "id": "V6-33",
+      "wave": "F",
+      "title": "Native acceptance",
+      "stage": "NOT_RUN",
+      "depends_on": [
+        "V6-32"
+      ],
+      "maps_to": [
+        "R04",
+        "R05",
+        "R13",
+        "R17",
+        "M45",
+        "M46",
+        "T14",
+        "DR14"
+      ],
+      "owner_zone": "Owner",
+      "notes": "Owner executes GUI walkthrough, replay, Win+L, clean install & rollback.",
+      "native_verification": "NOT_RUN"
+    },
+    {
+      "id": "V6-34",
+      "wave": "F",
+      "title": "Final release and maintenance handoff",
+      "stage": "PARTIAL",
+      "depends_on": [
+        "V6-33"
+      ],
+      "maps_to": [
+        "R18",
+        "M47",
+        "T14",
+        "DR36"
+      ],
+      "owner_zone": "G",
+      "notes": "Mark VERIFIED only after every mandatory gate has valid evidence."
+    },
+    {
+      "id": "V6-35",
+      "wave": "EXPANSION",
+      "title": "Indian Microstructure, Post-April 2026 Fee Engine & CAS 2.0",
+      "priority": "P0",
+      "stage": "CLOUD_VERIFIED_MERGED",
+      "depends_on": [
+        "V6-00"
+      ],
+      "research_deps": [
+        "DR37",
+        "DR39",
+        "DR50",
+        "DR66",
+        "DR69",
+        "DR71",
+        "DR72"
+      ],
+      "maps_to": [
+        "M01_Core_Financial_Types",
+        "M03_Financial_Ledger",
+        "M19_Transaction_Cost_Calculation"
+      ],
+      "owner_zone": "TBD (map onto desktop/src/* crates; see MODULE_REGISTRY.md)",
+      "objective": "Implement NSE 6-band monthly integer-paise tick grids, CAS 2.0 / F&O 15:45 session FSM, date-versioned post-April 2026 IndianCostEngine (incl. Jan 2027 BSE & FIFO tax buckets), and sealed ExecutionDomain foundation.",
+      "notes": "Reconciled from DR01-DR80 archive (32_DEVELOPMENT_MISSION_BACKLOG.json). Proposed crate paths and ci-dag.yml names are advisory; map to actual desktop/src/* crates and .github/workflows/tide-rust-ci.yml before coding. [Merged via PR #26 / #28 at 38bddb44; Goldfish b19084fa APPROVE_FOR_MAIN_MERGE]",
+      "acceptance": "CLOUD_VERIFIED with 100% exact paise match across all 12 cost scenarios and NSE tick/CAS boundary tests.",
+      "implementation_status": "MERGED_TO_MAIN",
+      "cloud_verification": "PASS (mission run 51155584463; combined Phase B+C run 51310464203 448/448 + feed 51310475116 10/10 at 1e0212fd -> main 38bddb44)",
+      "native_verification": "NOT_RUN",
+      "operational_qualification": "NOT_APPLICABLE_SIMULATION_ONLY"
+    },
+    {
+      "id": "V6-36",
+      "wave": "EXPANSION",
+      "title": "Provider-Neutral Broker SPI, Binary Feeds & MockBrokerServer",
+      "priority": "P0",
+      "stage": "CLOUD_VERIFIED_MERGED",
+      "depends_on": [
+        "V6-35"
+      ],
+      "research_deps": [
+        "DR38",
+        "DR58",
+        "DR67"
+      ],
+      "maps_to": [
+        "M17_Broker_Adapter_Interfaces",
+        "M06_Live_Market_Data"
+      ],
+      "owner_zone": "TBD (map onto desktop/src/* crates; see MODULE_REGISTRY.md)",
+      "objective": "Build 4-trait tide-broker-spi (Auth, MarketData, OrderExecution<LiveMode>, Reconciliation), 80%-cap HierarchicalRateLimiter with cancel headroom, feature-gated Upstox/Dhan/Zerodha/FYERS adapters, and deterministic MockBrokerServer.",
+      "notes": "Reconciled from DR01-DR80 archive (32_DEVELOPMENT_MISSION_BACKLOG.json). Proposed crate paths and ci-dag.yml names are advisory; map to actual desktop/src/* crates and .github/workflows/tide-rust-ci.yml before coding. [Merged via PR #27 / #28 at 38bddb44; Goldfish b19084fa APPROVE_FOR_MAIN_MERGE]",
+      "acceptance": "CLOUD_VERIFIED with adapter swap passing identical contract suite and zero live credentials in CI.",
+      "implementation_status": "MERGED_TO_MAIN",
+      "cloud_verification": "PASS (mission run 51155022708; combined Phase B+C run 51310464203 448/448 + feed 51310475116 10/10 at 1e0212fd -> main 38bddb44)",
+      "native_verification": "NOT_RUN",
+      "operational_qualification": "NOT_APPLICABLE_SIMULATION_ONLY"
+    },
+    {
+      "id": "V6-37",
+      "wave": "EXPANSION",
+      "title": "Compile-Time Dual Execution Isolation & Crash-Safe OMS",
+      "priority": "P0",
+      "stage": "PLANNED",
+      "depends_on": [
+        "V6-35",
+        "V6-36"
+      ],
+      "research_deps": [
+        "DR47",
+        "DR64",
+        "DR67",
+        "DR72"
+      ],
+      "maps_to": [
+        "M14_Order_Management",
+        "M03_Financial_Ledger",
+        "M04_Event_Journal",
+        "M16_Paper_Execution"
+      ],
+      "owner_zone": "TBD (map onto desktop/src/* crates; see MODULE_REGISTRY.md)",
+      "objective": "Enforce compile-time PaperMode/LiveMode typestate isolation (trybuild verified), physically separate tide_paper.db & tide_live.db (WAL synchronous=FULL), and implement idempotent OMS FSM with AMBIGUOUS_RECON_REQUIRED & REST truth sync.",
+      "notes": "Reconciled from DR01-DR80 archive (32_DEVELOPMENT_MISSION_BACKLOG.json). Proposed crate paths and ci-dag.yml names are advisory; map to actual desktop/src/* crates and .github/workflows/tide-rust-ci.yml before coding.",
+      "acceptance": "CLOUD_VERIFIED with proven compile-fail isolation and 0 duplicate or lost orders across chaos/crash tests."
+    },
+    {
+      "id": "V6-38",
+      "wave": "EXPANSION",
+      "title": "Production Capital Protection, Compliance Gates C1\u00e2\u20ac\u201cC7 & Emergency Playbooks",
+      "priority": "P0",
+      "stage": "PLANNED",
+      "depends_on": [
+        "V6-37"
+      ],
+      "research_deps": [
+        "DR37",
+        "DR48",
+        "DR68",
+        "DR69"
+      ],
+      "maps_to": [
+        "M15_Risk_Management",
+        "M02_Application_Configuration",
+        "M23_Security_and_Credentials"
+      ],
+      "owner_zone": "TBD (map onto desktop/src/* crates; see MODULE_REGISTRY.md)",
+      "objective": "Harden deterministic tide-risk-engine with non-constructible RiskApprovedOrder<M>, Compliance Gates C1\u00e2\u20ac\u201cC7, LPP/MPP collars, 5 OPS / 30:1 OTR / STP guards, Ed25519 policy checks, and split HALT_AND_CANCEL_OPEN vs short-before-long CONTROLLED_FLATTEN.",
+      "notes": "Reconciled from DR01-DR80 archive (32_DEVELOPMENT_MISSION_BACKLOG.json). Proposed crate paths and ci-dag.yml names are advisory; map to actual desktop/src/* crates and .github/workflows/tide-rust-ci.yml before coding.",
+      "acceptance": "CLOUD_VERIFIED with zero bypass paths, zero AI/UI dependencies, and 100% Compliance Gate C1\u00e2\u20ac\u201cC7 enforcement."
+    },
+    {
+      "id": "V6-39",
+      "wave": "EXPANSION",
+      "title": "Hot/Cold Polyglot Storage (Parquet + DuckDB/Polars) & Feed Integrity",
+      "priority": "P1",
+      "stage": "PLANNED",
+      "depends_on": [
+        "V6-36"
+      ],
+      "research_deps": [
+        "DR39",
+        "DR58",
+        "DR73",
+        "DR78"
+      ],
+      "maps_to": [
+        "M05_Historical_Market_Data",
+        "M06_Live_Market_Data"
+      ],
+      "owner_zone": "TBD (map onto desktop/src/* crates; see MODULE_REGISTRY.md)",
+      "objective": "Implement fixed-size L2 MBP order book, L2/L3 staleness circuit breakers, hot-standby feed failover, 16:00 IST Zstd Parquet archival, NSE UDiFF Bhavcopy + corporate-action dual price series, and DuckDB/Polars research layer.",
+      "notes": "Reconciled from DR01-DR80 archive (32_DEVELOPMENT_MISSION_BACKLOG.json). Proposed crate paths and ci-dag.yml names are advisory; map to actual desktop/src/* crates and .github/workflows/tide-rust-ci.yml before coding.",
+      "acceptance": "CLOUD_VERIFIED with bit-exact Parquet replay, >=4x compression, and working DuckDB/Polars Bhavcopy pipeline."
+    },
+    {
+      "id": "V6-40",
+      "wave": "EXPANSION",
+      "title": "Supervised 9-Actor Runtime, Windows Power/DPAPI & Mumbai Static-IP Relay",
+      "priority": "P1",
+      "stage": "PLANNED",
+      "depends_on": [
+        "V6-37",
+        "V6-38"
+      ],
+      "research_deps": [
+        "DR42",
+        "DR49",
+        "DR51",
+        "DR57",
+        "DR70",
+        "DR72",
+        "DR74"
+      ],
+      "maps_to": [
+        "M22_Background_Supervisor",
+        "M23_Security_and_Credentials",
+        "M18_Isolated_Live_Execution_Capability"
+      ],
+      "owner_zone": "TBD (map onto desktop/src/* crates; see MODULE_REGISTRY.md)",
+      "objective": "Refactor background runtime into 9 supervised Tokio actors with bounded queues, 6-span HdrHistogram telemetry, Win32 WM_POWERBROADCAST/WTS_SESSION_LOCK/DPAPI security, and optional headless Linux tide-exec-relay (<=64 MB RAM).",
+      "notes": "Reconciled from DR01-DR80 archive (32_DEVELOPMENT_MISSION_BACKLOG.json). Proposed crate paths and ci-dag.yml names are advisory; map to actual desktop/src/* crates and .github/workflows/tide-rust-ci.yml before coding.",
+      "acceptance": "CLOUD_VERIFIED + NATIVE_VERIFIED for Windows power/DPAPI hooks and <=64 MB relay binary."
+    },
+    {
+      "id": "V6-41",
+      "wave": "EXPANSION",
+      "title": "Quarantined Financial News Intelligence Pipeline (tide-news-intel)",
+      "priority": "P1",
+      "stage": "PLANNED",
+      "depends_on": [
+        "V6-35",
+        "V6-40"
+      ],
+      "research_deps": [
+        "DR40",
+        "DR41",
+        "DR59",
+        "DR74"
+      ],
+      "maps_to": [
+        "M07_Financial_News_Intelligence"
+      ],
+      "owner_zone": "TBD (map onto desktop/src/* crates; see MODULE_REGISTRY.md)",
+      "objective": "Build quarantined tide-news-intel ingesting official RBI/SEBI/MoSPI RSS, exchange disclosures, and licensed feeds with 4 timestamps, sanitization, deduplication, ISIN resolution, SEV_1\u00e2\u20ac\u201c4 taxonomy, Rumor Quarantine, and priced-in filters.",
+      "notes": "Reconciled from DR01-DR80 archive (32_DEVELOPMENT_MISSION_BACKLOG.json). Proposed crate paths and ci-dag.yml names are advisory; map to actual desktop/src/* crates and .github/workflows/tide-rust-ci.yml before coding.",
+      "acceptance": "CLOUD_VERIFIED with 100/100 injection containment, zero uncorroborated signal leaks, and strict dependency quarantine."
+    },
+    {
+      "id": "V6-42",
+      "wave": "EXPANSION",
+      "title": "Quarantined Multi-Model AI Provider (ONNX FinBERT + LightGBM + Cloud Flash-Lite)",
+      "priority": "P1",
+      "stage": "PLANNED",
+      "depends_on": [
+        "V6-41"
+      ],
+      "research_deps": [
+        "DR44",
+        "DR60",
+        "DR78"
+      ],
+      "maps_to": [
+        "M08_AI_Provider_Interfaces"
+      ],
+      "owner_zone": "TBD (map onto desktop/src/* crates; see MODULE_REGISTRY.md)",
+      "objective": "Implement swappable tool-free tide-ai-provider hosting in-process ONNX INT8 MiniLM-FinBERT, compact embeddings, LightGBM+TreeSHAP, and stateless Cloud Flash-Lite behind CaMeL verbatim verification and hard monthly INR spend caps.",
+      "notes": "Reconciled from DR01-DR80 archive (32_DEVELOPMENT_MISSION_BACKLOG.json). Proposed crate paths and ci-dag.yml names are advisory; map to actual desktop/src/* crates and .github/workflows/tide-rust-ci.yml before coding.",
+      "acceptance": "CLOUD_VERIFIED with 0 schema escapes, verified INT8 parity, <=270 MB RSS, and hard INR spend enforcement."
+    },
+    {
+      "id": "V6-43",
+      "wave": "EXPANSION",
+      "title": "Event-Driven Backtester, Live Paper Parity & Stage 1\u00e2\u20ac\u201c2 Core Strategy Pack",
+      "priority": "P1",
+      "stage": "PLANNED",
+      "depends_on": [
+        "V6-37",
+        "V6-39",
+        "V6-42"
+      ],
+      "research_deps": [
+        "DR41",
+        "DR43",
+        "DR55",
+        "DR56",
+        "DR63",
+        "DR64",
+        "DR78"
+      ],
+      "maps_to": [
+        "M09_Quantitative_Strategy_Engine",
+        "M11_Backtesting",
+        "M12_Market_Regime_Detection",
+        "M16_Paper_Execution"
+      ],
+      "owner_zone": "TBD (map onto desktop/src/* crates; see MODULE_REGISTRY.md)",
+      "objective": "Upgrade tide-simulator with HftBacktest-adapted latency/queue fill physics, 3-way parity verification, and implement Stage 1\u00e2\u20ac\u201c2 prioritized strategies (Multi-Factor, TSMOM, Regime HMM, Adaptive Execution, Mean Reversion, PEAD/News).",
+      "notes": "Reconciled from DR01-DR80 archive (32_DEVELOPMENT_MISSION_BACKLOG.json). Proposed crate paths and ci-dag.yml names are advisory; map to actual desktop/src/* crates and .github/workflows/tide-rust-ci.yml before coding.",
+      "acceptance": "CLOUD_VERIFIED with 100% LivePaper-vs-Replay signal parity and verified Stage 1\u00e2\u20ac\u201c2 strategies."
+    },
+    {
+      "id": "V6-44",
+      "wave": "EXPANSION",
+      "title": "Financial Math Engine (17 Estimators), BARL Research Lab & 9-Stage Qualification",
+      "priority": "P1",
+      "stage": "PLANNED",
+      "depends_on": [
+        "V6-43"
+      ],
+      "research_deps": [
+        "DR45",
+        "DR46",
+        "DR61",
+        "DR62",
+        "DR65"
+      ],
+      "maps_to": [
+        "M10_Research_Laboratory",
+        "M13_Strategy_Qualification",
+        "M20_Portfolio_Management",
+        "M21_Financial_Reporting"
+      ],
+      "owner_zone": "TBD (map onto desktop/src/* crates; see MODULE_REGISTRY.md)",
+      "objective": "Implement all 17 DR62 statistical estimators (1e-8 Rust-Python parity), Immutable Experiment Registry, budgeted off-hours BARL scheduler, One-Shot Sealed Lockbox, 9-stage Lifecycle FSM, Ed25519 certs, and SPRT/Page-Hinkley decay monitor.",
+      "notes": "Reconciled from DR01-DR80 archive (32_DEVELOPMENT_MISSION_BACKLOG.json). Proposed crate paths and ci-dag.yml names are advisory; map to actual desktop/src/* crates and .github/workflows/tide-rust-ci.yml before coding.",
+      "acceptance": "CLOUD_VERIFIED with exact statistical parity, immutable failure logging, and zero auto-promotion bypasses."
+    },
+    {
+      "id": "V6-45",
+      "wave": "EXPANSION",
+      "title": "Additive Stitch-Consistent 22-Screen Desktop UI, LTTB Charts & Reporting",
+      "priority": "P1",
+      "stage": "PLANNED",
+      "depends_on": [
+        "V6-40",
+        "V6-41",
+        "V6-42",
+        "V6-44"
+      ],
+      "research_deps": [
+        "DR50",
+        "DR52",
+        "DR77"
+      ],
+      "maps_to": [
+        "M24_Desktop_UI",
+        "M21_Financial_Reporting"
+      ],
+      "owner_zone": "TBD (map onto desktop/src/* crates; see MODULE_REGISTRY.md)",
+      "objective": "Inspect local Stitch design archive, extract StitchThemeTokens without inventing assets, and wire all 22 screens, 32px Mode Ribbon, pinned Emergency Controls, 60 FPS LTTB charts, plain-English AI/Risk drawers, and Okabe\u00e2\u20ac\u201cIto accessibility.",
+      "notes": "Reconciled from DR01-DR80 archive (32_DEVELOPMENT_MISSION_BACKLOG.json). Proposed crate paths and ci-dag.yml names are advisory; map to actual desktop/src/* crates and .github/workflows/tide-rust-ci.yml before coding.",
+      "acceptance": "CLOUD_VERIFIED + NATIVE_VERIFIED across all 22 screens preserving Stitch design language and >=55 FPS charts."
+    },
+    {
+      "id": "V6-46",
+      "wave": "EXPANSION",
+      "title": "Cloud CI (Windows GNU/Release), Local Sync Tooling, Gate C Soak & Live Readiness",
+      "priority": "P1",
+      "stage": "PLANNED",
+      "depends_on": [
+        "V6-45"
+      ],
+      "research_deps": [
+        "DR53",
+        "DR54",
+        "DR65",
+        "DR69",
+        "DR75",
+        "DR76",
+        "DR79",
+        "DR80"
+      ],
+      "maps_to": [
+        "M25_Cloud_Verification_and_Packaging",
+        "M26_Artifact_Synchronisation",
+        "M18_Isolated_Live_Execution_Capability"
+      ],
+      "owner_zone": "TBD (map onto desktop/src/* crates; see MODULE_REGISTRY.md)",
+      "objective": "Finalize cost-capped Workspace-DAG GitHub Actions (incl. Windows GNU verification & installer packaging), ship E:\\Tide-Workspace PowerShell sync scripts, pass full 16-layer Gate C Native Windows 8 GB soak, and establish Gates D\u00e2\u20ac\u201cE for 40\u00e2\u20ac\u201c60d Live Paper -> 25% Pilot Live.",
+      "notes": "Reconciled from DR01-DR80 archive (32_DEVELOPMENT_MISSION_BACKLOG.json). Proposed crate paths and ci-dag.yml names are advisory; map to actual desktop/src/* crates and .github/workflows/tide-rust-ci.yml before coding.",
+      "acceptance": "Gate C NATIVE_VERIFIED for Tier 0 Release; Gates D\u00e2\u20ac\u201cE QUALIFIED/ACCEPTED strictly after empirical 40\u00e2\u20ac\u201c60d paper parity, SEBI C1\u00e2\u20ac\u201cC7, and owner sign-off."
+    }
+  ],
+  "total_missions": 47,
+  "deferred_proposals": {
+    "note": "Proposed future missions from Tide V6 execution plan PDF (2026-12-23) retained explicitly OUTSIDE the approved 47-mission baseline (V6-00..V6-46).",
+    "items": [
+      {
+        "id": "V6-47",
+        "title": "Extended adaptive research governance proposal",
+        "status": "DEFERRED_OUTSIDE_BASELINE"
+      },
+      {
+        "id": "V6-48",
+        "title": "Extended multimodal event intelligence proposal",
+        "status": "DEFERRED_OUTSIDE_BASELINE"
+      },
+      {
+        "id": "V6-49",
+        "title": "Extended historical entity graph proposal",
+        "status": "DEFERRED_OUTSIDE_BASELINE"
+      },
+      {
+        "id": "V6-50",
+        "title": "Extended model memory & expiry proposal",
+        "status": "DEFERRED_OUTSIDE_BASELINE"
+      },
+      {
+        "id": "V6-51",
+        "title": "Extended deterministic error attribution proposal",
+        "status": "DEFERRED_OUTSIDE_BASELINE"
+      },
+      {
+        "id": "V6-52",
+        "title": "Extended controlled change & rollback proposal",
+        "status": "DEFERRED_OUTSIDE_BASELINE"
+      }
+    ]
+  }
 }

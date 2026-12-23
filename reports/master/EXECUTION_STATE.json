@@ -1,21 +1,73 @@
 {
   "mission": "TIDE_MASTER_V6",
   "updated": "2026-12-23",
-  "revision": "0d6eac4f1555756169b7e0669fcdccf9fe59214a",
-  "working_tree": "PHASE_B_CLOUD_VERIFIED_PENDING_PR17_22_REVIEW (PR #16 merged; V6-05..09 all green on Windows GNU CI; DR01-DR80 merged; 27 artifacts indexed)",
+  "revision": "38bddb447be36f71b54e40384790f2de819fcdeb",
+  "working_tree": "PHASE_BC_INTEGRATED_ON_MAIN (PR #28 merged at 38bddb44; 448/448 Rust + build + audit + 10/10 feed cloud verified; Goldfish APPROVE_FOR_MAIN_MERGE; DR81-DR95 reconciled; next: V6-13)",
   "commander_model": "Antigravity Commander (Gemini Neon High)",
   "worker_receipts": [
-    {"task": "W-FEE-CONTRACT", "model": "opencode/deepseek-v4.1-flash-free", "status": "BLOCKED_QUOTA", "session": "ses_d715aedaeffeNyJpipBluCAwIq"},
-    {"task": "W-FEE-CONTRACT-ALT", "model": "opencode/hy4-flash-free", "status": "BLOCKED_QUOTA", "session": "ses_d7150b3d9ffeozZUgrMvlb1gWT"},
-    {"task": "W11-FEED-SUPERVISOR-REVIEW", "model": "flash", "status": "COMPLETED", "session": "8fa9dfe7-e3b6-4f3e-a0fc-3ddb0ef6a49a"},
-    {"task": "W05-MATCHER-REVIEW", "model": "flash", "status": "COMPLETED", "session": "108b22c9-4c70-43e5-8d73-e52c3666275c"},
-    {"task": "W01-INVENTORY-REVIEW", "model": "flash", "status": "COMPLETED", "session": "f9f62d78-d731-4b58-b177-344b427156c1"},
-    {"task": "W02-FEES-FIFO-REVIEW", "model": "flash", "status": "COMPLETED", "session": "3d008229-640e-4399-8c1f-cc5b0e37beae"},
-    {"task": "W03-AUTH-REVIEW", "model": "flash", "status": "COMPLETED", "session": "61a7fdd8-4cc5-41aa-810f-71da6e2ad7f1", "notes": "Flagged signed-out bridge.rs:237-244 raw emergency error redaction gap for next Rust edit wave"}
+    {
+      "task": "W-FEE-CONTRACT",
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "status": "BLOCKED_QUOTA",
+      "session": "ses_d715aedaeffeNyJpipBluCAwIq"
+    },
+    {
+      "task": "W-FEE-CONTRACT-ALT",
+      "model": "opencode/hy4-flash-free",
+      "status": "BLOCKED_QUOTA",
+      "session": "ses_d7150b3d9ffeozZUgrMvlb1gWT"
+    },
+    {
+      "task": "W11-FEED-SUPERVISOR-REVIEW",
+      "model": "flash",
+      "status": "COMPLETED",
+      "session": "8fa9dfe7-e3b6-4f3e-a0fc-3ddb0ef6a49a"
+    },
+    {
+      "task": "W05-MATCHER-REVIEW",
+      "model": "flash",
+      "status": "COMPLETED",
+      "session": "108b22c9-4c70-43e5-8d73-e52c3666275c"
+    },
+    {
+      "task": "W01-INVENTORY-REVIEW",
+      "model": "flash",
+      "status": "COMPLETED",
+      "session": "f9f62d78-d731-4b58-b177-344b427156c1"
+    },
+    {
+      "task": "W02-FEES-FIFO-REVIEW",
+      "model": "flash",
+      "status": "COMPLETED",
+      "session": "3d008229-640e-4399-8c1f-cc5b0e37beae"
+    },
+    {
+      "task": "W03-AUTH-REVIEW",
+      "model": "flash",
+      "status": "COMPLETED",
+      "session": "61a7fdd8-4cc5-41aa-810f-71da6e2ad7f1",
+      "notes": "Flagged signed-out bridge.rs:237-244 raw emergency error redaction gap for next Rust edit wave"
+    }
   ],
   "resources": {
-    "latest_guarded_attempt": {"receipt":"reports/master/evidence/oms-evidence-attempt-20261220T211728172-22736-045a4cbbf49f44fcaf3f5b7232b2c599.json","exit_code":4,"cargo_started":false,"ram_free_gb":0.997,"free_virtual_gb":6.586,"c_free_gb":11.49,"e_free_gb":9.03,"reason":"Requires +0.003 GiB physical RAM at the sampled 1.0 GiB guard threshold; virtual commit (6.586 GiB) and disk checks (C: 11.49 GiB, E: 9.03 GiB) passed."},
-    "desktop_target_guarded_attempt": {"receipt":"reports/master/evidence/desktop-ui-bin-evidence-attempt-20261220T203827388-39688-d1f36e3badbd4ebaa5efc7d9b9ef71d0.json","exit_code":4,"cargo_started":false,"ram_free_gb":0.857,"free_virtual_gb":1.572,"reason":"New desktop binary test target validates and fingerprints 60 inputs including session-lock and bundled lab fixture. Requires +0.143 GiB RAM and +1.428 GiB commit. Prior validation failure is preserved separately."},
+    "latest_guarded_attempt": {
+      "receipt": "reports/master/evidence/oms-evidence-attempt-20261220T211728172-22736-045a4cbbf49f44fcaf3f5b7232b2c599.json",
+      "exit_code": 4,
+      "cargo_started": false,
+      "ram_free_gb": 0.997,
+      "free_virtual_gb": 6.586,
+      "c_free_gb": 11.49,
+      "e_free_gb": 9.03,
+      "reason": "Requires +0.003 GiB physical RAM at the sampled 1.0 GiB guard threshold; virtual commit (6.586 GiB) and disk checks (C: 11.49 GiB, E: 9.03 GiB) passed."
+    },
+    "desktop_target_guarded_attempt": {
+      "receipt": "reports/master/evidence/desktop-ui-bin-evidence-attempt-20261220T203827388-39688-d1f36e3badbd4ebaa5efc7d9b9ef71d0.json",
+      "exit_code": 4,
+      "cargo_started": false,
+      "ram_free_gb": 0.857,
+      "free_virtual_gb": 1.572,
+      "reason": "New desktop binary test target validates and fingerprints 60 inputs including session-lock and bundled lab fixture. Requires +0.143 GiB RAM and +1.428 GiB commit. Prior validation failure is preserved separately."
+    },
     "ram_free_gb": 0.698,
     "free_virtual_gb": 4.471,
     "c_free_gb": 2.93,
@@ -60,7 +112,9 @@
       "id": "T-DEPENDENT-REGRESSIONS",
       "objective": "Re-run journal/OMS/hft-app/desktop regressions on patched SQLite",
       "status": "VERIFIED",
-      "depends_on": ["T-SQLITE-RUNTIME"],
+      "depends_on": [
+        "T-SQLITE-RUNTIME"
+      ],
       "evidence": "HISTORICAL_VALID: C-D-workspace-c6aa1e5ad2fc41bcab760b8168d4142a.txt, 353/353 at recorded inputs, both crash barriers; current dependent application and OMS crash/financial paths need scoped requalification."
     },
     {
@@ -82,7 +136,9 @@
       "id": "T-AUTH-COMPILE",
       "objective": "Compile and test authenticated actor, CLI and desktop paths",
       "status": "IMPLEMENTED_UNVERIFIED",
-      "depends_on": ["T-AUTH-FIXES"],
+      "depends_on": [
+        "T-AUTH-FIXES"
+      ],
       "evidence": "integrated CLI and desktop compiled exit 0; desktop b979d89f15d01838a23d57ae4fc274cacb3c174894aa85b831234a205315e53b and CLI 0b3e37f52eb8a30ad1a219885f1f1db229ef8dc85e5138d6289d1bcf23321029. CLI config runtime exited 0 without opening the journal. Protected CLI runtime and current schema qualification pending."
     },
     {
@@ -117,20 +173,29 @@
       "id": "T-MATCHER",
       "objective": "Market-aware deterministic matcher through the existing OMS adapter",
       "status": "CLOUD_VERIFIED",
-      "depends_on": ["T-INVENTORY-INTEGRITY", "T-REPLAY-INTEGRATION", "T-FEE-LEDGER"],
-      "evidence": "Cloud CI run 50823156248 (reports/master/evidence/cloud-T08-matcher-50823156248.json, commit 43f3b9afbc2a85474e569d9eb8d1d55a1c312202, lock 03109aca...): event-journal 28/28, oms 77/77 (incl. all 3 crash barriers + 3 new match_replay_cohort tests), hft-app 46/46 (incl. replay_paper_matching_persists_run_id_and_respects_session_window) — 151/151 passed at one revision."
+      "depends_on": [
+        "T-INVENTORY-INTEGRITY",
+        "T-REPLAY-INTEGRATION",
+        "T-FEE-LEDGER"
+      ],
+      "evidence": "Cloud CI run 50823156248 (reports/master/evidence/cloud-T08-matcher-50823156248.json, commit 43f3b9afbc2a85474e569d9eb8d1d55a1c312202, lock 03109aca...): event-journal 28/28, oms 77/77 (incl. all 3 crash barriers + 3 new match_replay_cohort tests), hft-app 46/46 (incl. replay_paper_matching_persists_run_id_and_respects_session_window) \u2014 151/151 passed at one revision."
     },
     {
       "id": "T-SUPERVISOR",
       "objective": "Autonomous paper supervisor over C-G",
       "status": "DEPENDENCY_BLOCKED",
-      "depends_on": ["T-MATCHER", "T-AUTH-COMPILE"]
+      "depends_on": [
+        "T-MATCHER",
+        "T-AUTH-COMPILE"
+      ]
     },
     {
       "id": "T-NATIVE-AUTH-UI",
       "objective": "Authenticated native desktop lifecycle and parity",
       "status": "DEPENDENCY_BLOCKED",
-      "depends_on": ["T-AUTH-COMPILE"]
+      "depends_on": [
+        "T-AUTH-COMPILE"
+      ]
     },
     {
       "id": "T-V4-ROADMAP",
@@ -142,17 +207,32 @@
       "id": "T-PACKAGING",
       "objective": "Release build, installer, clean-machine install/rollback",
       "status": "DEPENDENCY_BLOCKED",
-      "depends_on": ["T-SUPERVISOR", "T-NATIVE-AUTH-UI", "T-SQLITE-RUNTIME"]
+      "depends_on": [
+        "T-SUPERVISOR",
+        "T-NATIVE-AUTH-UI",
+        "T-SQLITE-RUNTIME"
+      ]
     },
     {
       "id": "T-FINAL-REVIEW",
       "objective": "Independent final V5 review and acceptance",
       "status": "DEPENDENCY_BLOCKED",
-      "depends_on": ["T-PACKAGING"]
+      "depends_on": [
+        "T-PACKAGING"
+      ]
     }
   ],
   "continuation": {
-    "commander_work": ["desktop/src/oms/src/lib.rs", "desktop/src/oms/src/ledger.rs", "desktop/src/oms/src/replay_match_plan.rs", "desktop/src/hft-app/src/lib.rs", "desktop/src/hft-app/src/authenticated_control.rs", "desktop/src/hft-app/src/replay_control.rs", "desktop/src/desktop-ui/src/replay_panel.rs", "scripts/Invoke-TideLabBuild.ps1"],
+    "commander_work": [
+      "desktop/src/oms/src/lib.rs",
+      "desktop/src/oms/src/ledger.rs",
+      "desktop/src/oms/src/replay_match_plan.rs",
+      "desktop/src/hft-app/src/lib.rs",
+      "desktop/src/hft-app/src/authenticated_control.rs",
+      "desktop/src/hft-app/src/replay_control.rs",
+      "desktop/src/desktop-ui/src/replay_panel.rs",
+      "scripts/Invoke-TideLabBuild.ps1"
+    ],
     "workers": "Reused W01 inventory review, W03 replay trace, W04 dead matcher proof, W05 auth trace, W06 dependencies, W07 historical access-denied logs, W08 receipt inventory. W09 had failed model dispatch earlier. No new dispatch under light-only admission. Archived 10 owned idle/failed child sessions via OpenCode API; measured 0.908 GiB headroom immediately after. No shared MCP process stopped.",
     "new_receipt": "reports/master/evidence/oms-evidence-attempt-20261220T144503110-39904-8d48a9f5f0304e3b9981219b9d05bb95.json (admission only, exit 4; identifies earlier planner hash; no build/test claim)",
     "dependency_audit_receipt": "reports/master/evidence/K-lock-audit-current-a6bc7255317642e4b927b197d5ab3733.json (exit 0, locked/offline Windows GNU metadata under the shared lock; Cargo.lock 03109aca, 449 packages, archived snapshot of 1643 advisories, 0 target findings, 4 off-target informational, 0 unsupported; preliminary review only)",
@@ -191,24 +271,274 @@
     "supervisor_contract": "Extend the existing serial ControlService owner; no second state machine for finance. Qualify replay, fees, matcher durability and authenticated commands first. Require readiness before Idle->Starting->Running, pause on authorization loss or invalid market, stop/drain with terminal state reconciliation, and keep explicit reauthentication/resume after lock. Verify synthetic integration before packaging."
   },
   "release_goal_queue": [
-    {"id":"R01","gates":"A/K (BUILD 01/09)","priority":1,"depends_on":[],"owner":"Commander","resources":"GitHub Actions Windows GNU runner (local RAM guard preserved unchanged)","acceptance":"Cloud CI reproduces Windows GNU build/test/audit without local RAM overload","verification":"tide-rust-ci.yml on Rohit-0824/tide-v1","evidence":"VERIFIED in cloud CI (cloud-wave2-verification.json): runs 50760104555, 50762458755, 50765037642, 50765041910, 50766247026, 50766252785 — 408/408 passed, 0 failed, 0 ignored.","next":"Keep local guards intact; run remaining T08-T14 verification in cloud CI."},
-    {"id":"R02","gates":"A/M (BUILD 01)","priority":1,"depends_on":[],"owner":"Commander","resources":"light; cloud CI for builds","acceptance":"Current HEAD, working tree, lock, requirements, source and artifact fingerprints reconciled","verification":"MIGRATION_PROVENANCE.md; cloud-wave2-verification.json","evidence":"PR #3 merged to main (f73b492f); M02 open-source eval VERIFIED; Cargo.lock SHA-256 03109aca... verified across Windows GNU CI runs.","next":"Maintain checkpoint and evidence index per mission."},
-    {"id":"R03","gates":"D/E (BUILD 05/06)","priority":1,"depends_on":["R01"],"owner":"Commander","resources":"cloud Rust CI","acceptance":"Current reserved sells cannot exceed confirmed FIFO inventory; reduce-only stays latched and recovers","verification":"cloud runs 50760104555 (oms 74/74) and 50762458755 (hft-app 45/45)","evidence":"CLOUD_VERIFIED: sellable_quantity, second_sell, reduce_only_exits, sell_reservations_recover, and hft-app reduce_only_command_is_bounded_and_keeps_lock all PASSED.","next":"Proceed to R08 (T08 market-aware paper matcher)."},
-    {"id":"R04","gates":"B (BUILD 02/03)","priority":1,"depends_on":["R01"],"owner":"Commander","resources":"cloud Rust CI + owner-side native Windows session","acceptance":"Auth, lockout, revocation, signed-out redaction, explicit resume and protected CLI current","verification":"runs 50762458755 (hft-app 45/45, desktop-ui 30/30, session-lock 4/4) + 50765037642 (hft-app bin 2/2)","evidence":"CLOUD_VERIFIED_LIB_BIN incl. new bridge::tests::emergency_stop_error_is_redacted (T04) and cli_config_modes_are_mutually_exclusive. Native Win+L on release candidate remains owner-side gate.","next":"Complete native Win+L reauthentication on release candidate in R17/R18."},
-    {"id":"R05","gates":"C/I (M06-G02/G05, BUILD 04/07)","priority":1,"depends_on":["R01","R04"],"owner":"Commander","resources":"cloud Rust CI + owner-side native desktop fixture","acceptance":"Reproduce original failure, then observe 2/Open/0, 3/ExitOnly/0, 4/Closed/1, Finished","verification":"runs 50762458755 (replay_control) and 50765037642 (replay_panel); native fixture test pending owner","evidence":"CLOUD_VERIFIED backend & panel tests (replay_control_checks_provenance_cohorts_and_calendar, matching_replay_reply_clears_timeout_but_preserves_command_error). Native GUI step verification remains owner-side gate.","next":"Run native replay fixture steps on release candidate during R13/R17."},
-    {"id":"R06","gates":"D (BUILD 05)","priority":1,"depends_on":["R01","R03"],"owner":"Commander","resources":"cloud Rust CI","acceptance":"Versioned fee deltas, exact FIFO, reserves, migration and legacy 5000600 cash/400 fees/+600 net","verification":"runs 50760104555 (oms 74/74 incl. crash barriers) and 50762458755 (core-types 20/20, event-journal 27/27)","evidence":"CLOUD_VERIFIED_LIB incl. backup.rs::restore_to_new canonical-path fix, schema_v4_buy_lot, online_backup_and_restore, versioned_fee_recovers, and versioned_fee_survives_both_crash_barriers.","next":"Preserve invariants during T08 matcher cohort transaction integration."},
-    {"id":"R07","gates":"C (BUILD 04)","priority":2,"depends_on":["R01","R05"],"owner":"Commander","resources":"guarded Rust, synthetic calendar fixture","acceptance":"Provenance, cohort order, gaps, playback controls, calendar denies unknown dates","verification":"guarded market-data and hft-app replay tests, replay-inspect --manifest <synthetic manifest> --batches 4","evidence":"Inspection-only replay source and fixture; official market calendar unqualified","next":"Qualify current parser, timeline, authorization and calendar contract."},
-    {"id":"R08","gates":"E (BUILD 06)","priority":2,"depends_on":["R03","R06","R07"],"owner":"Commander","resources":"cloud Rust CI","acceptance":"Deterministic eligible liquidity, price-time, no duplicated liquidity, durable progress","verification":"cloud run 50823156248 (event-journal 28/28, oms 77/77, hft-app 46/46 at 43f3b9af)","evidence":"CLOUD_VERIFIED (cloud-T08-matcher-50823156248.json): schema v7 matcher_cohorts, atomic OrderManager::match_replay_cohort, replay_run_id persistence, gap/stale/session/emergency guards, duplicate & tamper rejection all PASSED.","next":"Merge PR #5, remove dead match_order_against_book / ord_filled, and proceed to R10 (T09 autonomous paper supervisor)."},
-    {"id":"R09","gates":"D/E/K (BUILD 03/05/09)","priority":2,"depends_on":["R06","R08"],"owner":"Commander","resources":"cloud Rust CI","acceptance":"Cash/fees/FIFO/reservations and duplicate/crash conservation incl. rollback","verification":"cloud run 51026551289 (event-journal 28/28, oms 77/77 incl. 3 crash barriers, crash_test_helper built in 48.13s)","evidence":"CLOUD_VERIFIED (cloud-T12-security-perf-51026551289.json): single-revision 9-crate suite 390/390 passed.","next":"Maintain invariants through T13 packaging."},
-    {"id":"R10","gates":"H (BUILD 06)","priority":2,"depends_on":["R04","R08","R09"],"owner":"Commander","resources":"cloud Rust CI","acceptance":"Authenticated autonomous readiness, pause, exit, stop/drain and fault recovery","verification":"PR #6 run 51013923075 (249/249 + build), PR #7 run 51018148899 (oms 77/77, 0 warnings), PR #8 run 51019128995 (hft-app 56/56)","evidence":"CLOUD_VERIFIED: PR #6 (61e0d64), PR #7 (695d3a9), PR #8 (3e8fc00) merged. Single ControlService::feed + reconciled supervisor API verified; dead match_order_against_book removed.","next":"Proceed to T11 desktop UI parity."},
-    {"id":"R11","gates":"G (BUILD 06/12)","priority":2,"depends_on":["R08"],"owner":"Commander; strategy_review read-only completed","resources":"cloud Windows GNU + Python 3.11; eligible real data still absent","acceptance":"Frozen strategies, four policies, stresses, complete metrics and mean daily net interval","verification":"cloud run 51020231964 (lab 22/22 + built agents.exe 2d453959... + Python agents 7/7)","evidence":"CLOUD_VERIFIED_INFRA (cloud-T10-agents-51020231964.json): determinism, SIMULATION_ONLY, UNQUALIFIED, fee-aware -2533 paise oracle, single sealed holdout, unresolved failure retention, and overlap/leakage rejection all PASSED. Market strategy qualification remains UNQUALIFIED (no eligible real NSE data).","next":"Retain UNQUALIFIED until eligible real NSE dataset is supplied."},
-    {"id":"R12","gates":"G/H (BUILD 06/12)","priority":3,"depends_on":["R10","R11"],"owner":"Commander","resources":"guarded Rust/local Python; offline approved datasets","acceptance":"Approved strategy automation reproducible, no external paid service, fail-closed if unqualified","verification":"guarded lab agents and strategy integration; frozen candidate/holdout tests","evidence":"historical agents evaluator and experiment receipts; no current production automation qualification","next":"Integrate only approved rules into the supervised risk and OMS path."},
-    {"id":"R13","gates":"I (BUILD 07/11)","priority":3,"depends_on":["R04","R05","R10"],"owner":"Commander","resources":"cloud Rust CI + owner-side native GUI","acceptance":"Six views, local auth, real backend values, cold start/losing run/stop/restart/backup/recovery","verification":"cloud run 51023521094 (desktop-ui 32 lib + 1 bin + build) + 51022304972 (hft-app 56/56); native GUI walkthrough pending owner","evidence":"CLOUD_VERIFIED_UI_PARITY (cloud-T11-desktop-ui-51023521094.json): authoritative AccountSnapshot::feed_status on Trading Desk & Connections, real emergency recovery counts/exposure, real advanced mode diagnostics, honest Unavailable labels. Native Windows GUI launch remains owner-side gate.","next":"Complete native GUI and replay fixture walkthrough on T13 candidate."},
-    {"id":"R14","gates":"J (BUILD 08/10)","priority":2,"depends_on":["R07"],"owner":"Commander","resources":"light mocked Python, cloud Rust CI; actual feed requires owner authorization","acceptance":"Read-only transport, bounded reconnect, stale/disconnected states and no order route","verification":"runs 50765041910 (feed 10/10) and 50762458755 (market-data 120/120 incl. 11/11 feed_supervisor)","evidence":"CLOUD_VERIFIED_SUPERVISOR_AND_MOCK_FEED: feed_supervisor registered in market-data/src/lib.rs with 11/11 tests passing; mocked Python feed 10/10 passing. Actor/transport wiring pending R07/R10.","next":"Wire FeedSupervisor into actor/normalizer with fake transport tests after R07/R08."},
-    {"id":"R15","gates":"K (BUILD 09/15)","priority":3,"depends_on":["R10","R13","R14"],"owner":"Commander","resources":"cloud Windows GNU release runner","acceptance":"Bounded resources; p50/p95/p99 quote age, decode, decisions, commit and UI; 10 ms local decision engineering target","verification":"cloud run 51053876210 release perf_bench (1000 synthetic snapshots)","evidence":"CLOUD_VERIFIED_SYNTHETIC_BENCH (cloud-T13-packaging-51053876210.json): p50=203 us, p95=264 us, p99=470 us (21x under 10 ms target), max=47952 us, live_trading_enabled=false. Prior run 51034627469 measured p50=122 us, p95=190 us, p99=292 us, max=596 us. Full GUI/hardware profile pending owner.","next":"Optional target-hardware UI profiling during native acceptance."},
-    {"id":"R16","gates":"K (BUILD 09)","priority":3,"depends_on":["R09","R10","R13","R14","R15"],"owner":"Commander","resources":"cloud Rust CI + offline audit snapshot","acceptance":"No applicable target advisories, current safety/auth/recovery and live trading disabled","verification":"cloud run 51026551289 (390/390 + RustSec 0 target-resolved findings + static unsafe/live-route check)","evidence":"CLOUD_VERIFIED_SECURITY (cloud-T12-security-perf-51026551289.json): 449 lock / 439 registry / 1643 advisories / 0 target findings / #![forbid(unsafe_code)] in all 8 app crates / unsafe strictly in session-lock/src/platform.rs.","next":"Run final release perf_bench and packaging in T13."},
-    {"id":"R17","gates":"L (BUILD 09)","priority":3,"depends_on":["R13","R15","R16"],"owner":"Commander + Owner signing/install","resources":"cloud Windows GNU release runner + owner signing identity","acceptance":"Debug-free native binaries, signed installer, checksums, dependency list, clean install, upgrade and rollback","verification":"cloud run 51053876210 (unsigned candidate 0.1.0-rc1, startup checks, 0 extra DLLs, 7/7 fixture tests, SHA256SUMS.txt)","evidence":"PARTIAL / UNSIGNED_CANDIDATE (cloud-T13-packaging-51053876210.json): Tide-0.1.0-rc1-windows-x86_64-gnu.zip (16,362,289 bytes, SHA-256 05f54c4e...); desktop-ui.exe (24a0c542...), hft-app.exe (8a9ff72f...). Pending owner Authenticode signing & clean-machine install/upgrade/rollback.","next":"Owner downloads tide-unsigned-candidate-51053876210, verifies SHA256SUMS.txt, signs, and tests clean install/upgrade/rollback."},
-    {"id":"R18","gates":"A–L mandatory (BUILD 01–09)","priority":4,"depends_on":["R16","R17"],"owner":"Commander and owner/independent reviewer","resources":"cloud evidence + owner native workstation","acceptance":"Every mandatory acceptance gate COMPLETE_VERIFIED, signed installation verified, no live trading","verification":"reports/master/FINAL_ACCEPTANCE_REPORT.md","evidence":"PARTIAL (NOT VERIFIED): all cloud-executable engineering, testing, security, synthetic release benchmark, and unsigned packaging gates passed (430 cloud tests + 7/7 installer fixture tests); mandatory owner-side native GUI, Win+L, Authenticode signing, clean-machine install, and real NSE dataset gates remain open.","next":"Owner completes steps in reports/master/FINAL_ACCEPTANCE_REPORT.md."}
+    {
+      "id": "R01",
+      "gates": "A/K (BUILD 01/09)",
+      "priority": 1,
+      "depends_on": [],
+      "owner": "Commander",
+      "resources": "GitHub Actions Windows GNU runner (local RAM guard preserved unchanged)",
+      "acceptance": "Cloud CI reproduces Windows GNU build/test/audit without local RAM overload",
+      "verification": "tide-rust-ci.yml on Rohit-0824/tide-v1",
+      "evidence": "VERIFIED in cloud CI (cloud-wave2-verification.json): runs 50760104555, 50762458755, 50765037642, 50765041910, 50766247026, 50766252785 \u2014 408/408 passed, 0 failed, 0 ignored.",
+      "next": "Keep local guards intact; run remaining T08-T14 verification in cloud CI."
+    },
+    {
+      "id": "R02",
+      "gates": "A/M (BUILD 01)",
+      "priority": 1,
+      "depends_on": [],
+      "owner": "Commander",
+      "resources": "light; cloud CI for builds",
+      "acceptance": "Current HEAD, working tree, lock, requirements, source and artifact fingerprints reconciled",
+      "verification": "MIGRATION_PROVENANCE.md; cloud-wave2-verification.json",
+      "evidence": "PR #3 merged to main (f73b492f); M02 open-source eval VERIFIED; Cargo.lock SHA-256 03109aca... verified across Windows GNU CI runs.",
+      "next": "Maintain checkpoint and evidence index per mission."
+    },
+    {
+      "id": "R03",
+      "gates": "D/E (BUILD 05/06)",
+      "priority": 1,
+      "depends_on": [
+        "R01"
+      ],
+      "owner": "Commander",
+      "resources": "cloud Rust CI",
+      "acceptance": "Current reserved sells cannot exceed confirmed FIFO inventory; reduce-only stays latched and recovers",
+      "verification": "cloud runs 50760104555 (oms 74/74) and 50762458755 (hft-app 45/45)",
+      "evidence": "CLOUD_VERIFIED: sellable_quantity, second_sell, reduce_only_exits, sell_reservations_recover, and hft-app reduce_only_command_is_bounded_and_keeps_lock all PASSED.",
+      "next": "Proceed to R08 (T08 market-aware paper matcher)."
+    },
+    {
+      "id": "R04",
+      "gates": "B (BUILD 02/03)",
+      "priority": 1,
+      "depends_on": [
+        "R01"
+      ],
+      "owner": "Commander",
+      "resources": "cloud Rust CI + owner-side native Windows session",
+      "acceptance": "Auth, lockout, revocation, signed-out redaction, explicit resume and protected CLI current",
+      "verification": "runs 50762458755 (hft-app 45/45, desktop-ui 30/30, session-lock 4/4) + 50765037642 (hft-app bin 2/2)",
+      "evidence": "CLOUD_VERIFIED_LIB_BIN incl. new bridge::tests::emergency_stop_error_is_redacted (T04) and cli_config_modes_are_mutually_exclusive. Native Win+L on release candidate remains owner-side gate.",
+      "next": "Complete native Win+L reauthentication on release candidate in R17/R18."
+    },
+    {
+      "id": "R05",
+      "gates": "C/I (M06-G02/G05, BUILD 04/07)",
+      "priority": 1,
+      "depends_on": [
+        "R01",
+        "R04"
+      ],
+      "owner": "Commander",
+      "resources": "cloud Rust CI + owner-side native desktop fixture",
+      "acceptance": "Reproduce original failure, then observe 2/Open/0, 3/ExitOnly/0, 4/Closed/1, Finished",
+      "verification": "runs 50762458755 (replay_control) and 50765037642 (replay_panel); native fixture test pending owner",
+      "evidence": "CLOUD_VERIFIED backend & panel tests (replay_control_checks_provenance_cohorts_and_calendar, matching_replay_reply_clears_timeout_but_preserves_command_error). Native GUI step verification remains owner-side gate.",
+      "next": "Run native replay fixture steps on release candidate during R13/R17."
+    },
+    {
+      "id": "R06",
+      "gates": "D (BUILD 05)",
+      "priority": 1,
+      "depends_on": [
+        "R01",
+        "R03"
+      ],
+      "owner": "Commander",
+      "resources": "cloud Rust CI",
+      "acceptance": "Versioned fee deltas, exact FIFO, reserves, migration and legacy 5000600 cash/400 fees/+600 net",
+      "verification": "runs 50760104555 (oms 74/74 incl. crash barriers) and 50762458755 (core-types 20/20, event-journal 27/27)",
+      "evidence": "CLOUD_VERIFIED_LIB incl. backup.rs::restore_to_new canonical-path fix, schema_v4_buy_lot, online_backup_and_restore, versioned_fee_recovers, and versioned_fee_survives_both_crash_barriers.",
+      "next": "Preserve invariants during T08 matcher cohort transaction integration."
+    },
+    {
+      "id": "R07",
+      "gates": "C (BUILD 04)",
+      "priority": 2,
+      "depends_on": [
+        "R01",
+        "R05"
+      ],
+      "owner": "Commander",
+      "resources": "guarded Rust, synthetic calendar fixture",
+      "acceptance": "Provenance, cohort order, gaps, playback controls, calendar denies unknown dates",
+      "verification": "guarded market-data and hft-app replay tests, replay-inspect --manifest <synthetic manifest> --batches 4",
+      "evidence": "Inspection-only replay source and fixture; official market calendar unqualified",
+      "next": "Qualify current parser, timeline, authorization and calendar contract."
+    },
+    {
+      "id": "R08",
+      "gates": "E (BUILD 06)",
+      "priority": 2,
+      "depends_on": [
+        "R03",
+        "R06",
+        "R07"
+      ],
+      "owner": "Commander",
+      "resources": "cloud Rust CI",
+      "acceptance": "Deterministic eligible liquidity, price-time, no duplicated liquidity, durable progress",
+      "verification": "cloud run 50823156248 (event-journal 28/28, oms 77/77, hft-app 46/46 at 43f3b9af)",
+      "evidence": "CLOUD_VERIFIED (cloud-T08-matcher-50823156248.json): schema v7 matcher_cohorts, atomic OrderManager::match_replay_cohort, replay_run_id persistence, gap/stale/session/emergency guards, duplicate & tamper rejection all PASSED.",
+      "next": "Merge PR #5, remove dead match_order_against_book / ord_filled, and proceed to R10 (T09 autonomous paper supervisor)."
+    },
+    {
+      "id": "R09",
+      "gates": "D/E/K (BUILD 03/05/09)",
+      "priority": 2,
+      "depends_on": [
+        "R06",
+        "R08"
+      ],
+      "owner": "Commander",
+      "resources": "cloud Rust CI",
+      "acceptance": "Cash/fees/FIFO/reservations and duplicate/crash conservation incl. rollback",
+      "verification": "cloud run 51026551289 (event-journal 28/28, oms 77/77 incl. 3 crash barriers, crash_test_helper built in 48.13s)",
+      "evidence": "CLOUD_VERIFIED (cloud-T12-security-perf-51026551289.json): single-revision 9-crate suite 390/390 passed.",
+      "next": "Maintain invariants through T13 packaging."
+    },
+    {
+      "id": "R10",
+      "gates": "H (BUILD 06)",
+      "priority": 2,
+      "depends_on": [
+        "R04",
+        "R08",
+        "R09"
+      ],
+      "owner": "Commander",
+      "resources": "cloud Rust CI",
+      "acceptance": "Authenticated autonomous readiness, pause, exit, stop/drain and fault recovery",
+      "verification": "PR #6 run 51013923075 (249/249 + build), PR #7 run 51018148899 (oms 77/77, 0 warnings), PR #8 run 51019128995 (hft-app 56/56)",
+      "evidence": "CLOUD_VERIFIED: PR #6 (61e0d64), PR #7 (695d3a9), PR #8 (3e8fc00) merged. Single ControlService::feed + reconciled supervisor API verified; dead match_order_against_book removed.",
+      "next": "Proceed to T11 desktop UI parity."
+    },
+    {
+      "id": "R11",
+      "gates": "G (BUILD 06/12)",
+      "priority": 2,
+      "depends_on": [
+        "R08"
+      ],
+      "owner": "Commander; strategy_review read-only completed",
+      "resources": "cloud Windows GNU + Python 3.11; eligible real data still absent",
+      "acceptance": "Frozen strategies, four policies, stresses, complete metrics and mean daily net interval",
+      "verification": "cloud run 51020231964 (lab 22/22 + built agents.exe 2d453959... + Python agents 7/7)",
+      "evidence": "CLOUD_VERIFIED_INFRA (cloud-T10-agents-51020231964.json): determinism, SIMULATION_ONLY, UNQUALIFIED, fee-aware -2533 paise oracle, single sealed holdout, unresolved failure retention, and overlap/leakage rejection all PASSED. Market strategy qualification remains UNQUALIFIED (no eligible real NSE data).",
+      "next": "Retain UNQUALIFIED until eligible real NSE dataset is supplied."
+    },
+    {
+      "id": "R12",
+      "gates": "G/H (BUILD 06/12)",
+      "priority": 3,
+      "depends_on": [
+        "R10",
+        "R11"
+      ],
+      "owner": "Commander",
+      "resources": "guarded Rust/local Python; offline approved datasets",
+      "acceptance": "Approved strategy automation reproducible, no external paid service, fail-closed if unqualified",
+      "verification": "guarded lab agents and strategy integration; frozen candidate/holdout tests",
+      "evidence": "historical agents evaluator and experiment receipts; no current production automation qualification",
+      "next": "Integrate only approved rules into the supervised risk and OMS path."
+    },
+    {
+      "id": "R13",
+      "gates": "I (BUILD 07/11)",
+      "priority": 3,
+      "depends_on": [
+        "R04",
+        "R05",
+        "R10"
+      ],
+      "owner": "Commander",
+      "resources": "cloud Rust CI + owner-side native GUI",
+      "acceptance": "Six views, local auth, real backend values, cold start/losing run/stop/restart/backup/recovery",
+      "verification": "cloud run 51023521094 (desktop-ui 32 lib + 1 bin + build) + 51022304972 (hft-app 56/56); native GUI walkthrough pending owner",
+      "evidence": "CLOUD_VERIFIED_UI_PARITY (cloud-T11-desktop-ui-51023521094.json): authoritative AccountSnapshot::feed_status on Trading Desk & Connections, real emergency recovery counts/exposure, real advanced mode diagnostics, honest Unavailable labels. Native Windows GUI launch remains owner-side gate.",
+      "next": "Complete native GUI and replay fixture walkthrough on T13 candidate."
+    },
+    {
+      "id": "R14",
+      "gates": "J (BUILD 08/10)",
+      "priority": 2,
+      "depends_on": [
+        "R07"
+      ],
+      "owner": "Commander",
+      "resources": "light mocked Python, cloud Rust CI; actual feed requires owner authorization",
+      "acceptance": "Read-only transport, bounded reconnect, stale/disconnected states and no order route",
+      "verification": "runs 50765041910 (feed 10/10) and 50762458755 (market-data 120/120 incl. 11/11 feed_supervisor)",
+      "evidence": "CLOUD_VERIFIED_SUPERVISOR_AND_MOCK_FEED: feed_supervisor registered in market-data/src/lib.rs with 11/11 tests passing; mocked Python feed 10/10 passing. Actor/transport wiring pending R07/R10.",
+      "next": "Wire FeedSupervisor into actor/normalizer with fake transport tests after R07/R08."
+    },
+    {
+      "id": "R15",
+      "gates": "K (BUILD 09/15)",
+      "priority": 3,
+      "depends_on": [
+        "R10",
+        "R13",
+        "R14"
+      ],
+      "owner": "Commander",
+      "resources": "cloud Windows GNU release runner",
+      "acceptance": "Bounded resources; p50/p95/p99 quote age, decode, decisions, commit and UI; 10 ms local decision engineering target",
+      "verification": "cloud run 51053876210 release perf_bench (1000 synthetic snapshots)",
+      "evidence": "CLOUD_VERIFIED_SYNTHETIC_BENCH (cloud-T13-packaging-51053876210.json): p50=203 us, p95=264 us, p99=470 us (21x under 10 ms target), max=47952 us, live_trading_enabled=false. Prior run 51034627469 measured p50=122 us, p95=190 us, p99=292 us, max=596 us. Full GUI/hardware profile pending owner.",
+      "next": "Optional target-hardware UI profiling during native acceptance."
+    },
+    {
+      "id": "R16",
+      "gates": "K (BUILD 09)",
+      "priority": 3,
+      "depends_on": [
+        "R09",
+        "R10",
+        "R13",
+        "R14",
+        "R15"
+      ],
+      "owner": "Commander",
+      "resources": "cloud Rust CI + offline audit snapshot",
+      "acceptance": "No applicable target advisories, current safety/auth/recovery and live trading disabled",
+      "verification": "cloud run 51026551289 (390/390 + RustSec 0 target-resolved findings + static unsafe/live-route check)",
+      "evidence": "CLOUD_VERIFIED_SECURITY (cloud-T12-security-perf-51026551289.json): 449 lock / 439 registry / 1643 advisories / 0 target findings / #![forbid(unsafe_code)] in all 8 app crates / unsafe strictly in session-lock/src/platform.rs.",
+      "next": "Run final release perf_bench and packaging in T13."
+    },
+    {
+      "id": "R17",
+      "gates": "L (BUILD 09)",
+      "priority": 3,
+      "depends_on": [
+        "R13",
+        "R15",
+        "R16"
+      ],
+      "owner": "Commander + Owner signing/install",
+      "resources": "cloud Windows GNU release runner + owner signing identity",
+      "acceptance": "Debug-free native binaries, signed installer, checksums, dependency list, clean install, upgrade and rollback",
+      "verification": "cloud run 51053876210 (unsigned candidate 0.1.0-rc1, startup checks, 0 extra DLLs, 7/7 fixture tests, SHA256SUMS.txt)",
+      "evidence": "PARTIAL / UNSIGNED_CANDIDATE (cloud-T13-packaging-51053876210.json): Tide-0.1.0-rc1-windows-x86_64-gnu.zip (16,362,289 bytes, SHA-256 05f54c4e...); desktop-ui.exe (24a0c542...), hft-app.exe (8a9ff72f...). Pending owner Authenticode signing & clean-machine install/upgrade/rollback.",
+      "next": "Owner downloads tide-unsigned-candidate-51053876210, verifies SHA256SUMS.txt, signs, and tests clean install/upgrade/rollback."
+    },
+    {
+      "id": "R18",
+      "gates": "A\u2013L mandatory (BUILD 01\u201309)",
+      "priority": 4,
+      "depends_on": [
+        "R16",
+        "R17"
+      ],
+      "owner": "Commander and owner/independent reviewer",
+      "resources": "cloud evidence + owner native workstation",
+      "acceptance": "Every mandatory acceptance gate COMPLETE_VERIFIED, signed installation verified, no live trading",
+      "verification": "reports/master/FINAL_ACCEPTANCE_REPORT.md",
+      "evidence": "PARTIAL (NOT VERIFIED): all cloud-executable engineering, testing, security, synthetic release benchmark, and unsigned packaging gates passed (430 cloud tests + 7/7 installer fixture tests); mandatory owner-side native GUI, Win+L, Authenticode signing, clean-machine install, and real NSE dataset gates remain open.",
+      "next": "Owner completes steps in reports/master/FINAL_ACCEPTANCE_REPORT.md."
+    }
   ],
   "v1_master_mission_status": {
     "updated": "2026-12-21",
@@ -218,7 +548,7 @@
     },
     "M02": {
       "status": "VERIFIED",
-      "evidence": "reports/master/UPSTREAM_EVALUATION.md — all 7 required candidates evaluated (5 REFERENCE_ONLY: barter-rs, nautilus_trader, hftbacktest, flowsurface, Lean; 2 REJECT: marketcalls/openalgo, KartikBuilds/ai-trade-india)."
+      "evidence": "reports/master/UPSTREAM_EVALUATION.md \u2014 all 7 required candidates evaluated (5 REFERENCE_ONLY: barter-rs, nautilus_trader, hftbacktest, flowsurface, Lean; 2 REJECT: marketcalls/openalgo, KartikBuilds/ai-trade-india)."
     },
     "T14_FINAL_ACCEPTANCE": {
       "status": "PARTIAL",
@@ -267,16 +597,24 @@
     },
     "T09_SUPERVISOR_RECONCILED": {
       "status": "CLOUD_VERIFIED",
-      "runs": [51013923075, 51018148899, 51019128995],
+      "runs": [
+        51013923075,
+        51018148899,
+        51019128995
+      ],
       "result": "PR #6 (249/249 + build + 0 target-resolved advisories), PR #7 (oms 77/77, 0 warnings), PR #8 (hft-app 56/56).",
-      "evidence": ["reports/master/evidence/cloud-wave4-pr6-51013923075.json", "reports/master/evidence/cloud-oms-cleanup-51018148899.json", "reports/master/evidence/cloud-T09-reconciled-51019128995.json"]
+      "evidence": [
+        "reports/master/evidence/cloud-wave4-pr6-51013923075.json",
+        "reports/master/evidence/cloud-oms-cleanup-51018148899.json",
+        "reports/master/evidence/cloud-T09-reconciled-51019128995.json"
+      ]
     },
     "T08_MATCHER": {
       "status": "CLOUD_VERIFIED",
       "run_id": 50823156248,
       "url": "https://github.com/Rohit-0824/tide-v1/actions/runs/50823156248",
       "commit": "43f3b9afbc2a85474e569d9eb8d1d55a1c312202",
-      "result": "Single current-revision acceptance: event-journal 28/28, oms 77/77 (incl. 3 crash barriers), hft-app 46/46 — 151/151 passed, 0 failed.",
+      "result": "Single current-revision acceptance: event-journal 28/28, oms 77/77 (incl. 3 crash barriers), hft-app 46/46 \u2014 151/151 passed, 0 failed.",
       "evidence": "reports/master/evidence/cloud-T08-matcher-50823156248.json"
     },
     "WAVE2_CLOUD_VERIFICATION": {
@@ -285,7 +623,14 @@
       "total_failed": 0,
       "focused_tests_verified": "16/16",
       "evidence": "reports/master/evidence/cloud-wave2-verification.json",
-      "runs": [50760104555, 50762458755, 50765037642, 50765041910, 50766247026, 50766252785]
+      "runs": [
+        50760104555,
+        50762458755,
+        50765037642,
+        50765041910,
+        50766247026,
+        50766252785
+      ]
     },
     "V6_00_CLOUD_ARTIFACT_ARCHIVE": {
       "status": "CLOUD_VERIFIED",
@@ -307,18 +652,113 @@
       "note": "PR #16 merged into main with owner authorization."
     },
     "PHASE_B_V6_05_09_CLOUD_VERIFIED": {
-      "status": "CLOUD_VERIFIED_PENDING_MERGE",
-      "V6_05": {"pr": 17, "branch": "feat/v6-05-financial-domain", "sha": "9cc8bd255cf2c6e6d6bf045e7ce025028cb0bc15", "run_id": 51112585266, "passed": 38, "failed": 0, "receipt": "reports/master/evidence/cloud-V6-05-51112585266.json"},
-      "V6_06": {"pr": 18, "branch": "feat/v6-06-ledger-differential", "sha": "565c1b25cc7fa2a28354dbbe5ef6777ce517c962", "run_id": 51114383212, "passed": 82, "failed": 0, "receipt": "reports/master/evidence/cloud-V6-06-51114383212.json"},
-      "V6_07": {"pr": 19, "branch": "feat/v6-07-oms-lifecycle", "sha": "3e2f20257e3fbc9116e49666add2df3649d91e25", "run_id": 51115455522, "passed": 82, "failed": 0, "receipt": "reports/master/evidence/cloud-V6-07-51115455522.json"},
-      "V6_08": {"pr": 20, "branch": "feat/v6-08-risk-emergency", "sha": "e1df55d88120348c89bcd5678f1b26fb57de730a", "run_id": 51144669777, "passed": 102, "failed": 0, "receipt": "reports/master/evidence/cloud-V6-08-51144669777.json"},
-      "V6_09": {"pr": 21, "branch": "feat/v6-09-sqlite-resilience", "sha": "25b0ab40bbfc15648632c3569e11a9ca9f4edaae", "run_id": 51144388561, "passed": 34, "failed": 0, "receipt": "reports/master/evidence/cloud-V6-09-51144388561.json"},
+      "status": "MERGED_VIA_PR28",
+      "V6_05": {
+        "pr": 17,
+        "branch": "feat/v6-05-financial-domain",
+        "sha": "9cc8bd255cf2c6e6d6bf045e7ce025028cb0bc15",
+        "run_id": 51112585266,
+        "passed": 38,
+        "failed": 0,
+        "receipt": "reports/master/evidence/cloud-V6-05-51112585266.json"
+      },
+      "V6_06": {
+        "pr": 18,
+        "branch": "feat/v6-06-ledger-differential",
+        "sha": "565c1b25cc7fa2a28354dbbe5ef6777ce517c962",
+        "run_id": 51114383212,
+        "passed": 82,
+        "failed": 0,
+        "receipt": "reports/master/evidence/cloud-V6-06-51114383212.json"
+      },
+      "V6_07": {
+        "pr": 19,
+        "branch": "feat/v6-07-oms-lifecycle",
+        "sha": "3e2f20257e3fbc9116e49666add2df3649d91e25",
+        "run_id": 51115455522,
+        "passed": 82,
+        "failed": 0,
+        "receipt": "reports/master/evidence/cloud-V6-07-51115455522.json"
+      },
+      "V6_08": {
+        "pr": 20,
+        "branch": "feat/v6-08-risk-emergency",
+        "sha": "e1df55d88120348c89bcd5678f1b26fb57de730a",
+        "run_id": 51144669777,
+        "passed": 102,
+        "failed": 0,
+        "receipt": "reports/master/evidence/cloud-V6-08-51144669777.json"
+      },
+      "V6_09": {
+        "pr": 21,
+        "branch": "feat/v6-09-sqlite-resilience",
+        "sha": "25b0ab40bbfc15648632c3569e11a9ca9f4edaae",
+        "run_id": 51144388561,
+        "passed": 34,
+        "failed": 0,
+        "receipt": "reports/master/evidence/cloud-V6-09-51144388561.json"
+      },
       "dr01_dr80_archive_sha256": "DD4193A594E6D0901A1D2ED49D12BC622F78C37FA1D059FADFBE3D2CBCFF8DA7",
-      "dr81_dr95_status": "UNAVAILABLE_LOCAL_AND_BROWSER",
-      "cloud_artifacts_indexed": 27,
+      "dr81_dr95_status": "RECONCILED_FROM_TIDE_V6_GITHUB_KIT",
+      "cloud_artifacts_indexed": 36,
       "note": "PRs #17-#21 passed independently on Windows GNU CI; NOT merged yet. Combined post-merge regression required after owner approves merging."
+    },
+    "PHASE_BC_INTEGRATED_ON_MAIN": {
+      "status": "MERGED_CLOUD_VERIFIED",
+      "pr": 28,
+      "branch": "integration/v6-phase-b-c",
+      "tested_commit": "1e0212fdc8f1eab0efdff9d1245740f021e2261f",
+      "merge_commit": "38bddb447be36f71b54e40384790f2de819fcdeb",
+      "merged_at": "2026-12-23T14:40:02Z",
+      "rust_run_id": 51310464203,
+      "rust_url": "https://github.com/Rohit-0824/tide-v1/actions/runs/51310464203",
+      "rust_passed": 448,
+      "rust_failed": 0,
+      "rustsec_target_resolved": 0,
+      "feed_run_id": 51310475116,
+      "feed_url": "https://github.com/Rohit-0824/tide-v1/actions/runs/51310475116",
+      "feed_passed": 10,
+      "feed_failed": 0,
+      "cargo_lock_sha256": "03109acacdff569111fda805fbf79fedc15c8c0e7f72a76823f7886235471319",
+      "goldfish_review": "b19084fa-c748-4cd1-a91b-8409f4dcbde8 (APPROVE_FOR_MAIN_MERGE, 0 blockers, 0 majors)",
+      "superseded_prs_reconciled": {
+        "merged": [
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24
+        ],
+        "closed": [
+          25,
+          26,
+          27
+        ],
+        "preserved_open": [
+          2
+        ]
+      },
+      "receipts": [
+        "reports/master/evidence/cloud-phase-bc-51310464203.json",
+        "reports/master/evidence/cloud-feed-51310475116.json"
+      ],
+      "dr81_dr95_archive_sha256": "d82ac02ff9abc94bd496f30736e7a9f0febaeff7a6c2046959de80979e922fe0",
+      "dr81_dr95_status": "RECONCILED_FROM_TIDE_V6_GITHUB_KIT"
     }
   },
-  "owner_pause_handover": {"status":"RESUMED","report":"reports/master/CODEX_WORK_HANDOVER.md","interrupted_drafts":["desktop/Cargo.toml release profile","scripts/New-TideReleasePackage.ps1","scripts/release/Install-Tide.ps1.in","desktop/src/market-data/src/feed_supervisor.rs"],"verification":"scripts/release/operator-guide.md created; scripts/Test-TideReleasePackage.ps1 7/7 passed; W11 reviewed feed_supervisor.rs (unregistered in lib.rs). Cargo builds blocked at 0.997 GiB free physical RAM (<1.0 GiB guard)."},
-  "next_actionable": "Owner reviews and authorizes merging PRs #17-#22 (V6-05..V6-09 + DR01-DR80/evidence). After merge, run combined affected regression suite, then proceed to V6-10 / V6-35..36 (MarketDataPort + Broker SPI / MockBrokerServer). Native Windows acceptance (GUI, replay, Win+L, signing, clean install) and DR81-DR95 retrieval remain independent pending gates."
+  "owner_pause_handover": {
+    "status": "RESUMED",
+    "report": "reports/master/CODEX_WORK_HANDOVER.md",
+    "interrupted_drafts": [
+      "desktop/Cargo.toml release profile",
+      "scripts/New-TideReleasePackage.ps1",
+      "scripts/release/Install-Tide.ps1.in",
+      "desktop/src/market-data/src/feed_supervisor.rs"
+    ],
+    "verification": "scripts/release/operator-guide.md created; scripts/Test-TideReleasePackage.ps1 7/7 passed; W11 reviewed feed_supervisor.rs (unregistered in lib.rs). Cargo builds blocked at 0.997 GiB free physical RAM (<1.0 GiB guard)."
+  },
+  "next_actionable": "Execute V6-13 deterministic replay & end-to-end financial acceptance (plus B-1, B-4, N-3, and NSE/CMTR/67133 + 77754 circular citation fixes) on branch feat/v6-13-deterministic-replay. Native Windows GUI/Win+L acceptance (V6-33) remains NOT_RUN."
 }

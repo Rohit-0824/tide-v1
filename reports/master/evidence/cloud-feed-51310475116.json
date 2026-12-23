@@ -1,0 +1,16 @@
+{
+  "receipt_id": "cloud-feed-51310475116",
+  "workflow": ".github/workflows/tide-python-tests.yml",
+  "suite": "feed",
+  "run_id": 51310475116,
+  "url": "https://github.com/Rohit-0824/tide-v1/actions/runs/51310475116",
+  "integration_pr": 28,
+  "tested_commit": "1e0212fdc8f1eab0efdff9d1245740f021e2261f",
+  "merged_main_commit": "38bddb447be36f71b54e40384790f2de819fcdeb",
+  "conclusion": "success",
+  "tests": {
+    "passed": 10,
+    "failed": 0,
+    "duration_s": 0.461
+  }
+}
