@@ -61,6 +61,7 @@ pub enum CalibrationError {
     },
     DuplicateOrderId(u64),
     LiveExecutionForbidden,
+    SimulationForbidden(TradingMode),
 }
 
 impl fmt::Display for CalibrationError {
@@ -92,9 +93,10 @@ impl FidelityTier {
 }
 
 /// Distinguishes observed market facts from modeled/estimated parameters.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ObservationKind {
     Observed,
+    #[default]
     Estimated,
 }
 
@@ -310,9 +312,9 @@ pub fn apply_adverse_centi_bps(
             .ok_or(CalibrationError::Overflow("sell slippage sub"))?,
     };
     if adjusted <= 0 {
-        return Err(CalibrationError::InvalidPrice(
-            i64::try_from(adjusted).unwrap_or(0),
-        ));
+        let paise = i64::try_from(adjusted)
+            .map_err(|_| CalibrationError::Overflow("sell slippage underflow"))?;
+        return Err(CalibrationError::InvalidPrice(paise));
     }
     let paise = i64::try_from(adjusted).map_err(|_| CalibrationError::Overflow("price i64 cast"))?;
     Ok(Price(paise))
@@ -603,7 +605,15 @@ impl CalibrationComparisonReport {
             );
             push_kv_num(&mut out, "ending_cash_paise", r.ending_cash.0, false);
             push_kv_str(&mut out, "digest_hex", &r.digest_hex, false);
-            out.push_str(",\"fills\":[");
+            out.push_str(",\"ending_positions\":{");
+            for (k_idx, (sym, qty)) in r.ending_positions.iter().enumerate() {
+                push_kv_num(&mut out, sym, qty.0, k_idx == 0);
+            }
+            out.push_str("},\"remaining_by_order\":{");
+            for (k_idx, (oid, qty)) in r.remaining_by_order.iter().enumerate() {
+                push_kv_num(&mut out, &oid.to_string(), qty.0, k_idx == 0);
+            }
+            out.push_str("},\"fills\":[");
             for (j, f) in r.fills.iter().enumerate() {
                 if j > 0 {
                     out.push(',');
@@ -659,6 +669,9 @@ impl CalibrationEngine {
     ) -> Result<CalibrationProfileResult, CalibrationError> {
         if scenario.trading_mode.allows_live_order_submission() {
             return Err(CalibrationError::LiveExecutionForbidden);
+        }
+        if !scenario.trading_mode.allows_paper_simulation() {
+            return Err(CalibrationError::SimulationForbidden(scenario.trading_mode));
         }
         profile.validate_against_fidelity(
             scenario.claimed_fidelity,
@@ -806,6 +819,14 @@ impl CalibrationEngine {
             if order.qty.0 <= 0 {
                 return Err(CalibrationError::InvalidQty(order.qty.0));
             }
+            if let Some(cutoff) = scenario.decision_cutoff_ts_ns {
+                if order.submit_ts_ns > cutoff {
+                    return Err(CalibrationError::LookAheadViolation {
+                        event_ts_ns: order.submit_ts_ns,
+                        cutoff_ts_ns: cutoff,
+                    });
+                }
+            }
             let queue_ahead_scaled = match &order.kind {
                 CalibrationOrderKind::PassiveLimit {
                     limit_price,
@@ -836,6 +857,15 @@ impl CalibrationEngine {
                 fee_progress: FeeProgress::default(),
             });
         }
+
+        // Deterministic priority order: submit timestamp, initial queue position, order_id.
+        active.sort_by_key(|st| {
+            (
+                st.order.submit_ts_ns,
+                st.queue_ahead_scaled,
+                st.order.order_id,
+            )
+        });
 
         let mut cash = scenario.initial_cash;
         let mut positions = scenario.initial_positions.clone();
@@ -880,7 +910,7 @@ impl CalibrationEngine {
                             )?;
                             let fill_price =
                                 apply_adverse_centi_bps(with_spread, st.order.side, impact)?;
-                            let (next_cash, next_pos, fee_paid) = apply_fill_accounting(
+                            let (next_cash, _, fee_paid) = apply_fill_accounting(
                                 cash,
                                 &mut positions,
                                 scenario.fee_policy,
@@ -891,7 +921,6 @@ impl CalibrationEngine {
                                 &mut st.fee_progress,
                             )?;
                             cash = next_cash;
-                            let _ = next_pos;
                             st.remaining_qty -= fill_qty;
                             depth_left -= fill_qty;
                             total_fees = total_fees
@@ -900,7 +929,9 @@ impl CalibrationEngine {
                             total_filled_qty = total_filled_qty
                                 .checked_add(fill_qty)
                                 .ok_or(CalibrationError::Overflow("total filled qty"))?;
-                            total_impact_centi_bps = total_impact_centi_bps.saturating_add(impact);
+                            total_impact_centi_bps = total_impact_centi_bps
+                                .checked_add(impact)
+                                .ok_or(CalibrationError::Overflow("total impact"))?;
                             spread_fallback_count = spread_fallback_count.saturating_add(1);
                             fills.push(CalibrationFill {
                                 classification: EventClassification::SIMULATION_ONLY,
@@ -971,7 +1002,9 @@ impl CalibrationEngine {
                             total_filled_qty = total_filled_qty
                                 .checked_add(fill_qty)
                                 .ok_or(CalibrationError::Overflow("total filled qty"))?;
-                            total_impact_centi_bps = total_impact_centi_bps.saturating_add(impact);
+                            total_impact_centi_bps = total_impact_centi_bps
+                                .checked_add(impact)
+                                .ok_or(CalibrationError::Overflow("total impact"))?;
                             fills.push(CalibrationFill {
                                 classification: EventClassification::SIMULATION_ONLY,
                                 order_id: st.order.order_id,
@@ -1023,13 +1056,14 @@ impl CalibrationEngine {
                                         .ok_or(CalibrationError::Overflow("virtual queue size"))?;
                                     if total_virtual > 0 && st.queue_ahead_scaled > 0 {
                                         let cancel_scaled = (cancel_qty.0 as i128) * QUEUE_SCALE;
+                                        let effective_cancel = cancel_scaled.min(total_virtual);
                                         let ahead_removed = st
                                             .queue_ahead_scaled
-                                            .checked_mul(cancel_scaled)
+                                            .checked_mul(effective_cancel)
                                             .ok_or(CalibrationError::Overflow("cancel apportion"))?
                                             / total_virtual;
                                         st.queue_ahead_scaled =
-                                            st.queue_ahead_scaled.saturating_sub(ahead_removed);
+                                            (st.queue_ahead_scaled - ahead_removed).max(0);
                                     }
                                 }
                             }

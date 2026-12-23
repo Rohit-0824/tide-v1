@@ -285,7 +285,7 @@ fn fee_integration_uses_core_types_nse_intraday_and_legacy_policies_exactly() {
     s_nse.fee_policy = FeePolicyVersion::NseCashIntradayEstimate2026V1;
     let r_nse = CalibrationEngine::run(&CalibrationProfile::baseline(), &s_nse, 7).unwrap();
     // 66 shares @ 100_000 paise = 6_600_000 paise turnover (Buy).
-    // brokerage = 2000 (capped), exchange = 203, sebi = 7, stt = 0, stamp = 198, gst = 397 -> 2805? Verify via core-types directly!
+    // brokerage = 2000 (capped), exchange = 203, sebi = 7, stt = 0, stamp = 198, gst = 396 -> 2804; verified via core-types directly.
     let expected_nse = FeePolicyVersion::NseCashIntradayEstimate2026V1
         .preview_fill(
             Side::Buy,
@@ -376,6 +376,8 @@ fn three_profile_comparison_report_labels_uncalibrated_and_is_simulation_only() 
     assert!(json.contains("\"profile_id\":\"BASELINE\""));
     assert!(json.contains("\"profile_id\":\"CONSERVATIVE\""));
     assert!(json.contains("\"profile_id\":\"STRESSED\""));
+    assert!(json.contains("\"ending_positions\":{"));
+    assert!(json.contains("\"remaining_by_order\":{"));
     println!("V6_14_CALIBRATION_REPORT_JSON={json}");
 }
 
@@ -403,7 +405,47 @@ fn event_fidelity_negative_positions_and_multi_order_queue_exhaustion_enforced()
         Err(CalibrationError::InvalidQty(-5))
     );
 
-    // (c) Multi-order L2 aggressor must consume queue_ahead of order 1 before reaching order 2.
+    // (c) Halted and LiveExecutionLocked modes must fail closed.
+    let mut s_halted = base_l2_scenario();
+    s_halted.trading_mode = TradingMode::Halted;
+    assert_eq!(
+        CalibrationEngine::run(&CalibrationProfile::baseline(), &s_halted, 1),
+        Err(CalibrationError::SimulationForbidden(TradingMode::Halted))
+    );
+    let mut s_locked = base_l2_scenario();
+    s_locked.trading_mode = TradingMode::LiveExecutionLocked;
+    assert_eq!(
+        CalibrationEngine::run(&CalibrationProfile::baseline(), &s_locked, 1),
+        Err(CalibrationError::SimulationForbidden(
+            TradingMode::LiveExecutionLocked
+        ))
+    );
+
+    // (d) Over-cancellation in ProbQueueLinear must clamp queue_ahead at 0 (no phantom liquidity).
+    let mut s_overcancel = base_l2_scenario();
+    s_overcancel.events = vec![
+        CalibrationEvent::L2CancelAtLevel {
+            timestamp_ns: 2_000,
+            symbol: "INFY".to_string(),
+            side: Side::Buy,
+            price: Price(100_000),
+            cancel_qty: Qty(999_999),
+        },
+        CalibrationEvent::L2AggressorTrade {
+            timestamp_ns: 3_000,
+            symbol: "INFY".to_string(),
+            aggressor_side: Side::Sell,
+            price: Price(100_000),
+            qty: Qty(10),
+        },
+    ];
+    let r_oc = CalibrationEngine::run(&CalibrationProfile::baseline(), &s_overcancel, 1)
+        .expect("overcancel run");
+    assert_eq!(r_oc.total_filled_qty, Qty(10));
+    assert_eq!(r_oc.remaining_by_order.get(&1), Some(&Qty(90)));
+
+    // (e) Multi-order L2 aggressor sorted by (submit_ts_ns, initial_queue_ahead, order_id)
+    // must consume queue_ahead of front order before reaching rear order.
     let mut s_multi = base_l2_scenario();
     s_multi.orders = vec![
         CalibrationOrder {
@@ -434,15 +476,15 @@ fn event_fidelity_negative_positions_and_multi_order_queue_exhaustion_enforced()
         symbol: "INFY".to_string(),
         aggressor_side: Side::Sell,
         price: Price(100_000),
-        qty: Qty(320),
+        qty: Qty(120),
     }];
     let res = CalibrationEngine::run(&CalibrationProfile::conservative(), &s_multi, 1)
         .expect("multi-order run");
-    // Order 1 consumes 300 ahead + 20 fill (remaining 30), leaving aggr_scaled = 0.
-    // Order 2 must NOT double-spend the 300 already consumed ahead of order 1.
+    // Sorted front order is order 2 (queue_ahead=100): consumes 100 ahead + 20 fill (remaining 30).
+    // Remaining aggressor is 0, so order 1 (queue_ahead=300) gets 0 fills.
     assert_eq!(res.fills.len(), 1);
-    assert_eq!(res.fills[0].order_id, 1);
+    assert_eq!(res.fills[0].order_id, 2);
     assert_eq!(res.fills[0].filled_qty, Qty(20));
-    assert_eq!(res.remaining_by_order.get(&1), Some(&Qty(30)));
-    assert_eq!(res.remaining_by_order.get(&2), Some(&Qty(50)));
+    assert_eq!(res.remaining_by_order.get(&2), Some(&Qty(30)));
+    assert_eq!(res.remaining_by_order.get(&1), Some(&Qty(50)));
 }
