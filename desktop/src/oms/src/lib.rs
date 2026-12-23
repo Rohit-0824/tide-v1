@@ -6659,6 +6659,7 @@ mod tests {
             let md = md_for("RELIANCE");
 
             // Failed order persistence must leave zero in-memory order or reservation.
+            set_fail_at_order_tx(true);
             let sub_err = oms
                 .submit_order_with_failure_injection(
                     "jf-fail-sub",
@@ -6671,6 +6672,7 @@ mod tests {
                     true,
                 )
                 .unwrap_err();
+            set_fail_at_order_tx(false);
             assert!(matches!(sub_err, OmsError::JournalError(_)));
             assert_eq!(oms.order_count(), 0);
             assert_eq!(oms.total_reserved(), Money::ZERO);
@@ -6692,6 +6694,7 @@ mod tests {
             cash_after_submit = oms.ledger().cash_balance;
             reserved_after_submit = oms.total_reserved();
 
+            set_fail_at_fill_tx(true);
             let fill_err = oms
                 .process_fill_with_failure_injection(
                     id1,
@@ -6703,6 +6706,7 @@ mod tests {
                     true,
                 )
                 .unwrap_err();
+            set_fail_at_fill_tx(false);
             assert!(matches!(fill_err, OmsError::JournalError(_)));
             assert_eq!(oms.get_order(id1).unwrap().filled_qty, Qty::ZERO);
             assert_eq!(oms.get_order(id1).unwrap().state, OrderState::Accepted);

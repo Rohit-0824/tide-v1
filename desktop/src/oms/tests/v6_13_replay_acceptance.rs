@@ -696,21 +696,23 @@ fn replay_cohort_determinism_restart_parity_causality_and_idempotency() {
         assert_eq!(gapped.fills_committed, 0);
         assert_eq!(snapshot_digest(&oms, "RELIANCE"), after_seq1);
 
-        oms.match_replay_cohort(&ReplayCohortInput {
-            run_id: 1,
-            cohort_seq: 2,
-            dataset_sha256: &digest_hex,
-            receive_ms: 2_000,
-            now_ns: 2_000_000,
-            symbol: "RELIANCE",
-            best_bid: None,
-            best_ask: Some(DepthLevel { price: Price(ask_seq2), qty: Qty(qty_seq2) }),
-            allow_entries: true,
-            allow_exits: true,
-            market_invalid: false,
-            max_eligible_order_id: None,
-        })
-        .unwrap();
+        let out2 = oms
+            .match_replay_cohort(&ReplayCohortInput {
+                run_id: 1,
+                cohort_seq: 2,
+                dataset_sha256: &digest_hex,
+                receive_ms: 2_000,
+                now_ns: 2_000_000,
+                symbol: "RELIANCE",
+                best_bid: None,
+                best_ask: Some(DepthLevel { price: Price(ask_seq2), qty: Qty(qty_seq2) }),
+                allow_entries: true,
+                allow_exits: true,
+                market_invalid: false,
+                max_eligible_order_id: None,
+            })
+            .unwrap();
+        assert!(!out2.already_committed && out2.fills_committed > 0);
         let after_seq2 = snapshot_digest(&oms, "RELIANCE");
         (after_seq1, after_seq2, db)
     };

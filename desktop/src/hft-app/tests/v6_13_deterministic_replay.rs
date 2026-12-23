@@ -131,6 +131,8 @@ fn start_ready_feed(svc: &mut ControlService, now_ms: u64) -> u64 {
     generation
 }
 
+// Note: ControlService has no order-entry command during Idle replay;
+// financial cohort causality is verified in oms::tests::v6_13_replay_acceptance.
 #[test]
 fn end_to_end_csv_replay_two_clean_runs_match_and_causality_holds() {
     let run = |label: &str, csv_bytes: &[u8]| {
@@ -268,6 +270,10 @@ fn feed_fault_suite_stale_future_crossed_gap_disconnect_reconnect_queue_saturati
     let normalizer = Normalizer::new(MarketDataConfig::new(5_000).unwrap());
     let mut bridge = PortNormalizerBridge::new(adapter, normalizer);
     bridge.port_mut().connect().unwrap();
+    bridge
+        .port_mut()
+        .subscribe(InstrumentId::new("TCS").unwrap())
+        .unwrap();
     assert_eq!(bridge.port().connection_state(), PortConnectionState::Connected);
 
     // Valid baseline snapshot establishes usable mark.
@@ -398,7 +404,7 @@ fn feed_fault_suite_stale_future_crossed_gap_disconnect_reconnect_queue_saturati
 #[test]
 fn durable_emergency_halt_across_restart_unauthorized_resume_b4_and_n3() {
     let (dir, config, mut svc) = setup_service("halt-b4-n3");
-    let _gen = start_ready_feed(&mut svc, 1_000);
+    let gen1 = start_ready_feed(&mut svc, 1_000);
     svc.supervisor_start(1_000, &|| true, true).unwrap();
 
     // N-3 closure: reduce_only Buy intent MUST be rejected explicitly, not submitted as entry.
@@ -445,18 +451,47 @@ fn durable_emergency_halt_across_restart_unauthorized_resume_b4_and_n3() {
         "unexpected B-4 stale error: {stale_err:?}"
     );
 
-    // Fresh snapshot + explicit valid authorization restores resume.
+    // Recover feed cleanly after Waiting backoff (10_000 -> 11_000) before resuming at 12_000.
+    let ControlResponse::MarketFeed {
+        action: FeedAction::Authorize { generation: gen2 },
+        ..
+    } = svc
+        .handle_command(ControlCommand::PollMarketFeed { jitter_ms: 0 }, 12_000)
+        .unwrap()
+    else {
+        panic!("expected FeedAction::Authorize on feed recovery");
+    };
+    assert!(gen2 > gen1, "expected incremented feed generation after stale reset");
     svc.handle_command(
-        ControlCommand::ApplyMarketEvents {
-            events: vec![snapshot("fake-feed", "TCS", Some(2), 10_300, 100_00, 101_00)],
+        ControlCommand::MarketFeedTransportEvent {
+            generation: gen2,
+            event: FeedTransportEvent::Connected,
+            jitter_ms: 0,
         },
-        10_300,
+        12_000,
     )
     .unwrap();
-    svc.supervisor_resume(10_300, &|| true, true).unwrap();
+    svc.handle_command(
+        ControlCommand::MarketFeedTransportEvent {
+            generation: gen2,
+            event: FeedTransportEvent::MarketEligible(true),
+            jitter_ms: 0,
+        },
+        12_000,
+    )
+    .unwrap();
+    svc.handle_command(
+        ControlCommand::ApplyMarketEvents {
+            events: vec![snapshot("fake-feed", "TCS", Some(2), 12_000, 100_00, 101_00)],
+        },
+        12_000,
+    )
+    .unwrap();
+    assert_eq!(svc.feed_status(), FeedStatus::BookReady { generation: gen2 });
+    svc.supervisor_resume(12_000, &|| true, true).unwrap();
 
     // Engage emergency halt -> persists durably across restart.
-    svc.handle_command(ControlCommand::EngageEmergencyLock, 10_400)
+    svc.handle_command(ControlCommand::EngageEmergencyLock, 12_100)
         .unwrap();
     drop(svc);
 
@@ -469,7 +504,7 @@ fn durable_emergency_halt_across_restart_unauthorized_resume_b4_and_n3() {
     };
     assert!(snap.emergency_lock);
     // require_supervisor_readiness checks emergency_clear before session Paused state.
-    let lock_err = reopened.supervisor_resume(11_000, &|| true, false).unwrap_err();
+    let lock_err = reopened.supervisor_resume(12_200, &|| true, false).unwrap_err();
     assert!(
         matches!(lock_err, AppError::EmergencyLock),
         "unexpected reopened lock error: {lock_err:?}"
