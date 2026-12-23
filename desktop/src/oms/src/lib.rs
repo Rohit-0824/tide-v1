@@ -4926,9 +4926,14 @@ mod tests {
         cleanup_journal(&path2);
     }
 
+    static FAILURE_INJECTION_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn transaction_failure_no_partial_persist_and_retry_safe() {
         use event_journal::test_failure_injection::{clear_all_failures, set_fail_at_fill_tx};
+        let _failure_guard = FAILURE_INJECTION_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         clear_all_failures();
 
         let path = tmp_journal("txfail");
@@ -5105,6 +5110,9 @@ mod tests {
     #[test]
     fn transaction_failure_order_submit_no_partial_persist() {
         use event_journal::test_failure_injection::{clear_all_failures, set_fail_at_order_tx};
+        let _failure_guard = FAILURE_INJECTION_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         clear_all_failures();
 
         let path = tmp_journal("txfail_order");
@@ -6641,6 +6649,14 @@ mod tests {
 
     #[test]
     fn v6_13_failed_journal_persistence_rolls_back_order_and_fill_atomically() {
+        use event_journal::test_failure_injection::{
+            clear_all_failures, set_fail_at_fill_tx, set_fail_at_order_tx,
+        };
+        let _failure_guard = FAILURE_INJECTION_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        clear_all_failures();
+
         let path = tmp_journal("v6-13-journal-fail");
         let cfg = ledger_config();
         let id1;
@@ -6725,5 +6741,6 @@ mod tests {
         assert_eq!(rec.total_reserved(), reserved_after_submit);
         drop(rec);
         cleanup_journal(&path);
+        clear_all_failures();
     }
 }
