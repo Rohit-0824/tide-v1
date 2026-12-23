@@ -4,14 +4,17 @@ use super::{
 };
 use rusqlite::{
     backup::{Backup, StepResult},
-    Connection, OpenFlags,
+    params, Connection, OpenFlags,
 };
 use std::{
     fs::{self, OpenOptions},
-    path::Path,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+static PRE_MIG_SEQ: AtomicU64 = AtomicU64::new(1);
 
 const BACKUP_TIMEOUT: Duration = Duration::from_secs(30);
 const PAGES_PER_STEP: i32 = 128;
@@ -22,6 +25,26 @@ impl EventJournal {
     /// directory. The live account remains under this journal's ownership.
     pub fn backup_to(&self, destination: &Path) -> Result<()> {
         copy_database(&self.conn, destination)
+    }
+
+    /// Create a verified standalone snapshot via SQLite `VACUUM INTO`.
+    /// Never overwrites an existing file and refuses unsafe/reparse paths.
+    pub fn vacuum_into_backup(&self, destination: &Path) -> Result<()> {
+        validate_path(destination)?;
+        if destination.exists() {
+            return Err(JournalError::Constraint(
+                "backup destination already exists".into(),
+            ));
+        }
+        let plain = ownership::without_verbatim_prefix(destination);
+        let dest_str = plain
+            .to_str()
+            .ok_or_else(|| JournalError::Constraint("backup path must be valid UTF-8".into()))?;
+        self.conn.execute("VACUUM INTO ?1", params![dest_str])?;
+        let check = Connection::open_with_flags(&plain, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        check.pragma_update(None, "trusted_schema", "OFF")?;
+        verify_database(&check)?;
+        Ok(())
     }
 
     /// Validate a closed backup and restore to a NEW database. The caller must
@@ -49,10 +72,10 @@ fn validate_path(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn verify_database(connection: &Connection) -> Result<()> {
+fn verify_database_with_min_version(connection: &Connection, min_version: i64) -> Result<()> {
     let version: i64 =
         connection.query_row("SELECT MAX(version) FROM schema_meta", [], |row| row.get(0))?;
-    if !(4..=SCHEMA_VERSION).contains(&version) {
+    if !(min_version..=SCHEMA_VERSION).contains(&version) {
         return Err(JournalError::BadSchema(version));
     }
     let integrity: String =
@@ -69,6 +92,44 @@ fn verify_database(connection: &Connection) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+fn verify_database(connection: &Connection) -> Result<()> {
+    verify_database_with_min_version(connection, 4)
+}
+
+/// Snapshot an existing database before applying any schema migration.
+/// Creates a unique sibling file so repeated attempts never collide or overwrite.
+pub(crate) fn pre_migration_vacuum_backup(
+    conn: &Connection,
+    canonical_db: &Path,
+    from_version: i64,
+) -> Result<PathBuf> {
+    let plain_db = ownership::without_verbatim_prefix(canonical_db);
+    let parent = plain_db
+        .parent()
+        .ok_or_else(|| JournalError::Constraint("database path has no parent directory".into()))?;
+    let stem = plain_db
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| JournalError::Constraint("database stem must be valid UTF-8".into()))?;
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let seq = PRE_MIG_SEQ.fetch_add(1, Ordering::Relaxed);
+    let backup_path = parent.join(format!(
+        "{stem}.pre-v{from_version}-to-v{SCHEMA_VERSION}-{nanos}-{seq}.backup.sqlite"
+    ));
+    validate_path(&backup_path)?;
+    let dest_str = backup_path
+        .to_str()
+        .ok_or_else(|| JournalError::Constraint("backup path must be valid UTF-8".into()))?;
+    conn.execute("VACUUM INTO ?1", params![dest_str])?;
+    let check = Connection::open_with_flags(&backup_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    check.pragma_update(None, "trusted_schema", "OFF")?;
+    verify_database_with_min_version(&check, 1)?;
+    Ok(backup_path)
 }
 
 fn copy_database(source: &Connection, destination: &Path) -> Result<()> {

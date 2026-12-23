@@ -32,6 +32,14 @@ pub enum EventClassification {
     SIMULATION_ONLY,
 }
 
+impl EventClassification {
+    /// Returns the structural paper-only capability marker certifying this
+    /// event originated strictly inside deterministic simulation.
+    pub const fn proof(self) -> core_types::PaperOnlyProof {
+        core_types::PaperOnlyProof::simulation_only()
+    }
+}
+
 /// A supplied test fixture describing the intended synthetic outcome for one
 /// order. The simulator uses these to produce deterministic execution events.
 #[derive(Clone, Debug, PartialEq)]
@@ -145,12 +153,17 @@ impl Simulator {
                 continue;
             }
 
-            if fx.should_fill && fx.qty.0 > 0 && fx.fill_ratio > 0.0 {
-                let fill_qty = Qty(
-                    ((fx.qty.0 as f64) * fx.fill_ratio).round() as i64,
-                );
+            if fx.should_fill && fx.qty.0 > 0 && fx.fill_ratio.is_finite() && fx.fill_ratio > 0.0 {
+                let ratio = fx.fill_ratio.min(1.0);
+                let raw_fill = ((fx.qty.0 as f64) * ratio).round() as i64;
+                if raw_fill <= 0 {
+                    continue;
+                }
+                let fill_qty = Qty(raw_fill);
                 let prev = self.cumulative_fills.get(&fx.order_id).copied().unwrap_or(Qty::ZERO);
-                let cumulative = Qty(prev.0 + fill_qty.0);
+                let Some(cumulative) = prev.checked_add(fill_qty) else {
+                    continue;
+                };
                 self.cumulative_fills.insert(fx.order_id, cumulative);
 
                 let event = ExecutionEvent::Fill {
@@ -363,5 +376,46 @@ mod tests {
             }
             other => panic!("expected Fill, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn non_finite_negative_tiny_and_excess_fill_ratios_are_safe() {
+        let mut sim = Simulator::new(0);
+        assert_eq!(EventClassification::SIMULATION_ONLY.proof().classification(), "SIMULATION_ONLY");
+        for bad_ratio in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.5, 0.0] {
+            let mut fx = fx_full();
+            fx.fill_ratio = bad_ratio;
+            assert!(sim.process_fixtures(&[fx]).is_empty(), "ratio={bad_ratio}");
+        }
+        // Tiny ratio rounding to 0 shares emits no bogus zero-qty fill.
+        let mut tiny = fx_full();
+        tiny.qty = Qty(1);
+        tiny.fill_ratio = 0.1;
+        assert!(sim.process_fixtures(&[tiny]).is_empty());
+
+        // Ratios > 1.0 are clamped to 1.0 so one fixture never over-fills order qty.
+        let mut over = fx_full();
+        over.order_id = 9;
+        over.qty = Qty(25);
+        over.fill_ratio = 2.5;
+        match &sim.process_fixtures(&[over])[0] {
+            ExecutionEvent::Fill { qty, cumulative_qty, classification, .. } => {
+                assert_eq!(*qty, Qty(25));
+                assert_eq!(*cumulative_qty, Qty(25));
+                assert_eq!(classification.proof().classification(), "SIMULATION_ONLY");
+            }
+            other => panic!("expected Fill, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cumulative_fill_overflow_is_guarded_without_panic() {
+        let mut sim = Simulator::new(0);
+        sim.seed_cumulative_fill(55, Qty(i64::MAX));
+        let mut fx = fx_full();
+        fx.order_id = 55;
+        fx.qty = Qty(10);
+        fx.fill_ratio = 1.0;
+        assert!(sim.process_fixtures(&[fx]).is_empty());
     }
 }
