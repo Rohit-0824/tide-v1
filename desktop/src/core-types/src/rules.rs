@@ -2,7 +2,7 @@
 //!
 //! Primary official sources verified 2026-12-22:
 //! - `NSE/CMTR/62174` (dated 2024-05-24): initial price-linked tick-size framework.
-//! - `NSE/CMTR/66133` / Circular Ref. No. `33/2025` (dated 2025-03-13): revised
+//! - `NSE/CMTR/67133` / Circular Ref. No. `33/2025` (dated 2025-03-13): revised
 //!   six-tier equity cash tick-size schedule effective **2025-04-15**.
 //!
 //! Monthly review rule: exchange reviews the closing price on the last trading
@@ -53,7 +53,7 @@ const fn days_in_month(year: u16, month: u8) -> u8 {
     }
 }
 
-/// First trading date of NSE Circular Ref. No. `33/2025` (`NSE/CMTR/66133`).
+/// First trading date of NSE Circular Ref. No. `33/2025` (`NSE/CMTR/67133`).
 pub const NSE_SIX_TIER_EFFECTIVE_DATE: EffectiveDate = EffectiveDate {
     year: 2025,
     month: 4,
@@ -64,7 +64,7 @@ pub const NSE_SIX_TIER_EFFECTIVE_DATE: EffectiveDate = EffectiveDate {
 pub enum NseCashTickRuleVersion {
     /// Pre-2025-04-15 baseline (`NSE/CMTR/62174`, May 24, 2024): ₹0.01 below ₹250, ₹0.05 at/above ₹250.
     Pre2025April15V1,
-    /// Revised six-tier schedule (`NSE/CMTR/66133` / Ref `33/2025`, effective 2025-04-15).
+    /// Revised six-tier schedule (`NSE/CMTR/67133` / Ref `33/2025`, effective 2025-04-15).
     SixTier2025April15V1,
 }
 
@@ -151,7 +151,7 @@ mod tests {
     }
 
     #[test]
-    fn six_tier_boundaries_match_nse_cmtr_66133() {
+    fn six_tier_boundaries_match_nse_cmtr_67133() {
         let d = EffectiveDate::new(2026, 12, 22).unwrap();
         let cases = [
             (24_999, 1),    // ₹249.99 -> ₹0.01
