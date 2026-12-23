@@ -3,8 +3,9 @@
 //! (authorized-but-stale resume rejected), and N-3 (reduce-only buy rejected).
 
 use core_types::{Price, Qty, Side};
+use hft_app::auth::AuthError;
 use hft_app::{
-    AppConfig, ControlCommand, ControlResponse, ControlService, FeedTransportEvent,
+    AppConfig, AppError, ControlCommand, ControlResponse, ControlService, FeedTransportEvent,
     PaperOrderIntent, ReplayCommand, ReplayRegistration, SessionStatus,
 };
 use market_data::replay::ReplaySessionWindow;
@@ -302,26 +303,42 @@ fn feed_fault_suite_stale_future_crossed_gap_disconnect_reconnect_queue_saturati
     assert!(matches!(bridge.step(20_000), Err(PortError::Normalization(_))));
     assert!(bridge.risk_snapshot_at("mock", "TCS", 20_000).is_none());
 
-    // Future-skewed timestamp rejected fail-closed.
+    // Re-establish valid mark before future-skewed timestamp fault so it cannot pass trivially.
     bridge
         .port_mut()
-        .enqueue_event(snapshot("mock", "TCS", Some(6), 90_000, 100_00, 100_10))
+        .enqueue_event(snapshot("mock", "TCS", Some(6), 20_000, 100_00, 100_10))
+        .unwrap();
+    assert!(bridge.step(20_000).unwrap().unwrap().usable_mark_available);
+    assert!(bridge.risk_snapshot_at("mock", "TCS", 20_000).is_some());
+
+    // Future-skewed timestamp rejected fail-closed and clears usable mark.
+    bridge
+        .port_mut()
+        .enqueue_event(snapshot("mock", "TCS", Some(7), 90_000, 100_00, 100_10))
         .unwrap();
     assert!(matches!(bridge.step(20_000), Err(PortError::Normalization(_))));
     assert!(bridge.risk_snapshot_at("mock", "TCS", 20_000).is_none());
 
-    // Crossed book (bid >= ask) rejected fail-closed.
+    // Re-establish valid mark before crossed-book fault so it cannot pass trivially.
     bridge
         .port_mut()
-        .enqueue_event(snapshot("mock", "TCS", Some(7), 20_000, 101_00, 100_00))
+        .enqueue_event(snapshot("mock", "TCS", Some(8), 20_050, 100_00, 100_10))
         .unwrap();
-    assert!(matches!(bridge.step(20_000), Err(PortError::Normalization(_))));
-    assert!(bridge.risk_snapshot_at("mock", "TCS", 20_000).is_none());
+    assert!(bridge.step(20_050).unwrap().unwrap().usable_mark_available);
+    assert!(bridge.risk_snapshot_at("mock", "TCS", 20_050).is_some());
+
+    // Crossed book (bid >= ask) rejected fail-closed and clears usable mark.
+    bridge
+        .port_mut()
+        .enqueue_event(snapshot("mock", "TCS", Some(9), 20_050, 101_00, 100_00))
+        .unwrap();
+    assert!(matches!(bridge.step(20_050), Err(PortError::Normalization(_))));
+    assert!(bridge.risk_snapshot_at("mock", "TCS", 20_050).is_none());
 
     // Disconnect -> reconnect clears cached state until a fresh snapshot arrives.
     bridge
         .port_mut()
-        .enqueue_event(snapshot("mock", "TCS", Some(8), 20_100, 100_00, 100_10))
+        .enqueue_event(snapshot("mock", "TCS", Some(10), 20_100, 100_00, 100_10))
         .unwrap();
     assert!(bridge.step(20_100).unwrap().unwrap().usable_mark_available);
     bridge.port_mut().inject_disconnect("dropped", 20_200);
@@ -334,12 +351,14 @@ fn feed_fault_suite_stale_future_crossed_gap_disconnect_reconnect_queue_saturati
     assert!(bridge.risk_snapshot_at("mock", "TCS", 20_300).is_none());
     bridge
         .port_mut()
-        .enqueue_event(snapshot("mock", "TCS", Some(9), 20_400, 100_00, 100_10))
+        .enqueue_event(snapshot("mock", "TCS", Some(11), 20_400, 100_00, 100_10))
         .unwrap();
     assert!(bridge.step(20_400).unwrap().unwrap().usable_mark_available);
     assert!(bridge.risk_snapshot_at("mock", "TCS", 20_400).is_some());
 
-    // Replay tape gap_before increments gap counter and fails closed on matching.
+    // Replay tape gap detection increments gap counter (ControlService has no
+    // order-entry command during Idle replay; OMS gap-suppression with resting
+    // orders is verified in oms::tests::v6_13_replay_acceptance).
     let (dir, _cfg, mut svc) = setup_service("gap-fault");
     let gap_csv = b"now_ms,source_ms,bid_p,ask_p,bid_qty,ask_qty\n100,95,10000,10010,5,5\n1500,1495,10020,10030,5,5\n";
     let tape = dir.join("gap.csv");
@@ -391,20 +410,40 @@ fn durable_emergency_halt_across_restart_unauthorized_resume_b4_and_n3() {
         qty: Qty(1),
         reduce_only: true,
     };
-    assert!(svc
+    let n3_err = svc
         .supervisor_tick(1_050, 0, &|| true, &[bad_reduce_only_buy])
-        .is_err());
+        .unwrap_err();
+    assert!(
+        matches!(n3_err, AppError::InvalidTransition(ref msg) if msg.contains("reduce-only")),
+        "unexpected N-3 error: {n3_err:?}"
+    );
+    let ControlResponse::Snapshot(after_n3) = svc
+        .handle_command_now(ControlCommand::ReadAccountSnapshot)
+        .unwrap()
+    else {
+        panic!("expected snapshot after N-3 rejection");
+    };
+    assert_eq!(after_n3.reserved_funds, Some(core_types::Money::ZERO));
+    assert!(after_n3.positions.is_empty());
 
     // Push past stale threshold -> auto-pauses.
     let stale_tick = svc.supervisor_tick(10_000, 0, &|| true, &[]).unwrap();
     assert!(stale_tick.auto_paused);
     assert_eq!(stale_tick.session_status, SessionStatus::Paused);
 
-    // Unauthorized resume rejected.
-    assert!(svc.supervisor_resume(10_100, &|| false, true).is_err());
+    // Unauthorized resume rejected specifically with AuthError::Failed.
+    let unauth_err = svc.supervisor_resume(10_100, &|| false, true).unwrap_err();
+    assert!(
+        matches!(unauth_err, AppError::Auth(AuthError::Failed)),
+        "unexpected unauth error: {unauth_err:?}"
+    );
 
     // B-4 closure: authorized resume while feed is STILL stale must still fail closed.
-    assert!(svc.supervisor_resume(10_200, &|| true, true).is_err());
+    let stale_err = svc.supervisor_resume(10_200, &|| true, true).unwrap_err();
+    assert!(
+        matches!(stale_err, AppError::InvalidTransition(ref msg) if msg.contains("not ready or stale")),
+        "unexpected B-4 stale error: {stale_err:?}"
+    );
 
     // Fresh snapshot + explicit valid authorization restores resume.
     svc.handle_command(
@@ -429,7 +468,12 @@ fn durable_emergency_halt_across_restart_unauthorized_resume_b4_and_n3() {
         panic!("expected recovered snapshot");
     };
     assert!(snap.emergency_lock);
-    assert!(reopened.supervisor_resume(11_000, &|| true, false).is_err());
+    // require_supervisor_readiness checks emergency_clear before session Paused state.
+    let lock_err = reopened.supervisor_resume(11_000, &|| true, false).unwrap_err();
+    assert!(
+        matches!(lock_err, AppError::EmergencyLock),
+        "unexpected reopened lock error: {lock_err:?}"
+    );
 
     drop(reopened);
     let _ = std::fs::remove_dir_all(dir);

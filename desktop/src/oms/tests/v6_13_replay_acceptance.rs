@@ -16,7 +16,7 @@ use market_data::{
     SourceClass, SourceEvent, StreamId,
 };
 use oms::{OmsError, OrderManager, OrderState, ReplayCohortInput};
-use risk_engine::{RiskConfig, SessionStatus};
+use risk_engine::{MarketDataSnapshot, RiskConfig, SessionStatus};
 use simulator::broker::{
     BrokerAuthContract, BrokerError, BrokerOrderRequest, BrokerOrderType, BrokerPort,
     MockBrokerServer, MockOrderBehavior,
@@ -59,7 +59,7 @@ fn risk_config(capital: Money, session_id: u64) -> RiskConfig {
         stale_data_threshold_ms: 5_000,
         max_order_rate_per_sec: 1_000,
         live_trading_enabled: false,
-        session_id,
+        session_id: u128::from(session_id),
     }
 }
 
@@ -144,16 +144,22 @@ struct CanonicalDigest {
     total_reserved: Money,
     held_reliance: Qty,
     sellable_reliance: Qty,
+    persisted_fill_count: usize,
     orders: Vec<(u64, OrderState, Qty, Money)>,
 }
 
 fn snapshot_digest(oms: &OrderManager, symbol: &str) -> CanonicalDigest {
+    let persisted_fill_count = oms
+        .journal()
+        .map(|j| j.load_fills().unwrap().len())
+        .unwrap_or(0);
     CanonicalDigest {
         cash: oms.ledger().cash_balance,
         realized_pnl: oms.ledger().realized_pnl,
         total_reserved: oms.total_reserved(),
         held_reliance: oms.ledger().held_quantity(symbol),
         sellable_reliance: oms.sellable_quantity(symbol),
+        persisted_fill_count,
         orders: oms
             .orders_sorted()
             .into_iter()
@@ -214,7 +220,10 @@ fn scenario_a_sell_reservation_partial_fill_timeout_restart_completion_and_dup_e
         assert_inventory(&oms, "RELIANCE", 85, 25, 60);
         assert_eq!(oms.get_order(o1).unwrap().state, OrderState::PartiallyFilled);
 
-        // Pair ambiguous timeout via MockBrokerServer: order remains unresolved at 85/25/60.
+        // Companion standalone BrokerPort timeout/reconciliation contract:
+        // BrokerPort is not yet wired into OrderManager production paths; verify
+        // timeout returns BrokerError::Timeout without fabricating fills while
+        // the OMS order independently stays unresolved at 85/25/60.
         let auth = BrokerAuthContract {
             provider_id: "mock-v6-13".into(),
             session_expiry_ms: 100_000,
@@ -223,7 +232,7 @@ fn scenario_a_sell_reservation_partial_fill_timeout_restart_completion_and_dup_e
         };
         let mut broker = MockBrokerServer::new(auth, 10, 10);
         broker.connect(1_000).unwrap();
-        broker.script_order("o1-timeout", MockOrderBehavior::Timeout);
+        broker.script_order("o1-timeout", MockOrderBehavior::TimeoutAfterAccept);
         let timeout_err = broker
             .submit_order(
                 BrokerOrderRequest {
@@ -239,7 +248,9 @@ fn scenario_a_sell_reservation_partial_fill_timeout_restart_completion_and_dup_e
                 1_100,
             )
             .unwrap_err();
-        assert_eq!(timeout_err, BrokerError::Timeout);
+        assert_eq!(timeout_err, BrokerError::Timeout("o1-timeout".into()));
+        let broker_reconcile = broker.reconcile(1_200).unwrap();
+        assert!(broker_reconcile.fills.is_empty());
         assert_inventory(&oms, "RELIANCE", 85, 25, 60);
         assert_eq!(oms.get_order(o1).unwrap().state, OrderState::PartiallyFilled);
 
@@ -257,8 +268,9 @@ fn scenario_a_sell_reservation_partial_fill_timeout_restart_completion_and_dup_e
     let rec_fills = recovered.journal().unwrap().load_fills().unwrap();
     assert!(rec_fills.iter().any(|f| f.id == e1_fill_id && f.order_id == o1));
 
-    // Re-applying E1 after restart is a strict no-op.
+    // Re-applying E1 after restart is a strict no-op (zero cash, inventory, or fill-count drift).
     let cash_before_dup_e1 = recovered.ledger().cash_balance;
+    let fill_count_before_dup_e1 = recovered.journal().unwrap().load_fills().unwrap().len();
     recovered
         .process_simulation_events(
             &[ExecutionEvent::Fill {
@@ -276,6 +288,10 @@ fn scenario_a_sell_reservation_partial_fill_timeout_restart_completion_and_dup_e
         .unwrap();
     assert_inventory(&recovered, "RELIANCE", 85, 25, 60);
     assert_eq!(recovered.ledger().cash_balance, cash_before_dup_e1);
+    assert_eq!(
+        recovered.journal().unwrap().load_fills().unwrap().len(),
+        fill_count_before_dup_e1
+    );
 
     // Apply E2 for remaining 25 shares (cumulative 40) -> 60/0/60, Filled.
     recovered
@@ -431,7 +447,7 @@ fn cash_conservation_legacy_fee_oracle_5_000_600() {
 
 #[test]
 fn research_fee_drag_loss_oracle_nse_intraday() {
-    // Research scenario arithmetic from Tide-V6-GitHub-Kit data/scenarios.json:
+    // Static arithmetic cross-check for Tide-V6-GitHub-Kit data/scenarios.json lab-example:
     let scenario_gross = Money(1_080);
     let scenario_fees = Money(3_613);
     assert_eq!(scenario_gross.checked_sub(scenario_fees), Some(Money(-2_533)));
@@ -550,7 +566,12 @@ fn invalid_orders_reduce_only_bounds_and_market_price_rejection() {
     let (n, b) = norm("RELIANCE", 99_99, 100_01, 1_000);
     seed_long(&mut oms, "ro-seed", "RELIANCE", Price(100_00), Qty(20), &n, &b, 1, 1_000);
     oms.engage_emergency_lock().unwrap();
-    let md = n.risk_snapshot_at("s1", "RELIANCE", 1_000).unwrap();
+    let md = MarketDataSnapshot {
+        instrument_id: "RELIANCE".into(),
+        bid: Price(99_99),
+        ask: Price(100_01),
+        timestamp_ms: 1_000,
+    };
     let err = oms
         .submit_reduce_only_exit("ro-too-big", "RELIANCE".into(), Price(100_00), Qty(21), Some(&md), 10, 1_000)
         .unwrap_err();
@@ -629,7 +650,8 @@ fn replay_cohort_determinism_restart_parity_causality_and_idempotency() {
             .unwrap();
         assert_eq!(out1.fills_committed, 1);
         assert!(!out1.already_committed);
-        // Duplicate (run_id, cohort_seq) is a strict no-op.
+        let after_seq1_before_dup = snapshot_digest(&oms, "RELIANCE");
+        // Duplicate (run_id, cohort_seq) is a strict no-op with identical canonical digest.
         let dup = oms
             .match_replay_cohort(&ReplayCohortInput {
                 run_id: 1,
@@ -650,6 +672,29 @@ fn replay_cohort_determinism_restart_parity_causality_and_idempotency() {
         assert_eq!(dup.fills_committed, 0);
 
         let after_seq1 = snapshot_digest(&oms, "RELIANCE");
+        assert_eq!(after_seq1, after_seq1_before_dup);
+
+        // Gapped/invalid cohort (market_invalid: true) must fail closed with zero fills
+        // and leave resting orders and canonical digest untouched.
+        let gapped = oms
+            .match_replay_cohort(&ReplayCohortInput {
+                run_id: 1,
+                cohort_seq: 2,
+                dataset_sha256: &digest_hex,
+                receive_ms: 1_500,
+                now_ns: 1_500_000,
+                symbol: "RELIANCE",
+                best_bid: None,
+                best_ask: Some(DepthLevel { price: Price(99_00), qty: Qty(50) }),
+                allow_entries: true,
+                allow_exits: true,
+                market_invalid: true,
+                max_eligible_order_id: None,
+            })
+            .unwrap();
+        assert!(!gapped.already_committed);
+        assert_eq!(gapped.fills_committed, 0);
+        assert_eq!(snapshot_digest(&oms, "RELIANCE"), after_seq1);
 
         oms.match_replay_cohort(&ReplayCohortInput {
             run_id: 1,

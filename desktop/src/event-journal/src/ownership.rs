@@ -372,6 +372,6 @@ mod tests {
     fn reject_unsafe_location_handles_multibyte_utf8_at_byte_8_without_panic() {
         // 'é' is 2 bytes (0xC3 0xA9), so byte index 8 lands inside a scalar.
         let path = Path::new("abcdefg\u{00E9}h/journal.sqlite");
-        let _ = reject_unsafe_location(path);
+        assert!(reject_unsafe_location(path).is_ok());
     }
 }

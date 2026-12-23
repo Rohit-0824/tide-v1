@@ -273,6 +273,8 @@ impl ControlService {
                 auto_paused = true;
             }
             // Under emergency lock, ONLY bounded reduce-only sell exits are permitted.
+            // Invalid non-sell reduce-only intents are intentionally skipped (not
+            // returned as Err) so valid subsequent sell exits in the same batch still execute.
             for intent in intents {
                 if intent.reduce_only && intent.side == Side::Sell {
                     self.submit_reduce_only_exit(
