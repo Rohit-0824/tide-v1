@@ -2,7 +2,7 @@
   "schema": 2,
   "program": "TIDE_V6",
   "updated": "2026-12-23",
-  "baseline_main": "38bddb447be36f71b54e40384790f2de819fcdeb",
+  "baseline_main": "b0adc7a01bb1ef307c8bd3cf6acfb053da562532",
   "active_branch": "main",
   "missions": [
     {
@@ -277,7 +277,7 @@
       "id": "V6-13",
       "wave": "C",
       "title": "Deterministic replay and matching",
-      "stage": "NEXT_UNBLOCKED",
+      "stage": "CLOUD_VERIFIED_MERGED",
       "depends_on": [
         "V6-07",
         "V6-12"
@@ -292,16 +292,17 @@
         "DR28"
       ],
       "owner_zone": "A/C",
-      "notes": "T08 verified in cloud; owner native replay and dual-clock checks pending.",
-      "implementation_status": "PLANNED",
-      "cloud_verification": "NOT_RUN",
-      "native_verification": "NOT_RUN"
+      "notes": "T08 verified in cloud; owner native replay and dual-clock checks pending. [Merged via PR #30 at b0adc7a0; Goldfish 3c776faf CLEAN; BrokerPort wiring deferred to V6-37; Idle replay order-entry unwired]",
+      "implementation_status": "MERGED_TO_MAIN",
+      "cloud_verification": "PASS (run 51376347407: 464/464 unique 9-crate + build + 0 target-resolved RustSec at a9fbe9a8 -> main b0adc7a0; true OS-process abrupt-kill restart Paths A/B verified)",
+      "native_verification": "NOT_RUN",
+      "operational_qualification": "NOT_APPLICABLE_SIMULATION_ONLY"
     },
     {
       "id": "V6-14",
       "wave": "C",
       "title": "Simulator calibration",
-      "stage": "CLOUD_VERIFIED",
+      "stage": "NEXT_UNBLOCKED",
       "depends_on": [
         "V6-13"
       ],
@@ -312,7 +313,8 @@
         "DR28"
       ],
       "owner_zone": "C",
-      "notes": "Add Conservative/Baseline/Stress profiles + queue-uncertainty disclosures."
+      "notes": "Add Conservative/Baseline/Stress profiles + queue-uncertainty disclosures. [Prior CLOUD_VERIFIED label covered fixture simulator only; Baseline/Conservative/Stressed profiles, FidelityTier, L2 queue models & comparison report pending implementation]",
+      "implementation_status": "PARTIAL_PRIOR_SCOPE"
     },
     {
       "id": "V6-15",
@@ -1052,6 +1054,119 @@
         "title": "Extended controlled change & rollback proposal",
         "status": "DEFERRED_OUTSIDE_BASELINE"
       }
-    ]
+    ],
+    "provisional_dr96_dr105_dispositions": {
+      "source": "E:\\Tide-Workspace\\Research\\Tide-V6-DR96-DR105.txt (161,931 bytes, SHA-256 46283d72f59026d5b195c149edc3e871a9002af737b08f505eb7265d99b74fb9)",
+      "policy": "Mapped onto existing 47 baseline missions (V6-00..V6-46). Zero duplicate baseline missions activated.",
+      "items": [
+        {
+          "id": "V6-AUDIT-00",
+          "disposition": "COMPLETED_RECONCILIATION_GATE",
+          "maps_to": [
+            "V6-02",
+            "V6-03",
+            "V6-04",
+            "V6-29"
+          ]
+        },
+        {
+          "id": "V6-53",
+          "disposition": "ADDITIONAL_TASKS_UNDER_EXISTING",
+          "maps_to": [
+            "V6-10",
+            "V6-11",
+            "V6-12",
+            "V6-39"
+          ]
+        },
+        {
+          "id": "V6-54",
+          "disposition": "ADDITIONAL_TASKS_UNDER_EXISTING",
+          "maps_to": [
+            "V6-35",
+            "V6-05"
+          ]
+        },
+        {
+          "id": "V6-55",
+          "disposition": "ADDITIONAL_ACCEPTANCE_CRITERIA",
+          "maps_to": [
+            "V6-06",
+            "V6-07",
+            "V6-09",
+            "V6-35"
+          ]
+        },
+        {
+          "id": "V6-56",
+          "disposition": "ADDITIONAL_TASKS_UNDER_EXISTING",
+          "maps_to": [
+            "V6-14",
+            "V6-35",
+            "V6-43"
+          ]
+        },
+        {
+          "id": "V6-57",
+          "disposition": "PARTIAL_OVERLAP_DEFERRED_ITEMS",
+          "maps_to": [
+            "V6-09",
+            "V6-29",
+            "V6-37"
+          ]
+        },
+        {
+          "id": "V6-58",
+          "disposition": "ADDITIONAL_TASKS_UNDER_EXISTING",
+          "maps_to": [
+            "V6-04",
+            "V6-29"
+          ]
+        },
+        {
+          "id": "V6-59",
+          "disposition": "ADDITIONAL_TASKS_UNDER_EXISTING",
+          "maps_to": [
+            "V6-16",
+            "V6-17",
+            "V6-18",
+            "V6-44"
+          ]
+        },
+        {
+          "id": "V6-60",
+          "disposition": "ADDITIONAL_TASKS_UNDER_EXISTING",
+          "maps_to": [
+            "V6-20",
+            "V6-21",
+            "V6-42"
+          ]
+        },
+        {
+          "id": "V6-61",
+          "disposition": "ADDITIONAL_TASKS_UNDER_EXISTING",
+          "maps_to": [
+            "V6-22",
+            "V6-23",
+            "V6-24",
+            "V6-25",
+            "V6-26",
+            "V6-27",
+            "V6-28",
+            "V6-45"
+          ]
+        },
+        {
+          "id": "V6-62",
+          "disposition": "ADDITIONAL_TASKS_UNDER_EXISTING",
+          "maps_to": [
+            "V6-32",
+            "V6-33",
+            "V6-34",
+            "V6-46"
+          ]
+        }
+      ]
+    }
   }
 }

@@ -8,7 +8,8 @@
     "phase_3": "https://share.gemini.google/6vJHzs4Asj7j (consolidated inside Tide_Master_Research_DR01-DR80.zip)",
     "phase_4": "Tide_Master_Research_DR01-DR80.zip (DR55-DR80)",
     "phase_5": "https://share.gemini.google/1Q1hz0kCjm0f (UNAVAILABLE)",
-    "phase_5_kit": "E:\\Tide-Workspace\\Research\\Tide-V6-GitHub-Kit.zip (SHA-256 d82ac02ff9abc94bd496f30736e7a9f0febaeff7a6c2046959de80979e922fe0)"
+    "phase_5_kit": "E:\\Tide-Workspace\\Research\\Tide-V6-GitHub-Kit.zip (SHA-256 d82ac02ff9abc94bd496f30736e7a9f0febaeff7a6c2046959de80979e922fe0)",
+    "phase_6_dr96_dr105": "E:\\Tide-Workspace\\Research\\Tide-V6-DR96-DR105.txt (161,931 bytes, SHA-256 46283d72f59026d5b195c149edc3e871a9002af737b08f505eb7265d99b74fb9)"
   },
   "epistemic_note": "Advisory inputs only. Standalone Phase 1 DOM bodies for DR03, DR08, and DR09 did not render in the shared page; regulatory/circular/tariff/API claims remain REQUIRES_VERIFICATION against primary official sources.",
   "requirements": [
@@ -1920,9 +1921,219 @@
       "mission": "V6-02",
       "resource_implications": "Must preserve 8 GB RAM budget and free-tier CI.",
       "decision": "PROPOSED_EXTENSION"
+    },
+    {
+      "id": "DR96",
+      "phase": "Phase 6 (DR96-DR105 Implementation Readiness Programme)",
+      "source": "E:\\Tide-Workspace\\Research\\Tide-V6-DR96-DR105.txt (SHA-256 46283d72f59026d5b195c149edc3e871a9002af737b08f505eb7265d99b74fb9)",
+      "evidence_quality": "RESEARCH_PROPOSAL_PRIMARY_CITED",
+      "verified_finding": "Authorized Indian market data (Upstox v3 + UDiFF EOD; reject Zerodha warehousing/paper) (advisory; policy thresholds like DSR/PBO/mutation rate require explicit owner approval).",
+      "proposed_capability": "Authorized Indian market data (Upstox v3 + UDiFF EOD; reject Zerodha warehousing/paper)",
+      "existing_implementation": "Reconciled in docs/v6/DR96_DR105_RECONCILIATION.md.",
+      "missing_implementation": "Scoped onto existing baseline mission(s): V6-10, V6-11, V6-12, V6-39.",
+      "module": "market-data",
+      "dependencies": [
+        "V6-10",
+        "V6-11",
+        "V6-12",
+        "V6-39"
+      ],
+      "acceptance_criteria": "Verified per owning baseline mission acceptance without weakening SIMULATION_ONLY or 8 GB RAM limits.",
+      "mission": "V6-10, V6-11, V6-12, V6-39",
+      "resource_implications": "Free-tier \u20b90 baseline; 8 GB Windows RAM ceiling.",
+      "decision": "ADAPT_INTO_EXISTING_BASELINE"
+    },
+    {
+      "id": "DR97",
+      "phase": "Phase 6 (DR96-DR105 Implementation Readiness Programme)",
+      "source": "E:\\Tide-Workspace\\Research\\Tide-V6-DR96-DR105.txt (SHA-256 46283d72f59026d5b195c149edc3e871a9002af737b08f505eb7265d99b74fb9)",
+      "evidence_quality": "RESEARCH_PROPOSAL_PRIMARY_CITED",
+      "verified_finding": "High-fidelity event-driven simulator, FidelityTier, L2 queue models, CAS/VWAP expiry & 3 stress profiles (advisory; policy thresholds like DSR/PBO/mutation rate require explicit owner approval).",
+      "proposed_capability": "High-fidelity event-driven simulator, FidelityTier, L2 queue models, CAS/VWAP expiry & 3 stress profiles",
+      "existing_implementation": "Reconciled in docs/v6/DR96_DR105_RECONCILIATION.md.",
+      "missing_implementation": "Scoped onto existing baseline mission(s): V6-13, V6-14, V6-35, V6-36, V6-43.",
+      "module": "simulator",
+      "dependencies": [
+        "V6-13",
+        "V6-14",
+        "V6-35",
+        "V6-36",
+        "V6-43"
+      ],
+      "acceptance_criteria": "Verified per owning baseline mission acceptance without weakening SIMULATION_ONLY or 8 GB RAM limits.",
+      "mission": "V6-13, V6-14, V6-35, V6-36, V6-43",
+      "resource_implications": "Free-tier \u20b90 baseline; 8 GB Windows RAM ceiling.",
+      "decision": "ADAPT_INTO_EXISTING_BASELINE"
+    },
+    {
+      "id": "DR98",
+      "phase": "Phase 6 (DR96-DR105 Implementation Readiness Programme)",
+      "source": "E:\\Tide-Workspace\\Research\\Tide-V6-DR96-DR105.txt (SHA-256 46283d72f59026d5b195c149edc3e871a9002af737b08f505eb7265d99b74fb9)",
+      "evidence_quality": "RESEARCH_PROPOSAL_PRIMARY_CITED",
+      "verified_finding": "Effective-dated Indian fee engine (2026 STT/NSE, 2027 BSE), double-entry ledger & FIFO corporate actions (O1-O6) (advisory; policy thresholds like DSR/PBO/mutation rate require explicit owner approval).",
+      "proposed_capability": "Effective-dated Indian fee engine (2026 STT/NSE, 2027 BSE), double-entry ledger & FIFO corporate actions (O1-O6)",
+      "existing_implementation": "Reconciled in docs/v6/DR96_DR105_RECONCILIATION.md.",
+      "missing_implementation": "Scoped onto existing baseline mission(s): V6-05, V6-06, V6-07, V6-09, V6-35.",
+      "module": "core-types/oms",
+      "dependencies": [
+        "V6-05",
+        "V6-06",
+        "V6-07",
+        "V6-09",
+        "V6-35"
+      ],
+      "acceptance_criteria": "Verified per owning baseline mission acceptance without weakening SIMULATION_ONLY or 8 GB RAM limits.",
+      "mission": "V6-05, V6-06, V6-07, V6-09, V6-35",
+      "resource_implications": "Free-tier \u20b90 baseline; 8 GB Windows RAM ceiling.",
+      "decision": "ADAPT_INTO_EXISTING_BASELINE"
+    },
+    {
+      "id": "DR99",
+      "phase": "Phase 6 (DR96-DR105 Implementation Readiness Programme)",
+      "source": "E:\\Tide-Workspace\\Research\\Tide-V6-DR96-DR105.txt (SHA-256 46283d72f59026d5b195c149edc3e871a9002af737b08f505eb7265d99b74fb9)",
+      "evidence_quality": "RESEARCH_PROPOSAL_PRIMARY_CITED",
+      "verified_finding": "9-crate modular monolith mapping 26 responsibilities, SQLite single-writer lock & advisory checks (advisory; policy thresholds like DSR/PBO/mutation rate require explicit owner approval).",
+      "proposed_capability": "9-crate modular monolith mapping 26 responsibilities, SQLite single-writer lock & advisory checks",
+      "existing_implementation": "Reconciled in docs/v6/DR96_DR105_RECONCILIATION.md.",
+      "missing_implementation": "Scoped onto existing baseline mission(s): V6-02, V6-03, V6-29.",
+      "module": "architecture",
+      "dependencies": [
+        "V6-02",
+        "V6-03",
+        "V6-29"
+      ],
+      "acceptance_criteria": "Verified per owning baseline mission acceptance without weakening SIMULATION_ONLY or 8 GB RAM limits.",
+      "mission": "V6-02, V6-03, V6-29",
+      "resource_implications": "Free-tier \u20b90 baseline; 8 GB Windows RAM ceiling.",
+      "decision": "ADAPT_INTO_EXISTING_BASELINE"
+    },
+    {
+      "id": "DR100",
+      "phase": "Phase 6 (DR96-DR105 Implementation Readiness Programme)",
+      "source": "E:\\Tide-Workspace\\Research\\Tide-V6-DR96-DR105.txt (SHA-256 46283d72f59026d5b195c149edc3e871a9002af737b08f505eb7265d99b74fb9)",
+      "evidence_quality": "RESEARCH_PROPOSAL_PRIMARY_CITED",
+      "verified_finding": "8 GB RAM AI sandbox (Zero-AI default, cloud PydanticAI, <=4B local llama.cpp, numeric verification wall) (advisory; policy thresholds like DSR/PBO/mutation rate require explicit owner approval).",
+      "proposed_capability": "8 GB RAM AI sandbox (Zero-AI default, cloud PydanticAI, <=4B local llama.cpp, numeric verification wall)",
+      "existing_implementation": "Reconciled in docs/v6/DR96_DR105_RECONCILIATION.md.",
+      "missing_implementation": "Scoped onto existing baseline mission(s): V6-20, V6-21, V6-42.",
+      "module": "ai-sandbox",
+      "dependencies": [
+        "V6-20",
+        "V6-21",
+        "V6-42"
+      ],
+      "acceptance_criteria": "Verified per owning baseline mission acceptance without weakening SIMULATION_ONLY or 8 GB RAM limits.",
+      "mission": "V6-20, V6-21, V6-42",
+      "resource_implications": "Free-tier \u20b90 baseline; 8 GB Windows RAM ceiling.",
+      "decision": "ADAPT_INTO_EXISTING_BASELINE"
+    },
+    {
+      "id": "DR101",
+      "phase": "Phase 6 (DR96-DR105 Implementation Readiness Programme)",
+      "source": "E:\\Tide-Workspace\\Research\\Tide-V6-DR96-DR105.txt (SHA-256 46283d72f59026d5b195c149edc3e871a9002af737b08f505eb7265d99b74fb9)",
+      "evidence_quality": "RESEARCH_PROPOSAL_PRIMARY_CITED",
+      "verified_finding": "Out-of-core quant validation (PIT ISIN universe, DuckDB/Polars, configurable DSR/CPCV/PBO, drift) (advisory; policy thresholds like DSR/PBO/mutation rate require explicit owner approval).",
+      "proposed_capability": "Out-of-core quant validation (PIT ISIN universe, DuckDB/Polars, configurable DSR/CPCV/PBO, drift)",
+      "existing_implementation": "Reconciled in docs/v6/DR96_DR105_RECONCILIATION.md.",
+      "missing_implementation": "Scoped onto existing baseline mission(s): V6-16, V6-17, V6-18, V6-44.",
+      "module": "lab/python",
+      "dependencies": [
+        "V6-16",
+        "V6-17",
+        "V6-18",
+        "V6-44"
+      ],
+      "acceptance_criteria": "Verified per owning baseline mission acceptance without weakening SIMULATION_ONLY or 8 GB RAM limits.",
+      "mission": "V6-16, V6-17, V6-18, V6-44",
+      "resource_implications": "Free-tier \u20b90 baseline; 8 GB Windows RAM ceiling.",
+      "decision": "ADAPT_INTO_EXISTING_BASELINE"
+    },
+    {
+      "id": "DR102",
+      "phase": "Phase 6 (DR96-DR105 Implementation Readiness Programme)",
+      "source": "E:\\Tide-Workspace\\Research\\Tide-V6-DR96-DR105.txt (SHA-256 46283d72f59026d5b195c149edc3e871a9002af737b08f505eb7265d99b74fb9)",
+      "evidence_quality": "RESEARCH_PROPOSAL_PRIMARY_CITED",
+      "verified_finding": "5-layer verification, supply-chain security (cargo-deny, zizmor, gitleaks>=8.30.1), Windows Credential Manager & crash recovery (advisory; policy thresholds like DSR/PBO/mutation rate require explicit owner approval).",
+      "proposed_capability": "5-layer verification, supply-chain security (cargo-deny, zizmor, gitleaks>=8.30.1), Windows Credential Manager & crash recovery",
+      "existing_implementation": "Reconciled in docs/v6/DR96_DR105_RECONCILIATION.md.",
+      "missing_implementation": "Scoped onto existing baseline mission(s): V6-04, V6-29, V6-31, V6-33, V6-37.",
+      "module": "ci/security",
+      "dependencies": [
+        "V6-04",
+        "V6-29",
+        "V6-31",
+        "V6-33",
+        "V6-37"
+      ],
+      "acceptance_criteria": "Verified per owning baseline mission acceptance without weakening SIMULATION_ONLY or 8 GB RAM limits.",
+      "mission": "V6-04, V6-29, V6-31, V6-33, V6-37",
+      "resource_implications": "Free-tier \u20b90 baseline; 8 GB Windows RAM ceiling.",
+      "decision": "ADAPT_INTO_EXISTING_BASELINE"
+    },
+    {
+      "id": "DR103",
+      "phase": "Phase 6 (DR96-DR105 Implementation Readiness Programme)",
+      "source": "E:\\Tide-Workspace\\Research\\Tide-V6-DR96-DR105.txt (SHA-256 46283d72f59026d5b195c149edc3e871a9002af737b08f505eb7265d99b74fb9)",
+      "evidence_quality": "RESEARCH_PROPOSAL_PRIMARY_CITED",
+      "verified_finding": "Lean Antigravity agent tooling (rtk, superpowers, read-only github-mcp-server, selective EGM) (advisory; policy thresholds like DSR/PBO/mutation rate require explicit owner approval).",
+      "proposed_capability": "Lean Antigravity agent tooling (rtk, superpowers, read-only github-mcp-server, selective EGM)",
+      "existing_implementation": "Reconciled in docs/v6/DR96_DR105_RECONCILIATION.md.",
+      "missing_implementation": "Scoped onto existing baseline mission(s): V6-01, V6-04, V6-29.",
+      "module": "agent-tooling",
+      "dependencies": [
+        "V6-01",
+        "V6-04",
+        "V6-29"
+      ],
+      "acceptance_criteria": "Verified per owning baseline mission acceptance without weakening SIMULATION_ONLY or 8 GB RAM limits.",
+      "mission": "V6-01, V6-04, V6-29",
+      "resource_implications": "Free-tier \u20b90 baseline; 8 GB Windows RAM ceiling.",
+      "decision": "ADAPT_INTO_EXISTING_BASELINE"
+    },
+    {
+      "id": "DR104",
+      "phase": "Phase 6 (DR96-DR105 Implementation Readiness Programme)",
+      "source": "E:\\Tide-Workspace\\Research\\Tide-V6-DR96-DR105.txt (SHA-256 46283d72f59026d5b195c149edc3e871a9002af737b08f505eb7265d99b74fb9)",
+      "evidence_quality": "RESEARCH_PROPOSAL_PRIMARY_CITED",
+      "verified_finding": "Stitch 22-screen reconciliation, eframe wgpu+glow fallback, LTTB downsampling, virtualized tables & serialized egui_kittest (advisory; policy thresholds like DSR/PBO/mutation rate require explicit owner approval).",
+      "proposed_capability": "Stitch 22-screen reconciliation, eframe wgpu+glow fallback, LTTB downsampling, virtualized tables & serialized egui_kittest",
+      "existing_implementation": "Reconciled in docs/v6/DR96_DR105_RECONCILIATION.md.",
+      "missing_implementation": "Scoped onto existing baseline mission(s): V6-22..V6-28, V6-30, V6-33, V6-45.",
+      "module": "desktop-ui",
+      "dependencies": [
+        "V6-22..V6-28",
+        "V6-30",
+        "V6-33",
+        "V6-45"
+      ],
+      "acceptance_criteria": "Verified per owning baseline mission acceptance without weakening SIMULATION_ONLY or 8 GB RAM limits.",
+      "mission": "V6-22..V6-28, V6-30, V6-33, V6-45",
+      "resource_implications": "Free-tier \u20b90 baseline; 8 GB Windows RAM ceiling.",
+      "decision": "ADAPT_INTO_EXISTING_BASELINE"
+    },
+    {
+      "id": "DR105",
+      "phase": "Phase 6 (DR96-DR105 Implementation Readiness Programme)",
+      "source": "E:\\Tide-Workspace\\Research\\Tide-V6-DR96-DR105.txt (SHA-256 46283d72f59026d5b195c149edc3e871a9002af737b08f505eb7265d99b74fb9)",
+      "evidence_quality": "RESEARCH_PROPOSAL_PRIMARY_CITED",
+      "verified_finding": "Maintainability, rusqlite_migration, VACUUM INTO, MADR 4.0 ADRs, cargo-auditable/dist & SLSA attestations (advisory; policy thresholds like DSR/PBO/mutation rate require explicit owner approval).",
+      "proposed_capability": "Maintainability, rusqlite_migration, VACUUM INTO, MADR 4.0 ADRs, cargo-auditable/dist & SLSA attestations",
+      "existing_implementation": "Reconciled in docs/v6/DR96_DR105_RECONCILIATION.md.",
+      "missing_implementation": "Scoped onto existing baseline mission(s): V6-09, V6-32, V6-34, V6-46.",
+      "module": "release/ops",
+      "dependencies": [
+        "V6-09",
+        "V6-32",
+        "V6-34",
+        "V6-46"
+      ],
+      "acceptance_criteria": "Verified per owning baseline mission acceptance without weakening SIMULATION_ONLY or 8 GB RAM limits.",
+      "mission": "V6-09, V6-32, V6-34, V6-46",
+      "resource_implications": "Free-tier \u20b90 baseline; 8 GB Windows RAM ceiling.",
+      "decision": "ADAPT_INTO_EXISTING_BASELINE"
     }
   ],
-  "total_records": 95,
+  "total_records": 105,
   "dr01_dr80_archive": {
     "local_zip": "E:\\Tide-Workspace\\Research\\Tide_Master_Research_DR01-DR80.zip",
     "local_extracted": "E:\\Tide-Workspace\\Research\\DR01-DR80-20261222\\Tide_Master_Research",
@@ -1934,5 +2145,6 @@
     "tick_size": "NSE/CMTR/67133 (corrects earlier doc typo NSE/CMTR/66133; https://nsearchives.nseindia.com/content/circulars/CMTR67133.pdf)",
     "closing_auction_session": "NSE/CMTR/77754 (3 Dec 2026 implementation notice, CMTR77754.pdf) alongside NSE/CMTR/77355 (detailed modalities)",
     "bse_transaction_charges": "BSE 20261217-21 (cash group A, eff. 1 Jan 2027, INR 300 per INR 1 crore/side) vs 20261217-22 (derivatives \u2014 never cross-apply)"
-  }
+  },
+  "dr96_dr105_status": "RECONCILED_EXACT_SOURCE_FILE"
 }

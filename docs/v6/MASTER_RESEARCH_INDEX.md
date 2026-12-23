@@ -1,4 +1,4 @@
-# Master Research Index — Tide V6 (DR01–DR95)
+# Master Research Index — Tide V6 (DR01–DR105)
 
 **Date:** 2026-12-22
 **Program:** Tide V6 Master Development Program (V6-02)
@@ -12,6 +12,7 @@
 | **Phase 2** | DR27–DR36 (10 topics) | https://share.gemini.google/lpo0PO7XgRsk | 272 citations, 148,596 chars | Full bodies rendered and reconciled. |
 | **Phases 3–4 (Consolidated)** | DR37–DR80 (44 new topics inside 80-record archive) | `E:\Tide-Workspace\Research\Tide_Master_Research_DR01-DR80.zip` (SHA-256 `DD4193A594E6D0901A1D2ED49D12BC622F78C37FA1D059FADFBE3D2CBCFF8DA7`) | `39` docs, `80` records, `47` missions | Copied & verified from Downloads; extracted to `E:\Tide-Workspace\Research\DR01-DR80-20261222\Tide_Master_Research\`. Research-proposed crate paths (`crates/tide-*`) and workflow names (`ci-dag.yml`) are advisory and mapped onto existing `desktop/src/*` and `.github/workflows/tide-rust-ci.yml`. |
 | **Phase 5** | DR81–DR95 (15 topics) | `E:\Tide-Workspace\Research\Tide-V6-GitHub-Kit.zip` (SHA-256 `d82ac02ff9abc94bd496f30736e7a9f0febaeff7a6c2046959de80979e922fe0`) | `67` files, `DR01–DR95` map | Reconciled from `docs/Research-map.md`. Mapped onto existing 47-mission baseline (`V6-00`–`V6-46`); proposed `V6-47`–`V6-52` retained outside baseline as `DEFERRED_OUTSIDE_BASELINE`. |
+| **Phase 6** | DR96–DR105 (10 tracks) | `E:\Tide-Workspace\Research\Tide-V6-DR96-DR105.txt` (`161,931` B, SHA-256 `46283d72f59026d5b195c149edc3e871a9002af737b08f505eb7265d99b74fb9`) | `44` repo entries, Oracles `O1–O6`, 10 readiness tracks | Reconciled in [`DR96_DR105_RECONCILIATION.md`](DR96_DR105_RECONCILIATION.md). Mapped onto existing 47-mission baseline; `V6-AUDIT-00` & `V6-53`–`V6-62` kept outside baseline as non-duplicate dispositions. |
 
 ## Primary-Source Verifications Completed (2026-12-22)
 

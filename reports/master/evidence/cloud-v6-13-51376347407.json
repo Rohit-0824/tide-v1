@@ -1,0 +1,94 @@
+{
+  "receipt_id": "cloud-v6-13-51376347407",
+  "workflow": ".github/workflows/tide-rust-ci.yml",
+  "run_id": 51376347407,
+  "url": "https://github.com/Rohit-0824/tide-v1/actions/runs/51376347407",
+  "pr": 30,
+  "branch": "feat/v6-13-deterministic-replay",
+  "tested_commit": "a9fbe9a8e5cea96ae98311b2605e61f828445fa5",
+  "merged_main_commit": "b0adc7a01bb1ef307c8bd3cf6acfb053da562532",
+  "merged_at": "2026-12-23T16:26:35Z",
+  "target": "x86_64-pc-windows-gnu",
+  "cargo_lock_sha256": "03109acacdff569111fda805fbf79fedc15c8c0e7f72a76823f7886235471319",
+  "conclusion": "success",
+  "unique_rust_tests": {
+    "passed": 464,
+    "failed": 0,
+    "ignored": 0
+  },
+  "per_crate": {
+    "core-types": {
+      "lib": 28,
+      "market_rules_contracts": 7
+    },
+    "desktop-ui": {
+      "lib": 32,
+      "bin": 1
+    },
+    "event-journal": {
+      "lib": 35
+    },
+    "hft-app": {
+      "lib": 53,
+      "bin": 2,
+      "emergency_interlock": 1,
+      "v6_13_deterministic_replay": 4,
+      "v6_risk_emergency_invariants": 2
+    },
+    "market-data": {
+      "lib": 121,
+      "historical_data_contracts": 8,
+      "market_data_port_contracts": 6
+    },
+    "oms": {
+      "lib": 78,
+      "order_lifecycle_invariants": 5,
+      "reference_ledger_differential": 5,
+      "v6_13_replay_acceptance": 10
+    },
+    "risk-engine": {
+      "lib": 44
+    },
+    "session-lock": {
+      "lib": 4
+    },
+    "simulator": {
+      "lib": 10,
+      "mock_broker_contracts": 8
+    }
+  },
+  "build": {
+    "hft_app": "passed",
+    "desktop_ui": "passed"
+  },
+  "rustsec_audit": {
+    "mode": "offline",
+    "packages_in_lock": 449,
+    "registry_entries": 439,
+    "advisories": 1643,
+    "target_resolved_findings": 0,
+    "off_target_findings": 4
+  },
+  "process_restart_proof": "true_process_restart_recovers_85_25_60_and_completes_paths_a_and_b (abrupt child.kill + child.wait, brand-new OS process OrderManager::recover, PATH_A 60/0/60 dup E2 no-op, PATH_B 85/0/85 dup cancel TerminalOrder)",
+  "independent_reviews": [
+    {
+      "reviewer": "1cc83f61-41e7-4798-989c-391e5c02c9e9",
+      "revision": "16b09bf6521f7d663e4fefe21ac0414f4d477a50",
+      "verdict": "CLEAN"
+    },
+    {
+      "reviewer": "3c776faf-3e6d-45c8-81f9-03a588f653d4",
+      "revision": "a9fbe9a8e5cea96ae98311b2605e61f828445fa5",
+      "verdict": "CLEAN"
+    }
+  ],
+  "unwired_boundaries": [
+    "BrokerPort production wiring into OrderManager belongs to V6-37 (Execution isolation).",
+    "ControlService has no order-entry command during Idle replay; financial cohort causality & gap suppression verified directly in oms::tests::v6_13_replay_acceptance."
+  ],
+  "limitations": [
+    "Historical Python feed 10/10 receipt (run 51310475116 @ 1e0212fd) retained as historical evidence (zero Python changes in PR #30).",
+    "Native Windows GUI / Win+L acceptance (V6-33) remains NOT_RUN.",
+    "Permanently SIMULATION_ONLY."
+  ]
+}
