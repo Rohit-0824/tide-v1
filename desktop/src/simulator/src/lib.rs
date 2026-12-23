@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod broker;
+pub mod calibration;
 
 use core_types::{Price, Qty, Side};
 use serde::{Deserialize, Serialize};
