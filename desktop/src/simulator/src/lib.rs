@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+pub mod broker;
+
 use core_types::{Price, Qty, Side};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
