@@ -398,14 +398,14 @@ impl StrategyDescriptor {
                             "cross-parameter rule references unknown parameter: {lhs} < {rhs}"
                         )));
                     };
-                    let compatible = matches!(
-                        (&lspec.kind, &rspec.kind),
-                        (ParamKind::IntRange { .. }, ParamKind::IntRange { .. })
-                            | (
-                                ParamKind::DecimalScaledRange { scale: sa, .. },
-                                ParamKind::DecimalScaledRange { scale: sb, .. }
-                            ) if sa == sb
-                    );
+                    let compatible = match (&lspec.kind, &rspec.kind) {
+                        (ParamKind::IntRange { .. }, ParamKind::IntRange { .. }) => true,
+                        (
+                            ParamKind::DecimalScaledRange { scale: sa, .. },
+                            ParamKind::DecimalScaledRange { scale: sb, .. },
+                        ) => sa == sb,
+                        _ => false,
+                    };
                     if !compatible {
                         return Err(StrategyError::InvalidDescriptor(format!(
                             "incompatible parameter kinds for {lhs} < {rhs}"
