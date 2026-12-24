@@ -1,8 +1,8 @@
 {
   "mission": "TIDE_MASTER_V6",
-  "updated": "2026-12-23",
-  "revision": "b0adc7a01bb1ef307c8bd3cf6acfb053da562532",
-  "working_tree": "V6_13_MERGED_DR96_105_RECONCILED (PR #30 merged at b0adc7a0; 464/464 Rust 9-crate + build + audit green; true OS-process restart Paths A/B verified; Goldfish 3c776faf CLEAN; DR96-DR105 archived & mapped; next: V6-14)",
+  "updated": "2026-12-24",
+  "revision": "9b5051fc80d48fefb71a4100399aaf0ab14e1863",
+  "working_tree": "V6_14_MERGED_SYNCED (PR #32 merged at 9b5051fc; 223/223 unique 4-crate Rust tests + build green; Goldfish 70e48ef9 CLEAN; standalone simulator::calibration with UNCALIBRATED labels; next: V6-15)",
   "commander_model": "Antigravity Commander (Gemini Neon High)",
   "worker_receipts": [
     {
@@ -781,5 +781,27 @@
     ],
     "verification": "scripts/release/operator-guide.md created; scripts/Test-TideReleasePackage.ps1 7/7 passed; W11 reviewed feed_supervisor.rs (unregistered in lib.rs). Cargo builds blocked at 0.997 GiB free physical RAM (<1.0 GiB guard)."
   },
-  "next_actionable": "Implement V6-14 (Simulator Calibration: Baseline/Conservative/Stressed profiles, FidelityTier, L2 queue models, overnight gap stops, zero double-counting, UNCALIBRATED labels) on feat/v6-14-simulator-calibration. Native Windows GUI / Win+L acceptance (V6-33) remains NOT_RUN."
+  "next_actionable": "Implement V6-14 (Simulator Calibration: Baseline/Conservative/Stressed profiles, FidelityTier, L2 queue models, overnight gap stops, zero double-counting, UNCALIBRATED labels) on feat/v6-14-simulator-calibration. Native Windows GUI / Win+L acceptance (V6-33) remains NOT_RUN.",
+  "v6_14_simulator_calibration": {
+    "status": "CLOUD_VERIFIED_STANDALONE",
+    "pr_number": 32,
+    "verified_head_sha": "3a89cd59ab69b06df0fee9f65f353ed2e2fd1478",
+    "merge_commit_sha": "9b5051fc80d48fefb71a4100399aaf0ab14e1863",
+    "cloud_run_id": 51384699299,
+    "unique_tests_passed": 223,
+    "by_crate": {
+      "core-types": 35,
+      "simulator": 28,
+      "oms": 98,
+      "hft-app": 62
+    },
+    "build_status": "PASSED",
+    "run_audit": false,
+    "goldfish_review": "70e48ef9-00ca-4b28-93f8-ff2a5268de59 (CLEAN on 3a89cd59)",
+    "cargo_lock_sha256": "03109acacdff569111fda805fbf79fedc15c8c0e7f72a76823f7886235471319",
+    "comparison_report_sha256": "98ca990eadb32c5acd648ad7391f3ae24906b14158a9c65fd5e422b8d179316b",
+    "comparison_report_provenance": "deterministic integer projection (not raw CI stdout)",
+    "integration_boundary": "standalone module in desktop/src/simulator/src/calibration.rs; downstream wiring deferred to V6-17/V6-43",
+    "native_windows_v6_33": "NOT_RUN"
+  }
 }

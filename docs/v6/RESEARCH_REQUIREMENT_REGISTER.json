@@ -1,7 +1,7 @@
 {
   "schema": 2,
   "program": "TIDE_V6",
-  "updated": "2026-12-23",
+  "updated": "2026-12-24",
   "sources": {
     "phase_1": "https://share.gemini.google/HZSThcEQiief",
     "phase_2": "https://share.gemini.google/lpo0PO7XgRsk",
@@ -63,7 +63,9 @@
       "acceptance_criteria": "No fabricated claims; simulator profiles verified against DR28 and fixtures.",
       "mission": "V6-14",
       "resource_implications": "Low",
-      "decision": "REQUIRES_VERIFICATION"
+      "decision": "REQUIRES_VERIFICATION",
+      "implementation_status": "PARTIAL_V6_14_STANDALONE_CLOUD_VERIFIED",
+      "evidence_ref": "PR #32 (9b5051fc / 3a89cd59), run 51384699299 (simulator 28/28), Goldfish 70e48ef9 CLEAN, report SHA-256 98ca990e..."
     },
     {
       "id": "DR04",
@@ -483,7 +485,9 @@
       "acceptance_criteria": "Deterministic replay under identical seed; Stress profile never more optimistic than Baseline.",
       "mission": "V6-14",
       "resource_implications": "Low",
-      "decision": "ADAPT"
+      "decision": "ADAPT",
+      "implementation_status": "PARTIAL_V6_14_STANDALONE_CLOUD_VERIFIED",
+      "evidence_ref": "PR #32 (9b5051fc / 3a89cd59), run 51384699299 (simulator 28/28), Goldfish 70e48ef9 CLEAN, report SHA-256 98ca990e..."
     },
     {
       "id": "DR29",
@@ -1963,7 +1967,9 @@
       "acceptance_criteria": "Verified per owning baseline mission acceptance without weakening SIMULATION_ONLY or 8 GB RAM limits.",
       "mission": "V6-13, V6-14, V6-35, V6-36, V6-43",
       "resource_implications": "Free-tier \u20b90 baseline; 8 GB Windows RAM ceiling.",
-      "decision": "ADAPT_INTO_EXISTING_BASELINE"
+      "decision": "ADAPT_INTO_EXISTING_BASELINE",
+      "implementation_status": "PARTIAL_V6_14_STANDALONE_CLOUD_VERIFIED",
+      "evidence_ref": "PR #32 (9b5051fc / 3a89cd59), run 51384699299 (simulator 28/28), Goldfish 70e48ef9 CLEAN, report SHA-256 98ca990e..."
     },
     {
       "id": "DR98",

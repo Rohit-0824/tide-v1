@@ -1,0 +1,64 @@
+{
+  "receipt_id": "cloud-v6-14-51384699299",
+  "mission": "V6-14",
+  "pr_number": 32,
+  "branch": "feat/v6-14-simulator-calibration",
+  "verified_head_sha": "3a89cd59ab69b06df0fee9f65f353ed2e2fd1478",
+  "merge_commit_sha": "9b5051fc80d48fefb71a4100399aaf0ab14e1863",
+  "merged_at_utc": "2026-12-24T08:56:34Z",
+  "workflow": "tide-rust-ci",
+  "run_id": 51384699299,
+  "run_url": "https://github.com/Rohit-0824/tide-v1/actions/runs/51384699299",
+  "target": "x86_64-pc-windows-gnu",
+  "command": "cargo test --locked --no-fail-fast --manifest-path desktop/Cargo.toml --target x86_64-pc-windows-gnu -j 2 -p core-types -p simulator -p oms -p hft-app --all-targets -- --test-threads=1",
+  "exit_code": 0,
+  "unique_tests_passed": 223,
+  "raw_stdout_test_result_sum": 225,
+  "raw_sum_note": "2 nested stage2 child-process --exact invocations inside oms::v6_13_replay_acceptance",
+  "failed": 0,
+  "ignored": 0,
+  "by_crate": {
+    "core-types": 35,
+    "simulator": 28,
+    "oms": 98,
+    "hft-app": 62
+  },
+  "build_status": "PASSED",
+  "build_targets": [
+    "hft-app",
+    "desktop-ui"
+  ],
+  "build_duration": "4m30s",
+  "run_audit": false,
+  "audit_note": "run_audit=false on run 51384699299; target dependency graph unchanged (Cargo.lock SHA-256 identical to run 51376347407 offline RustSec audit: 0 target-resolved, 4 off-target unmaintained). Baseline 19 zizmor findings and 2 gitleaks SHA-256 receipt FPs unchanged.",
+  "cargo_lock_sha256": "03109acacdff569111fda805fbf79fedc15c8c0e7f72a76823f7886235471319",
+  "independent_reviews": [
+    {
+      "agent_id": "70e48ef9-00ca-4b28-93f8-ff2a5268de59",
+      "type": "egm-codebase-details",
+      "verdict": "CLEAN",
+      "head_sha": "3a89cd59ab69b06df0fee9f65f353ed2e2fd1478",
+      "open_findings": 0,
+      "notes": "Initial CHANGES_REQUESTED on aad5553 (1 BLOCKER, 1 MAJOR, 3 MINOR, 5 NIT) fully resolved on 3a89cd59."
+    },
+    {
+      "agent_id": "3662bce1-e7e0-42ba-a3dc-7fd9d96fb60c",
+      "type": "research",
+      "role": "V6-14 Scope and Provenance Auditor",
+      "verdict": "PASS_STANDALONE_SCOPE",
+      "head_sha": "3a89cd59ab69b06df0fee9f65f353ed2e2fd1478",
+      "open_findings": 0
+    }
+  ],
+  "integration_boundary": "STANDALONE_IN_SIMULATOR \u2014 zero callers in hft-app, oms, desktop-ui, or lab. Downstream strategy/backtester wiring belongs to V6-17/V6-43.",
+  "comparison_report_artifact": {
+    "path": "E:\\Tide-Workspace\\Cloud-Artifacts\\v6-14\\calibration-comparison-report.json",
+    "sha256": "98ca990eadb32c5acd648ad7391f3ae24906b14158a9c65fd5e422b8d179316b",
+    "bytes": 3009,
+    "provenance": "EXACT_DETERMINISTIC_INTEGER_PROJECTION_NOT_RAW_CI_STDOUT",
+    "classification": "SIMULATION_ONLY",
+    "calibration_status": "UNCALIBRATED",
+    "note": "cargo test ran without --nocapture in run 51384699299 so stdout lines were suppressed on pass; all integer formulas independently verified."
+  },
+  "native_windows_v6_33": "NOT_RUN"
+}
