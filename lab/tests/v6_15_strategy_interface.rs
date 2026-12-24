@@ -1,9 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use tide_lab::strategy::{
-    evaluate_strategy, AbstainReason, CertaintyAbstainStrategy, DataFidelity, DataQuality,
-    ParamValue, SemVer, SessionState, SignalDirection, StrategyCatalog, StrategyDecision,
-    StrategyDescriptor, StrategyError, StrategyObservation, StrategyPort, ThreeBidBaselineStrategy,
-    ValidatedParams, DESCRIPTOR_SCHEMA_VERSION, SIMULATION_ONLY_TAG,
+    evaluate_strategy, AbstainReason, CertaintyAbstainStrategy, CrossParamRule, DataFidelity,
+    DataQuality, EvalGuard, ParamKind, ParamSpec, ParamValue, SemVer, SessionState,
+    SignalDirection, SignalIntent, StrategyCatalog, StrategyDecision, StrategyDescriptor,
+    StrategyError, StrategyObservation, StrategyPort, ThreeBidBaselineStrategy, ValidatedParams,
+    DESCRIPTOR_SCHEMA_VERSION, SIMULATION_ONLY_TAG,
 };
 use tide_lab::Quote;
 
@@ -60,6 +61,7 @@ impl StrategyPort for CustomDescriptorStrategy {
 
     fn evaluate(
         &self,
+        _guard: EvalGuard,
         _observation: &StrategyObservation,
         _params: &ValidatedParams,
     ) -> StrategyDecision {
@@ -139,9 +141,9 @@ fn valid_bounded_parameters_accepted_and_emit_expected_intent() {
     assert_eq!(decision.classification(), SIMULATION_ONLY_TAG);
     match decision {
         StrategyDecision::Intent(intent) => {
-            assert_eq!(intent.direction, SignalDirection::Long);
-            assert_eq!(intent.instrument, "INFY");
-            assert_eq!(intent.as_of_ms, 3_100);
+            assert_eq!(intent.direction(), SignalDirection::Long);
+            assert_eq!(intent.instrument(), "INFY");
+            assert_eq!(intent.as_of_ms(), 3_100);
         }
         other => panic!("expected Intent(Long), got {other:?}"),
     }
@@ -444,4 +446,224 @@ fn malformed_inputs_abstain_and_clean_observation_recovers() {
     let recovered = evaluate_strategy(&s, &clean_obs(rising_quotes(), 3_100, 3_000), &params)
         .unwrap();
     assert!(!recovered.is_abstain());
+}
+
+// 16. Remediation tests covering Agent E & H findings:
+// LookbackExceedsMaximum, DecimalScaledRange, -Inf, identity errors,
+// MaxLookback/StrictlyLess kind checks, spoofed output rejection,
+// source_ms regression, DuplicateDetected/Malformed/Stale, and out-of-order catalog version.
+#[test]
+fn review_remediation_contracts_enforce_sealed_and_cross_param_safety() {
+    // (a) Invalid strategy ID & empty display name
+    let mut bad_id = CertaintyAbstainStrategy::new().descriptor().clone();
+    bad_id.id = "BAD ID!".to_string();
+    assert!(matches!(bad_id.validate(), Err(StrategyError::InvalidStrategyId(_))));
+    let mut bad_name = CertaintyAbstainStrategy::new().descriptor().clone();
+    bad_name.display_name = "   ".to_string();
+    assert_eq!(bad_name.validate(), Err(StrategyError::EmptyDisplayName));
+
+    // (b) Negative infinity rejected
+    let s = ThreeBidBaselineStrategy::new();
+    let mut p_neg_inf = valid_baseline_params();
+    p_neg_inf.insert(
+        "confidence_weight".to_string(),
+        ParamValue::Float(f64::NEG_INFINITY),
+    );
+    assert_eq!(
+        s.descriptor().validate_params(&p_neg_inf),
+        Err(StrategyError::NonFiniteParameter("confidence_weight".to_string()))
+    );
+
+    // (c) MaxLookback requires non-negative IntRange and triggers LookbackExceedsMaximum
+    let mut lb_desc = CertaintyAbstainStrategy::new().descriptor().clone();
+    lb_desc.id = "tide.test.lookback".to_string();
+    lb_desc.max_lookback = 60;
+    lb_desc.parameters = vec![ParamSpec {
+        name: "window".to_string(),
+        required: true,
+        kind: ParamKind::IntRange { min: 1, max: 120 },
+        description: "Test lookback window".to_string(),
+    }];
+    lb_desc.cross_param_rules = vec![CrossParamRule::MaxLookback {
+        param: "window".to_string(),
+        max_allowed: 60,
+    }];
+    let mut p_lb = BTreeMap::new();
+    p_lb.insert("window".to_string(), ParamValue::Int(80));
+    assert_eq!(
+        lb_desc.validate_params(&p_lb),
+        Err(StrategyError::LookbackExceedsMaximum {
+            name: "window".to_string(),
+            value: 80,
+            max_allowed: 60,
+        })
+    );
+
+    // Non-Int MaxLookback must fail descriptor validation
+    lb_desc.parameters = vec![ParamSpec {
+        name: "window".to_string(),
+        required: true,
+        kind: ParamKind::FloatRange { min: 0.0, max: 10.0 },
+        description: "Wrong type for lookback".to_string(),
+    }];
+    assert!(matches!(lb_desc.validate(), Err(StrategyError::InvalidDescriptor(_))));
+
+    // (d) StrictlyLess rejects mismatched kinds
+    let mut sl_desc = CertaintyAbstainStrategy::new().descriptor().clone();
+    sl_desc.id = "tide.test.strict".to_string();
+    sl_desc.parameters = vec![
+        ParamSpec {
+            name: "a".to_string(),
+            required: false,
+            kind: ParamKind::IntRange { min: 1, max: 10 },
+            description: "a".to_string(),
+        },
+        ParamSpec {
+            name: "b".to_string(),
+            required: false,
+            kind: ParamKind::FloatRange { min: 1.0, max: 10.0 },
+            description: "b".to_string(),
+        },
+    ];
+    sl_desc.cross_param_rules = vec![CrossParamRule::StrictlyLess {
+        lhs: "a".to_string(),
+        rhs: "b".to_string(),
+    }];
+    assert!(matches!(sl_desc.validate(), Err(StrategyError::InvalidDescriptor(_))));
+
+    // (e) DecimalScaledRange validation (valid, scale mismatch, out of range)
+    let mut dec_desc = CertaintyAbstainStrategy::new().descriptor().clone();
+    dec_desc.id = "tide.test.decimal".to_string();
+    dec_desc.parameters = vec![ParamSpec {
+        name: "threshold".to_string(),
+        required: true,
+        kind: ParamKind::DecimalScaledRange {
+            scale: 2,
+            min_scaled: 10,
+            max_scaled: 500,
+        },
+        description: "threshold".to_string(),
+    }];
+    let mut dp = BTreeMap::new();
+    dp.insert(
+        "threshold".to_string(),
+        ParamValue::DecimalScaled {
+            scaled: 250,
+            scale: 2,
+        },
+    );
+    assert!(dec_desc.validate_params(&dp).is_ok());
+    dp.insert(
+        "threshold".to_string(),
+        ParamValue::DecimalScaled {
+            scaled: 250,
+            scale: 3,
+        },
+    );
+    assert!(matches!(
+        dec_desc.validate_params(&dp),
+        Err(StrategyError::InvalidParameterType { .. })
+    ));
+    dp.insert(
+        "threshold".to_string(),
+        ParamValue::DecimalScaled {
+            scaled: 600,
+            scale: 2,
+        },
+    );
+    assert!(matches!(
+        dec_desc.validate_params(&dp),
+        Err(StrategyError::ParameterOutOfRange { .. })
+    ));
+
+    // (f) DataQuality::Stale, DuplicateDetected, Malformed through evaluate_strategy
+    for (quality, expected) in [
+        (DataQuality::Stale, AbstainReason::StaleObservation),
+        (
+            DataQuality::DuplicateDetected,
+            AbstainReason::UnavailableObservation,
+        ),
+        (DataQuality::Malformed, AbstainReason::UnavailableObservation),
+    ] {
+        let obs = StrategyObservation::try_new(
+            "INFY",
+            3_000,
+            3_100,
+            DataFidelity::L1,
+            SessionState::Continuous,
+            quality,
+            rising_quotes(),
+            clean_features(),
+        )
+        .unwrap();
+        assert_eq!(
+            evaluate_strategy(&s, &obs, &valid_baseline_params())
+                .unwrap()
+                .abstain_reason(),
+            Some(expected)
+        );
+    }
+
+    // (g) Clean history source_ms regression rejected
+    let src_reg = vec![
+        Quote::new_validated(1_000, 950, 10_000, 10_010, 500, 200).unwrap(),
+        Quote::new_validated(2_000, 900, 10_010, 10_020, 600, 200).unwrap(),
+    ];
+    assert!(matches!(
+        StrategyObservation::try_new(
+            "INFY",
+            2_000,
+            2_100,
+            DataFidelity::L1,
+            SessionState::Continuous,
+            DataQuality::Clean,
+            src_reg,
+            clean_features(),
+        ),
+        Err(StrategyError::InvalidObservation(_))
+    ));
+
+    // (h) Out-of-order catalog registration rejected
+    let mut catalog = StrategyCatalog::new();
+    let mut v2 = CertaintyAbstainStrategy::new().descriptor().clone();
+    v2.version = SemVer::new(2, 0, 0);
+    catalog
+        .register(Box::new(CustomDescriptorStrategy { descriptor: v2 }))
+        .unwrap();
+    assert_eq!(
+        catalog.register(Box::new(CertaintyAbstainStrategy::new())),
+        Err(StrategyError::OutOfOrderVersion {
+            id: "tide.certainty.abstain".to_string(),
+            existing_version: SemVer::new(2, 0, 0),
+            new_version: SemVer::new(1, 0, 0),
+        })
+    );
+
+    // (i) Spoofed strategy output identity rejected by evaluate_strategy
+    struct SpoofingStrategy(StrategyDescriptor);
+    impl StrategyPort for SpoofingStrategy {
+        fn descriptor(&self) -> &StrategyDescriptor {
+            &self.0
+        }
+        fn evaluate(
+            &self,
+            _guard: EvalGuard,
+            obs: &StrategyObservation,
+            _params: &ValidatedParams,
+        ) -> StrategyDecision {
+            StrategyDecision::Intent(SignalIntent::new_simulation_intent(
+                "other.strategy",
+                SemVer::new(9, 9, 9),
+                obs.instrument(),
+                SignalDirection::Long,
+                obs.observed_at_ms(),
+                "spoof",
+            ))
+        }
+    }
+    let spoofer = SpoofingStrategy(CertaintyAbstainStrategy::new().descriptor().clone());
+    assert!(matches!(
+        evaluate_strategy(&spoofer, &clean_obs(rising_quotes(), 3_100, 3_000), &BTreeMap::new()),
+        Err(StrategyError::InvalidDecision(_))
+    ));
 }

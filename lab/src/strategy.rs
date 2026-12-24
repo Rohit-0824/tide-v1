@@ -143,6 +143,12 @@ pub enum StrategyError {
         observed_at_ms: i64,
     },
     InvalidObservation(String),
+    InvalidDecision(String),
+    OutOfOrderVersion {
+        id: String,
+        existing_version: SemVer,
+        new_version: SemVer,
+    },
 }
 
 impl fmt::Display for StrategyError {
@@ -200,13 +206,24 @@ pub enum CrossParamRule {
 }
 
 /// Immutable, pre-validated parameter set passed into [`StrategyPort::evaluate`].
-/// Can only be constructed via [`StrategyDescriptor::validate_params`].
+/// Bound to a specific `(strategy_id, strategy_version)` and constructed only
+/// via [`StrategyDescriptor::validate_params`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct ValidatedParams {
+    strategy_id: String,
+    strategy_version: SemVer,
     values: BTreeMap<String, ParamValue>,
 }
 
 impl ValidatedParams {
+    pub fn strategy_id(&self) -> &str {
+        &self.strategy_id
+    }
+
+    pub fn strategy_version(&self) -> SemVer {
+        self.strategy_version
+    }
+
     pub fn get_int(&self, name: &str) -> Option<i64> {
         match self.values.get(name) {
             Some(ParamValue::Int(v)) => Some(*v),
@@ -304,14 +321,14 @@ impl StrategyDescriptor {
             ));
         }
 
-        let mut seen_params = BTreeSet::new();
+        let mut spec_map: BTreeMap<&str, &ParamSpec> = BTreeMap::new();
         for spec in &self.parameters {
             if spec.name.trim().is_empty() {
                 return Err(StrategyError::InvalidDescriptor(
                     "parameter name must not be empty".to_string(),
                 ));
             }
-            if !seen_params.insert(spec.name.as_str()) {
+            if spec_map.insert(spec.name.as_str(), spec).is_some() {
                 return Err(StrategyError::InvalidDescriptor(format!(
                     "duplicate parameter spec: {}",
                     spec.name
@@ -369,17 +386,45 @@ impl StrategyDescriptor {
         for rule in &self.cross_param_rules {
             match rule {
                 CrossParamRule::StrictlyLess { lhs, rhs } => {
-                    if !seen_params.contains(lhs.as_str()) || !seen_params.contains(rhs.as_str()) {
+                    if lhs == rhs {
+                        return Err(StrategyError::InvalidDescriptor(format!(
+                            "cross-parameter rule compares parameter to itself: {lhs}"
+                        )));
+                    }
+                    let (Some(lspec), Some(rspec)) =
+                        (spec_map.get(lhs.as_str()), spec_map.get(rhs.as_str()))
+                    else {
                         return Err(StrategyError::InvalidDescriptor(format!(
                             "cross-parameter rule references unknown parameter: {lhs} < {rhs}"
+                        )));
+                    };
+                    let compatible = matches!(
+                        (&lspec.kind, &rspec.kind),
+                        (ParamKind::IntRange { .. }, ParamKind::IntRange { .. })
+                            | (
+                                ParamKind::DecimalScaledRange { scale: sa, .. },
+                                ParamKind::DecimalScaledRange { scale: sb, .. }
+                            ) if sa == sb
+                    );
+                    if !compatible {
+                        return Err(StrategyError::InvalidDescriptor(format!(
+                            "incompatible parameter kinds for {lhs} < {rhs}"
                         )));
                     }
                 }
                 CrossParamRule::MaxLookback { param, max_allowed } => {
-                    if !seen_params.contains(param.as_str()) {
+                    let Some(spec) = spec_map.get(param.as_str()) else {
                         return Err(StrategyError::InvalidDescriptor(format!(
                             "max lookback rule references unknown parameter: {param}"
                         )));
+                    };
+                    match spec.kind {
+                        ParamKind::IntRange { min, .. } if min >= 0 => {}
+                        _ => {
+                            return Err(StrategyError::InvalidDescriptor(format!(
+                                "max lookback rule requires non-negative IntRange parameter: {param}"
+                            )));
+                        }
                     }
                     if *max_allowed < 0 || (*max_allowed as u128) > (self.max_lookback as u128) {
                         return Err(StrategyError::InvalidDescriptor(format!(
@@ -529,20 +574,32 @@ impl StrategyDescriptor {
                     }
                 }
                 CrossParamRule::MaxLookback { param, max_allowed } => {
-                    if let Some(ParamValue::Int(v)) = validated.get(param) {
-                        if v > max_allowed {
-                            return Err(StrategyError::LookbackExceedsMaximum {
-                                name: param.clone(),
-                                value: *v,
-                                max_allowed: *max_allowed,
-                            });
+                    match validated.get(param) {
+                        Some(ParamValue::Int(v)) => {
+                            if v > max_allowed {
+                                return Err(StrategyError::LookbackExceedsMaximum {
+                                    name: param.clone(),
+                                    value: *v,
+                                    max_allowed: *max_allowed,
+                                });
+                            }
                         }
+                        Some(_) => {
+                            return Err(StrategyError::CrossParameterViolation(format!(
+                                "max lookback rule requires Int parameter: {param}"
+                            )));
+                        }
+                        None => {}
                     }
                 }
             }
         }
 
-        Ok(ValidatedParams { values: validated })
+        Ok(ValidatedParams {
+            strategy_id: self.id.clone(),
+            strategy_version: self.version,
+            values: validated,
+        })
     }
 }
 
@@ -589,6 +646,7 @@ impl StrategyObservation {
             });
         }
         let mut prev_now: Option<i64> = None;
+        let mut prev_source: Option<i64> = None;
         for q in &history {
             if q.now_ms() > observed_at_ms {
                 return Err(StrategyError::FutureObservationLeakage {
@@ -610,8 +668,16 @@ impl StrategyObservation {
                         ));
                     }
                 }
+                if let Some(prev_src) = prev_source {
+                    if q.source_ms() < prev_src {
+                        return Err(StrategyError::InvalidObservation(
+                            "clean history must have non-decreasing source timestamps".to_string(),
+                        ));
+                    }
+                }
             }
             prev_now = Some(q.now_ms());
+            prev_source = Some(q.source_ms());
         }
         Ok(Self {
             instrument,
@@ -667,16 +733,71 @@ impl StrategyObservation {
 }
 
 /// Pure directional signal intent. Cannot submit or cancel orders directly.
+/// Fields are private so callers cannot mutate `classification` away from `SIMULATION_ONLY`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SignalIntent {
-    pub classification: &'static str,
-    pub strategy_id: String,
-    pub strategy_version: SemVer,
-    pub instrument: String,
-    pub direction: SignalDirection,
-    pub as_of_ms: i64,
-    pub note: String,
+    classification: &'static str,
+    strategy_id: String,
+    strategy_version: SemVer,
+    instrument: String,
+    direction: SignalDirection,
+    as_of_ms: i64,
+    note: String,
 }
+
+impl SignalIntent {
+    pub fn new_simulation_intent(
+        strategy_id: impl Into<String>,
+        strategy_version: SemVer,
+        instrument: impl Into<String>,
+        direction: SignalDirection,
+        as_of_ms: i64,
+        note: impl Into<String>,
+    ) -> Self {
+        Self {
+            classification: SIMULATION_ONLY_TAG,
+            strategy_id: strategy_id.into(),
+            strategy_version,
+            instrument: instrument.into(),
+            direction,
+            as_of_ms,
+            note: note.into(),
+        }
+    }
+
+    pub const fn classification(&self) -> &'static str {
+        self.classification
+    }
+
+    pub fn strategy_id(&self) -> &str {
+        &self.strategy_id
+    }
+
+    pub const fn strategy_version(&self) -> SemVer {
+        self.strategy_version
+    }
+
+    pub fn instrument(&self) -> &str {
+        &self.instrument
+    }
+
+    pub const fn direction(&self) -> SignalDirection {
+        self.direction
+    }
+
+    pub const fn as_of_ms(&self) -> i64 {
+        self.as_of_ms
+    }
+
+    pub fn note(&self) -> &str {
+        &self.note
+    }
+}
+
+/// Sealed capability token proving evaluation entered through [`evaluate_strategy`].
+/// Has no public constructor, preventing callers from bypassing gate checks.
+#[derive(Copy, Clone, Debug)]
+pub struct EvalGuard(());
 
 /// Deterministic decision returned by [`StrategyPort::evaluate`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -693,8 +814,24 @@ pub enum StrategyDecision {
 impl StrategyDecision {
     pub const fn classification(&self) -> &'static str {
         match self {
-            Self::Intent(i) => i.classification,
+            Self::Intent(i) => i.classification(),
             Self::Abstain { classification, .. } => classification,
+        }
+    }
+
+    pub fn strategy_id(&self) -> &str {
+        match self {
+            Self::Intent(i) => i.strategy_id(),
+            Self::Abstain { strategy_id, .. } => strategy_id.as_str(),
+        }
+    }
+
+    pub const fn strategy_version(&self) -> SemVer {
+        match self {
+            Self::Intent(i) => i.strategy_version(),
+            Self::Abstain {
+                strategy_version, ..
+            } => *strategy_version,
         }
     }
 
@@ -718,14 +855,15 @@ pub trait StrategyPort {
 
     fn evaluate(
         &self,
+        guard: EvalGuard,
         observation: &StrategyObservation,
         params: &ValidatedParams,
     ) -> StrategyDecision;
 }
 
 /// Canonical evaluation gate enforcing descriptor, parameter, look-ahead,
-/// quality, session, fidelity, freshness, warm-up, and feature invariants
-/// before delegating to [`StrategyPort::evaluate`].
+/// quality, session, fidelity, freshness, warm-up, feature, and output-metadata
+/// invariants before returning a [`StrategyDecision`].
 pub fn evaluate_strategy(
     strategy: &dyn StrategyPort,
     observation: &StrategyObservation,
@@ -780,7 +918,29 @@ pub fn evaluate_strategy(
         }
     }
 
-    Ok(strategy.evaluate(observation, &validated))
+    let decision = strategy.evaluate(EvalGuard(()), observation, &validated);
+    if decision.classification() != SIMULATION_ONLY_TAG {
+        return Err(StrategyError::SimulationOnlyRequired);
+    }
+    if decision.strategy_id() != desc.id || decision.strategy_version() != desc.version {
+        return Err(StrategyError::InvalidDecision(format!(
+            "decision identity mismatch: expected {}@{}, got {}@{}",
+            desc.id,
+            desc.version,
+            decision.strategy_id(),
+            decision.strategy_version()
+        )));
+    }
+    if let StrategyDecision::Intent(ref intent) = decision {
+        if intent.instrument() != observation.instrument()
+            || intent.as_of_ms() != observation.observed_at_ms()
+        {
+            return Err(StrategyError::InvalidDecision(
+                "intent instrument or timestamp does not match observation".to_string(),
+            ));
+        }
+    }
+    Ok(decision)
 }
 
 /// Built-in reference strategy #1: always abstains under the certainty policy.
@@ -830,6 +990,7 @@ impl StrategyPort for CertaintyAbstainStrategy {
 
     fn evaluate(
         &self,
+        _guard: EvalGuard,
         _observation: &StrategyObservation,
         _params: &ValidatedParams,
     ) -> StrategyDecision {
@@ -924,6 +1085,7 @@ impl ThreeBidBaselineStrategy {
                 assumptions_and_limitations: vec![
                     "SIMULATION_ONLY / UNQUALIFIED: research contract fixture, not investment advice.".to_string(),
                     "Uses no randomness; identical inputs and params produce identical decisions.".to_string(),
+                    "tick_paise, fast_window, slow_window, and confidence_weight are validated schema-contract fixture params not used for trade sizing.".to_string(),
                 ],
             },
         }
@@ -943,9 +1105,20 @@ impl StrategyPort for ThreeBidBaselineStrategy {
 
     fn evaluate(
         &self,
+        _guard: EvalGuard,
         observation: &StrategyObservation,
         params: &ValidatedParams,
     ) -> StrategyDecision {
+        if params.strategy_id() != self.descriptor.id
+            || params.strategy_version() != self.descriptor.version
+        {
+            return StrategyDecision::Abstain {
+                classification: SIMULATION_ONLY_TAG,
+                strategy_id: self.descriptor.id.clone(),
+                strategy_version: self.descriptor.version,
+                reason: AbstainReason::InvalidConfiguration,
+            };
+        }
         let Some(mode) = params.get_enum("policy_mode") else {
             return StrategyDecision::Abstain {
                 classification: SIMULATION_ONLY_TAG,
@@ -970,8 +1143,29 @@ impl StrategyPort for ThreeBidBaselineStrategy {
                 reason: AbstainReason::InvalidConfiguration,
             };
         };
-        let hist = observation.history();
-        let needed = (min_steps as usize).saturating_add(1);
+        let Ok(min_steps_usize) = usize::try_from(min_steps) else {
+            return StrategyDecision::Abstain {
+                classification: SIMULATION_ONLY_TAG,
+                strategy_id: self.descriptor.id.clone(),
+                strategy_version: self.descriptor.version,
+                reason: AbstainReason::InvalidConfiguration,
+            };
+        };
+        if min_steps_usize < 1 {
+            return StrategyDecision::Abstain {
+                classification: SIMULATION_ONLY_TAG,
+                strategy_id: self.descriptor.id.clone(),
+                strategy_version: self.descriptor.version,
+                reason: AbstainReason::InvalidConfiguration,
+            };
+        }
+        let hist_all = observation.history();
+        let hist = if hist_all.len() > self.descriptor.max_lookback {
+            &hist_all[hist_all.len() - self.descriptor.max_lookback..]
+        } else {
+            hist_all
+        };
+        let needed = min_steps_usize.saturating_add(1);
         if hist.len() < needed {
             return StrategyDecision::Abstain {
                 classification: SIMULATION_ONLY_TAG,
@@ -995,19 +1189,18 @@ impl StrategyPort for ThreeBidBaselineStrategy {
             SignalDirection::Flat
         };
 
-        StrategyDecision::Intent(SignalIntent {
-            classification: SIMULATION_ONLY_TAG,
-            strategy_id: self.descriptor.id.clone(),
-            strategy_version: self.descriptor.version,
-            instrument: observation.instrument().to_string(),
+        StrategyDecision::Intent(SignalIntent::new_simulation_intent(
+            self.descriptor.id.clone(),
+            self.descriptor.version,
+            observation.instrument(),
             direction,
-            as_of_ms: observation.observed_at_ms(),
-            note: if direction == SignalDirection::Long {
-                "rising_quotes_with_bid_pressure".to_string()
+            observation.observed_at_ms(),
+            if direction == SignalDirection::Long {
+                "rising_quotes_with_bid_pressure"
             } else {
-                "conditions_not_met_stay_flat".to_string()
+                "conditions_not_met_stay_flat"
             },
-        })
+        ))
     }
 }
 
@@ -1050,6 +1243,20 @@ impl StrategyCatalog {
                     existing_display_name: existing_name.clone(),
                     new_display_name: desc.display_name.clone(),
                 });
+            }
+            if let Some((_, existing_ver)) = self
+                .entries
+                .keys()
+                .filter(|(entry_id, _)| entry_id == &desc.id)
+                .max_by_key(|(_, ver)| *ver)
+            {
+                if *existing_ver > desc.version {
+                    return Err(StrategyError::OutOfOrderVersion {
+                        id: desc.id.clone(),
+                        existing_version: *existing_ver,
+                        new_version: desc.version,
+                    });
+                }
             }
         } else {
             self.display_names
