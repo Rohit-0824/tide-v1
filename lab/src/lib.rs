@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! Bounded, single-symbol, single-session research oracle. All cash in INR paise.
 pub mod agents;
+pub mod strategy;
 const N: i64 = 100;
 const DELAY: i64 = 50;
 const TTL: i64 = 250;
@@ -58,18 +59,56 @@ impl Quote {
             bq: field()?,
             aq: field()?,
         };
-        if it.next().is_some()
-            || !(0..=4_000_000_000_000).contains(&x.now)
-            || !(0..=x.now).contains(&x.source)
-            || x.bid < 1
-            || x.ask <= x.bid
-            || x.ask > 100_000_000
-            || !(1..=1_000_000_000).contains(&x.bq)
-            || !(1..=1_000_000_000).contains(&x.aq)
+        if it.next().is_some() {
+            return Err("invalid book or future timestamp");
+        }
+        Self::new_validated(x.now, x.source, x.bid, x.ask, x.bq, x.aq)
+    }
+    /// Constructs a validated read-only `Quote` using the exact bounds enforced by `parse`.
+    pub fn new_validated(
+        now_ms: i64,
+        source_ms: i64,
+        bid_paise: i64,
+        ask_paise: i64,
+        bid_qty: i64,
+        ask_qty: i64,
+    ) -> Result<Self, &'static str> {
+        if !(0..=4_000_000_000_000).contains(&now_ms)
+            || !(0..=now_ms).contains(&source_ms)
+            || bid_paise < 1
+            || ask_paise <= bid_paise
+            || ask_paise > 100_000_000
+            || !(1..=1_000_000_000).contains(&bid_qty)
+            || !(1..=1_000_000_000).contains(&ask_qty)
         {
             return Err("invalid book or future timestamp");
         }
-        Ok(x)
+        Ok(Self {
+            now: now_ms,
+            source: source_ms,
+            bid: bid_paise,
+            ask: ask_paise,
+            bq: bid_qty,
+            aq: ask_qty,
+        })
+    }
+    pub const fn now_ms(&self) -> i64 {
+        self.now
+    }
+    pub const fn source_ms(&self) -> i64 {
+        self.source
+    }
+    pub const fn bid_paise(&self) -> i64 {
+        self.bid
+    }
+    pub const fn ask_paise(&self) -> i64 {
+        self.ask
+    }
+    pub const fn bid_qty(&self) -> i64 {
+        self.bq
+    }
+    pub const fn ask_qty(&self) -> i64 {
+        self.aq
     }
     fn pressure(&self) -> bool {
         10 * (self.bq - self.aq) >= 3 * (self.bq + self.aq)
