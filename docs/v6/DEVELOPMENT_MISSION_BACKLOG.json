@@ -1,7 +1,7 @@
 {
   "schema": 2,
   "program": "TIDE_V6",
-  "updated": "2026-12-23",
+  "updated": "2026-12-24",
   "baseline_main": "b0adc7a01bb1ef307c8bd3cf6acfb053da562532",
   "active_branch": "main",
   "missions": [
@@ -302,7 +302,7 @@
       "id": "V6-14",
       "wave": "C",
       "title": "Simulator calibration",
-      "stage": "NEXT_UNBLOCKED",
+      "stage": "CLOUD_VERIFIED",
       "depends_on": [
         "V6-13"
       ],
@@ -313,14 +313,14 @@
         "DR28"
       ],
       "owner_zone": "C",
-      "notes": "Add Conservative/Baseline/Stress profiles + queue-uncertainty disclosures. [Prior CLOUD_VERIFIED label covered fixture simulator only; Baseline/Conservative/Stressed profiles, FidelityTier, L2 queue models & comparison report pending implementation]",
-      "implementation_status": "PARTIAL_PRIOR_SCOPE"
+      "notes": "PR #32 merged at 9b5051fc (head 3a89cd59, run 51384699299: 223/223 unique tests across 4 crates, simulator 28/28 incl. 10 DR97 calibration contracts, build pass, run_audit=false, Cargo.lock 03109aca...; Goldfish 70e48ef9 CLEAN). Standalone module desktop/src/simulator/src/calibration.rs with Baseline/Conservative/Stressed profiles, FidelityTier, L2 ProbQueueLinear/RiskAdverse, square-root impact, overnight-gap stop-loss, UNCALIBRATED labels, SIMULATION_ONLY. Downstream wiring deferred to V6-17/V6-43.",
+      "implementation_status": "CLOUD_VERIFIED_STANDALONE"
     },
     {
       "id": "V6-15",
       "wave": "D",
       "title": "Strategy interface and registry",
-      "stage": "PARTIAL",
+      "stage": "NEXT_UNBLOCKED",
       "depends_on": [
         "V6-03"
       ],
@@ -332,7 +332,7 @@
         "DR20"
       ],
       "owner_zone": "F",
-      "notes": "Formalize StrategyPort trait and versioned strategy config schema."
+      "notes": "Formalize StrategyPort trait, versioned StrategyDescriptor, bounded parameter validation, immutable StrategyObservation, typed SignalDecision/AbstainReason, and minimal StrategyCatalog in tide-lab (DR05/DR43)."
     },
     {
       "id": "V6-16",
@@ -1168,5 +1168,6 @@
         }
       ]
     }
-  }
+  },
+  "baseline_revision": "9b5051fc80d48fefb71a4100399aaf0ab14e1863"
 }
