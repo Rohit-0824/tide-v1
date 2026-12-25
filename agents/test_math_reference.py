@@ -363,6 +363,142 @@ class TestV616RustVsStdlibOracle(unittest.TestCase):
         self._assert_rel(_parse_f64_token(parts[3]), exp_lgm, 1e-13, "logit_mean")
         self.assertEqual(int(parts[4]), exp_nsp)
 
+    def test_v6_18_qualify_experiment_end_to_end_via_real_agents_exe(self) -> None:
+        import tempfile
+
+        import experiments
+        import qualification as qual
+        from demo import quotes
+
+        binary = _find_agents_bin()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dev, val, hold, reg = (root / n for n in ("dev", "val", "hold", "reg"))
+            for f in (dev, val, hold):
+                f.mkdir()
+            for day in range(3):
+                (dev / f"{day}.csv").write_text(quotes(day, [("strong", 38)]), encoding="ascii")
+            (val / "v.csv").write_text(quotes(5, [("strong", 38)]), encoding="ascii")
+            (hold / "h.csv").write_text(quotes(7, [("strong", -9)]), encoding="ascii")
+            code_file = root / "tracked.py"
+            code_file.write_text("# e2e\n", encoding="utf-8")
+            code_map = {"tracked.py": code_file}
+
+            spec = {
+                "schema": 2,
+                "candidate_id": "e2e-v618",
+                "instrument_id": "SYNTHETIC",
+                "asset_class": "NSE_CASH_EQUITY",
+                "currency": "INR",
+                "data_classification": "TOP_OF_BOOK",
+                "data_fidelity": "TOP_OF_BOOK",
+                "decoder_version": "fixture-v1",
+                "clock_precision": "REPORTED_MILLISECONDS",
+                "sequence_capability": "UNAVAILABLE",
+                "fee_policy": "lab-compatibility",
+                "matcher_assumptions": "full-size fixture",
+                "model_version": "frozen-lab",
+                "quality_omissions": "synthetic",
+                "session_completeness": "synthetic bounded",
+                "session_calendar_version": "synthetic-v1",
+                "tick_p": 1,
+                "lot_size_shares": 1,
+                "price_scale": 100,
+                "permission": {
+                    "classification": "SYNTHETIC",
+                    "allowed_use": "PRIVATE_OFFLINE_RESEARCH",
+                    "source": "generated fixture",
+                    "terms_sha256": "0" * 64,
+                },
+                "execution_mode": "SIMULATION_ONLY",
+                "hypothesis": "End-to-end Rust-to-Python V6-18 verification",
+                "strategy_id": "strat-e2e",
+                "strategy_version": "1.0.0",
+                "validated_params": {"lookback": 5},
+                "calibration_profile": "BASELINE",
+                "cost_assumptions": {"brokerage_bps": 2.0},
+                "git_revision": "d" * 40,
+                "evaluation_criteria": {
+                    "min_sessions": 4,
+                    "min_trades": 4,
+                    "min_psr": 0.90,
+                    "min_dsr": 0.80,
+                    "max_pbo": 0.50,
+                    "require_positive_net": True,
+                    "require_positive_2x_cost_shock": True,
+                    "confidence_level": 0.95,
+                    "target_annualized_sr": 1.0,
+                },
+                "seed_schedule": {"master_seed": 20261219, "purposes": ["bootstrap"]},
+            }
+            att = experiments.register_experiment(
+                spec, dev, val, hold, reg, "validation", engine_path=binary, code_files=code_map
+            )
+            bin_sha = experiments.file_sha256(binary)
+
+            def _stub_eval(h, t, tk, on_session=None):
+                for i, v in enumerate([12_000, 15_000, 9_000, 18_000, 11_000, 16_000, 13_000, 14_000]):
+                    row = {"date": f"2026-01-{i + 1:02d}", "sha256": "1" * 64, "status": "COMPLETE", "net_p": v}
+                    if on_session is not None:
+                        on_session(row)
+                return {"mode": "SIMULATION_ONLY", "strategy_qualification": "UNQUALIFIED", "engine_sha256": bin_sha}
+
+            experiments.execute_attempt(
+                att, dev, val, hold, evaluator=_stub_eval, engine_path=binary, code_files=code_map
+            )
+            sessions = [
+                {"date": f"2026-01-{i + 1:02d}", "flat": True, "closed": 2, "wins": 2,
+                 "net_p": v, "fees_p": 400, "turnover_p": 100_000, "locked": False}
+                for i, v in enumerate([12_000, 15_000, 9_000, 18_000, 11_000, 16_000, 13_000, 14_000])
+            ]
+            good_mat = [
+                [-0.01, 0.05, 0.00],
+                [-0.02, 0.06, 0.01],
+                [0.00, 0.04, -0.01],
+                [-0.01, 0.07, 0.00],
+                [-0.01, 0.05, 0.01],
+                [-0.02, 0.06, 0.00],
+                [0.00, 0.04, 0.01],
+                [-0.01, 0.05, -0.01],
+            ]
+            # Real Rust agents.exe --math-eval bridge (math_runner=None)
+            res = qual.qualify_experiment(
+                att,
+                reg,
+                sessions=sessions,
+                performance_matrix=good_mat,
+                num_pbo_partitions=4,
+                trial_sharpes=[2.5],
+                effective_independent_trials=1,
+                effective_trials_assumption="single preregistered trial",
+                development=dev,
+                validation=val,
+                holdout=hold,
+                engine_path=binary,
+                code_files=code_map,
+                math_runner=None,
+            )
+            self.assertEqual(res["outcome"], qual.OUTCOME_QUALIFIED)
+            self.assertEqual(res["execution_mode"], "SIMULATION_ONLY")
+            self.assertFalse(res["authorizes_live_trading"])
+            # Cross-check Sharpe & raw kurtosis against independent Fraction/Decimal oracle
+            rets = [Fraction(s["net_p"], 5_000_000) for s in sessions]
+            mu = sum(rets) / len(rets)
+            var_s = sum((r - mu) ** 2 for r in rets) / (len(rets) - 1)
+            m2 = sum((r - mu) ** 2 for r in rets) / len(rets)
+            m4 = sum((r - mu) ** 4 for r in rets) / len(rets)
+            exp_sr = float(
+                (Decimal(mu.numerator) / Decimal(mu.denominator))
+                / (Decimal(var_s.numerator) / Decimal(var_s.denominator)).sqrt()
+            )
+            exp_kurt = float(
+                (Decimal(m4.numerator) / Decimal(m4.denominator))
+                / ((Decimal(m2.numerator) / Decimal(m2.denominator)) ** 2)
+            )
+            self._assert_rel(res["metrics"]["sharpe"]["value"], exp_sr, 1e-13, "e2e_sharpe")
+            self._assert_rel(res["metrics"]["raw_kurtosis"]["value"], exp_kurt, 1e-12, "e2e_raw_kurt")
+            self._assert_rel(res["metrics"]["pbo"]["pbo"], 0.0, 1e-13, "e2e_pbo")
+
 
 if __name__ == "__main__":
     unittest.main()
