@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! Bounded, single-symbol, single-session research oracle. All cash in INR paise.
 pub mod agents;
+pub mod math;
 pub mod strategy;
 const N: i64 = 100;
 const DELAY: i64 = 50;

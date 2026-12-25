@@ -1,0 +1,126 @@
+//! Pure-`std`, zero-dependency quantitative mathematics primitives (V6-16 Slice 1).
+//!
+//! `SIMULATION_ONLY`: read-only numerical helpers with zero OMS, ledger, broker,
+//! network, filesystem, or clock access. Floating-point research metrics must
+//! never enter authoritative integer-paise financial state.
+//!
+//! Slice 2 metrics (Sharpe, Sortino, Net Profit Factor, skewness/kurtosis,
+//! Normal CDF/PPF, PSR/DSR, MinTRL/MinBTL) remain deferred.
+
+use std::error::Error;
+use std::fmt;
+
+pub mod correlation;
+pub mod dispersion;
+pub mod drawdown;
+pub mod returns;
+pub mod rolling;
+
+pub use correlation::{covariance, pearson_correlation};
+pub use dispersion::{mean, std_dev, variance};
+pub use drawdown::{
+    drawdown_from_returns, drawdown_series_paise, drawdown_summary_f64, drawdown_summary_paise,
+};
+pub use returns::{
+    arithmetic_returns, arithmetic_returns_paise, compounded_return, cumulative_log_return,
+    log_returns, log_returns_paise,
+};
+pub use rolling::{
+    rolling_covariance, rolling_correlation, rolling_std_dev, rolling_variance,
+};
+
+/// Explicit variance / covariance denominator selection (no hidden default).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum VarianceKind {
+    /// Unbiased sample estimator (denominator `n - 1`, requires `n >= 2`).
+    Sample,
+    /// Population estimator (denominator `n`, requires `n >= 1`).
+    Population,
+}
+
+/// Expected mathematical unavailability distinct from invalid input or failure.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum UnavailableReason {
+    /// Causal rolling output index is still inside its warm-up prefix (`index < window - 1`).
+    Warmup { index: usize, window: usize },
+    /// Sample size is below the minimum required for the estimator.
+    InsufficientObservations { required: usize, actual: usize },
+    /// Centered scale is exactly zero, leaving correlation undefined.
+    ZeroVariance { series: &'static str },
+}
+
+/// Result wrapper separating available values from expected unavailability.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MetricOutcome<T> {
+    Available(T),
+    Unavailable(UnavailableReason),
+}
+
+/// Invalid-domain or numerical-failure errors (never silently coerced to `0.0`, `NaN`, or `Inf`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MathError {
+    EmptyInput,
+    LengthMismatch { left: usize, right: usize },
+    InvalidWindow { window: usize, series_len: usize },
+    NonFiniteInput { index: usize },
+    NonPositivePriceOrEquity { index: usize },
+    InvalidCompoundedReturn { index: usize },
+    NumericalOverflow,
+}
+
+impl fmt::Display for MathError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            MathError::EmptyInput => write!(f, "empty input series"),
+            MathError::LengthMismatch { left, right } => {
+                write!(f, "length mismatch: left={left}, right={right}")
+            }
+            MathError::InvalidWindow { window, series_len } => {
+                write!(f, "invalid window {window} for series length {series_len}")
+            }
+            MathError::NonFiniteInput { index } => {
+                write!(f, "non-finite input at index {index}")
+            }
+            MathError::NonPositivePriceOrEquity { index } => {
+                write!(f, "non-positive price or equity at index {index}")
+            }
+            MathError::InvalidCompoundedReturn { index } => {
+                write!(f, "invalid compounded return (< -1.0) at index {index}")
+            }
+            MathError::NumericalOverflow => write!(f, "numerical overflow"),
+        }
+    }
+}
+
+impl Error for MathError {}
+
+/// Peak, trough, recovery, and underwater observation counts for a single drawdown episode.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DrawdownEpisode {
+    pub peak_index: usize,
+    pub trough_index: usize,
+    pub recovery_index: Option<usize>,
+    pub underwater_periods: usize,
+}
+
+/// Independent absolute and fractional drawdown summary.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DrawdownSummary<A> {
+    pub max_drawdown_ratio: f64,
+    pub ratio_episode: DrawdownEpisode,
+    pub max_drawdown_abs: A,
+    pub abs_episode: DrawdownEpisode,
+    pub max_underwater_periods: usize,
+    pub recovered_at_end: bool,
+}
+
+/// Canonicalize IEEE-754 negative zero (`-0.0`) to positive zero (`+0.0`).
+#[allow(dead_code)]
+#[inline]
+pub(crate) fn canonical_zero(v: f64) -> f64 {
+    if v == 0.0 {
+        0.0
+    } else {
+        v
+    }
+}
