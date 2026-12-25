@@ -33,7 +33,10 @@ fn sr_variance_factor(sr_hat: f64, skewness: f64, raw_kurtosis: f64) -> Result<f
         });
     }
     let var_term = 1.0 - skewness * sr_hat + ((raw_kurtosis - 1.0) * 0.25) * sr_hat * sr_hat;
-    if !var_term.is_finite() || var_term <= 0.0 {
+    if !var_term.is_finite() {
+        return Err(MathError::NumericalOverflow);
+    }
+    if var_term <= 0.0 {
         return Err(MathError::InvalidParameter {
             name: "variance_term",
         });
@@ -102,6 +105,13 @@ pub fn dsr(
             },
         ));
     }
+    if let Some(val) = trials_sr_variance {
+        if !val.is_finite() || val < 0.0 {
+            return Err(MathError::InvalidParameter {
+                name: "trials_sr_variance",
+            });
+        }
+    }
     if n_independent_trials == 1 {
         return psr(sr_hat, 0.0, n_obs, skewness, raw_kurtosis);
     }
@@ -111,11 +121,6 @@ pub fn dsr(
                 UnavailableReason::MissingTrialDistribution,
             ))
         }
-        Some(val) if !val.is_finite() || val < 0.0 => {
-            return Err(MathError::InvalidParameter {
-                name: "trials_sr_variance",
-            })
-        }
         Some(val) if val == 0.0 => {
             return Ok(MetricOutcome::Unavailable(
                 UnavailableReason::MissingTrialDistribution,
@@ -124,10 +129,14 @@ pub fn dsr(
         Some(val) => val,
     };
     let n = n_independent_trials as f64;
-    let p1 = 1.0 - 1.0 / n;
-    let p2 = 1.0 - 1.0 / (n * std::f64::consts::E);
+    // Use lower-tail symmetry (`-Phi^-1(1/N)`) to preserve full 53-bit precision for large `N`.
+    let q1 = 1.0 / n;
+    let q2 = 1.0 / (n * std::f64::consts::E);
     let expected_max_z =
-        (1.0 - EULER_MASCHERONI) * normal_ppf(p1)? + EULER_MASCHERONI * normal_ppf(p2)?;
+        -((1.0 - EULER_MASCHERONI) * normal_ppf(q1)? + EULER_MASCHERONI * normal_ppf(q2)?);
+    if !expected_max_z.is_finite() {
+        return Err(MathError::NumericalOverflow);
+    }
     let sr_zero = v.sqrt() * expected_max_z;
     if !sr_zero.is_finite() {
         return Err(MathError::NumericalOverflow);

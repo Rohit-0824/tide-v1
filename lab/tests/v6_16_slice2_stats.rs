@@ -31,11 +31,45 @@ fn sharpe_ratio_excess_annualization_and_edge_cases() {
         }
         other => panic!("expected Available, got {other:?}"),
     }
-    // Excess over rf=0.01 -> mean=0 -> Sharpe=0.0 (+0.0 canonical)
-    match sharpe_ratio(&rs, 0.01, VarianceKind::Sample, None).unwrap() {
+    // Exact dyadic binary floats minus 0.5 -> exact mean=0 -> Sharpe=+0.0 canonical
+    let dyadic = [0.0, 0.25, 0.5, 0.75, 1.0];
+    match sharpe_ratio(&dyadic, 0.5, VarianceKind::Sample, None).unwrap() {
         MetricOutcome::Available(v) => assert_eq!(v.to_bits(), 0.0_f64.to_bits()),
         other => panic!("expected Available(0.0), got {other:?}"),
     }
+    // Population kind n=1 returns InsufficientObservations uniformly
+    assert_eq!(
+        sharpe_ratio(&[0.02], 0.0, VarianceKind::Population, None).unwrap(),
+        MetricOutcome::Unavailable(UnavailableReason::InsufficientObservations {
+            required: 2,
+            actual: 1
+        })
+    );
+    // Population Sharpe with n>=2
+    match sharpe_ratio(&dyadic, 0.25, VarianceKind::Population, None).unwrap() {
+        MetricOutcome::Available(v) => {
+            // mean(excess)=0.25, pop var = 0.125
+            assert_rel(v, 0.25 / 0.125_f64.sqrt(), 1e-13, "sharpe_pop");
+        }
+        other => panic!("expected Available, got {other:?}"),
+    }
+    // Excess subtraction overflow and non-finite ann_factor
+    assert_eq!(
+        sharpe_ratio(&[1e308, 1e308], -1e308, VarianceKind::Sample, None),
+        Err(MathError::NumericalOverflow)
+    );
+    assert_eq!(
+        sharpe_ratio(&rs, 0.0, VarianceKind::Sample, Some(f64::NAN)),
+        Err(MathError::InvalidParameter {
+            name: "annualization_factor"
+        })
+    );
+    assert_eq!(
+        sharpe_ratio(&rs, 0.0, VarianceKind::Sample, Some(f64::INFINITY)),
+        Err(MathError::InvalidParameter {
+            name: "annualization_factor"
+        })
+    );
     // Constant series -> ZeroVariance
     assert_eq!(
         sharpe_ratio(&[0.02, 0.02, 0.02], 0.0, VarianceKind::Sample, None).unwrap(),
@@ -179,11 +213,15 @@ fn normal_cdf_symmetry_monotonicity_and_tails() {
         1e-12,
         "cdf_m8",
     );
-    // Strict monotonicity across grid
+    // Non-decreasing monotonicity across grid (strictly increasing in central region)
     let xs = [-10.0, -5.0, -2.5, -1.0, -0.1, 0.0, 0.1, 1.0, 2.5, 5.0, 10.0];
     for w in xs.windows(2) {
         assert!(normal_cdf(w[0]).unwrap() <= normal_cdf(w[1]).unwrap());
     }
+    assert_eq!(normal_cdf(-38.0).unwrap(), 0.0);
+    assert_eq!(normal_cdf(38.0).unwrap(), 1.0);
+    assert_eq!(normal_cdf(-100.0).unwrap(), 0.0);
+    assert_eq!(normal_cdf(100.0).unwrap(), 1.0);
     assert_eq!(
         normal_cdf(f64::NAN),
         Err(MathError::NonFiniteInput { index: 0 })
@@ -209,12 +247,16 @@ fn normal_ppf_roundtrip_symmetry_and_boundaries() {
         1e-12,
         "ppf_025",
     );
-    // Symmetry and round-trip including extreme tails
-    for &p in &[1e-12, 1e-9, 1e-6, 0.001, 0.05, 0.25, 0.75, 0.95, 0.999, 1.0 - 1e-9] {
+    // Round-trip across tails including 1e-15 (note: 1.0 - p loses bits in f64 for tiny p)
+    for &p in &[1e-15, 1e-12, 1e-9, 1e-6, 0.001, 0.05, 0.25, 0.75, 0.95, 0.999, 1.0 - 1e-9] {
         let z = normal_ppf(p).unwrap();
         assert_rel(normal_cdf(z).unwrap(), p, 1e-11, "roundtrip_cdf_ppf");
-        let z_sym = normal_ppf(1.0 - p).unwrap();
-        assert_rel(z + z_sym, 0.0, 1e-12, "ppf_symmetry");
+    }
+    // Exact symmetry where `1.0 - p` preserves binary64 bits
+    for &p in &[0.001, 0.05, 0.25, 0.375] {
+        let z1 = normal_ppf(p).unwrap();
+        let z2 = normal_ppf(1.0 - p).unwrap();
+        assert!((z1 + z2).abs() <= 1e-12 * z1.abs().max(1.0), "symmetry mismatch for p={p}: {z1} vs {z2}");
     }
     for &bad in &[0.0, -0.0, -0.1, 1.0, 1.1, f64::NAN, f64::INFINITY] {
         assert!(normal_ppf(bad).is_err(), "expected error for p={bad}");
@@ -226,9 +268,16 @@ fn psr_and_dsr_match_blp_raw_kurtosis_formulas() {
     // Gaussian moments: skew=0, raw_kurt=3.0 -> denom = sqrt(1 + 0.5*SR^2)
     // sr_hat=0.5, sr_star=0.0, n=101 -> z = 0.5*10 / sqrt(1.125) = 4.714045207910317
     match psr(0.5, 0.0, 101, 0.0, 3.0).unwrap() {
-        MetricOutcome::Available(v) => assert_rel(v, 0.999_998_785_642_638, 1e-11, "psr_gauss"),
+        MetricOutcome::Available(v) => assert_rel(v, 0.999_998_785_766_263_6, 1e-12, "psr_gauss"),
         other => panic!("expected Available, got {other:?}"),
     }
+    // Non-positive variance term (extreme positive skew with raw_kurt=1.0)
+    assert_eq!(
+        psr(1.0, 0.0, 50, 2.0, 1.0),
+        Err(MathError::InvalidParameter {
+            name: "variance_term"
+        })
+    );
     // Equal benchmark -> z=0 -> PSR=0.5
     match psr(0.5, 0.5, 50, -0.3, 4.5).unwrap() {
         MetricOutcome::Available(v) => assert_rel(v, 0.5, 1e-13, "psr_equal"),
@@ -290,6 +339,37 @@ fn psr_and_dsr_match_blp_raw_kurtosis_formulas() {
             name: "trials_sr_variance"
         })
     );
+    // Validation runs even for N=1; N=0 and n_obs<2 return InsufficientObservations
+    assert_eq!(
+        dsr(0.5, Some(-0.01), 1, 100, 0.0, 3.0),
+        Err(MathError::InvalidParameter {
+            name: "trials_sr_variance"
+        })
+    );
+    assert_eq!(
+        dsr(0.5, None, 0, 100, 0.0, 3.0).unwrap(),
+        MetricOutcome::Unavailable(UnavailableReason::InsufficientObservations {
+            required: 1,
+            actual: 0
+        })
+    );
+    assert_eq!(
+        dsr(0.5, Some(0.05), 10, 1, 0.0, 3.0).unwrap(),
+        MetricOutcome::Unavailable(UnavailableReason::InsufficientObservations {
+            required: 2,
+            actual: 1
+        })
+    );
+    // Very large N preserves lower-tail precision without rounding 1.0 - 1/N to 1.0
+    let d_1e12 = match dsr(0.5, Some(0.05), 1_000_000_000_000, 100, 0.0, 3.0).unwrap() {
+        MetricOutcome::Available(v) => v,
+        other => panic!("expected Available, got {other:?}"),
+    };
+    let d_1e16 = match dsr(0.5, Some(0.05), 10_000_000_000_000_000, 100, 0.0, 3.0).unwrap() {
+        MetricOutcome::Available(v) => v,
+        other => panic!("expected Available, got {other:?}"),
+    };
+    assert!(d_1e12 >= d_1e16 && d_1e16.is_finite());
 }
 
 #[test]
@@ -376,6 +456,19 @@ fn pbo_cscv_matrix_ties_and_partitions() {
     assert!(pbo(&matrix, 18).is_err()); // S > 16 bound
     let ragged = vec![vec![0.1, 0.2], vec![0.1], vec![0.2, 0.3], vec![0.1, 0.2]];
     assert!(pbo(&ragged, 4).is_err());
+    assert!(pbo(&matrix[..6], 4).is_err()); // T % S != 0
+    assert!(pbo(&matrix[..2], 4).is_err()); // T < S
+    let nan_mat = vec![vec![f64::NAN, 0.0]; 8];
+    assert_eq!(pbo(&nan_mat, 4), Err(MathError::NonFiniteInput { index: 0 }));
+    // Non-zero constant matrix (+inf vs 0.0 ties) -> deterministic finite output
+    let pos_const = vec![vec![0.01, 0.02]; 8];
+    match pbo(&pos_const, 4).unwrap() {
+        MetricOutcome::Available(sp) => {
+            assert_eq!(sp.num_splits, 6);
+            assert!(sp.logit_mean.is_finite());
+        }
+        other => panic!("expected Available, got {other:?}"),
+    }
     // Constant-all-zero matrix -> all zero-var tied mid-ranks, deterministic finite output
     let zeros = vec![vec![0.0, 0.0]; 8];
     match pbo(&zeros, 4).unwrap() {

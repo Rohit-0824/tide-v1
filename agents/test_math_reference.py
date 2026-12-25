@@ -1,4 +1,4 @@
-"""Independent Python stdlib reference oracle suite for V6-16 Slice 1.
+"""Independent Python stdlib reference oracle suite for V6-16 Slices 1 & 2.
 
 Uses ONLY Python standard library (`fractions.Fraction`, `decimal.Decimal` at
 80-digit precision, `struct`, `subprocess`) and invokes the compiled Rust

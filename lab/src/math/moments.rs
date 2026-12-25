@@ -114,7 +114,7 @@ pub fn sharpe_ratio(
         }
     };
     let n = returns.len();
-    if matches!(kind, VarianceKind::Sample) && n < 2 {
+    if n < 2 {
         return Ok(MetricOutcome::Unavailable(
             UnavailableReason::InsufficientObservations {
                 required: 2,

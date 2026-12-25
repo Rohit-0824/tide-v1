@@ -318,6 +318,7 @@ fn run_math_eval() -> Result<(), String> {
             }
             "PBO" => {
                 let (s_str, rest) = payload
+                    .trim_start()
                     .split_once(' ')
                     .ok_or_else(|| "PBO expects: num_partitions row1|row2|...".to_string())?;
                 let num_partitions = s_str.trim().parse::<usize>().map_err(|_| "bad S".to_string())?;
