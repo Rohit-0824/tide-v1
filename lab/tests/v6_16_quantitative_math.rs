@@ -364,7 +364,7 @@ fn covariance_correlation_mixed_scale_near_constant_and_boundaries() {
     my_sm[199] = 1e2;
     assert_rel_close(
         unwrap_available(covariance(&mx_big, &my_sm, VarianceKind::Sample), "mixed small q"),
-        2.0e310 / 199.0,
+        (200.0_f64 / 199.0) * 1.0e308,
         1e-12,
         "mixed small q",
     );
