@@ -1,6 +1,6 @@
 # Tide Agent Instructions
 
-Authoritative repository for **Tide V5** (standalone Windows 10/11 paper-trading and quantitative research application for NSE cash equities). **Live-money trading is permanently disabled and unauthorized.**
+Authoritative repository for **Tide V6** (standalone Windows 10/11 paper-trading and quantitative research application for NSE cash equities). **Live-money trading is permanently disabled and unauthorized.**
 
 ## Non-negotiable rules
 - **Paper-only safety:** No live-money trading, broker order routes, real credentials, `.env*`, private market data, or account databases in source control, tests, or workflows.
@@ -44,3 +44,19 @@ The superseded minimal foundation scaffold from PR #1 is preserved under `archiv
 5. **Isolated worktrees & single-writer ownership:** Assign independent writers separate branches/worktrees with one writer per file; prohibit concurrent checkpoint writes, conflicting `Cargo.toml`/`Cargo.lock` edits, force pushes, unapproved branch deletions, and direct `main` merges.
 6. **Independent review & remediation:** The implementation author is never the sole reviewer. Classify findings (`BLOCKER`, `MAJOR`, `MINOR`, `NIT`), remediate cleanly, verify affected scope, and obtain fresh independent review on the exact final head SHA.
 7. **Evidence-based completion & approval gates:** Never mark an unexecuted check passed or label projected values as raw CI stdout. Stop at explicit owner approval gates before merging feature PRs, modifying `Cargo.lock`, deleting branches, using paid services, or activating live providers. `SIMULATION_ONLY` remains permanent.
+
+## WORKSPACE IDENTITY AND STALE CONTEXT PREVENTION
+1. **Verify repo identity before every operation:** Run `git -C <abs-path>` to confirm canonical root, `--git-common-dir`, remote (`Rohit-0824/tide-v1`), active branch, full HEAD SHA, worktree list, and clean status. Never infer repo identity from the shell CWD.
+2. **Permanent STOP ORDER on stale V5:** `E:\Tide-Workspace\Tide` (`1c5c208`) is archived V5 and permanently off-limits as a baseline. Never resume PR #26, replay completed missions (`V6-13`/`V6-14`/`V6-15`), or read V5 checkpoints (`Tide/.agent-memory/*`, `Tide/reports/master/*`) for V6 work.
+3. **Checkpoint authority order:** (1) Verified live GitHub remote and commit ancestry, (2) revision-matched mirrored checkpoints (`EXECUTION_STATE.json` byte-identical to `reports/master/EXECUTION_STATE.json`), (3) exact-head CI and review receipts, (4) clean local worktrees, (5) historical session memory. Quarantine conflicting checkpoints as `STALE`; never treat a local merge commit as proof of a remote merge.
+4. **Post-compaction re-verification:** After any context compaction or session restart, re-verify repository root, HEAD SHA, live PR/remote state, and `EXECUTION_STATE.json` before dispatching edits or continuing a mission.
+5. **Write-target revalidation & stop-on-mismatch:** Every subagent packet must pin authorized worktree, base SHA, and disjoint file ownership. Revalidate target path and HEAD SHA before any write, commit, push, or merge; stop immediately on `STATE_MISMATCH`.
+6. **Preserve user files:** Prohibits `git reset --hard`, `git clean -fd`, force pushes, broad checkouts/restores, unapproved stashing, recursive deletions, or credential/auth mutations.
+
+## MAXIMUM PARALLEL AGENT EXECUTION PROTOCOL (ADDENDUM)
+1. **Free-model-first routing:** Discover actual configured models, effective input budgets (`contextWindow - maxOutputTokens`), free pricing, quotas, skills, and MCPs before each wave. Route subagents to verified free or included-quota models (preferring configured OpenRouter/OmniRoute non-Gemini endpoints when instructed) before primary Commander tokens; never incur unapproved paid usage or start local Ollama inference below the RAM guard.
+2. **Capability-matched restrictions:** Restrict low-reliability toolcall models (e.g., ScaleDown) strictly to deterministic read-only shell inspection — never mathematical synthesis, coding, test design, or review. Route numerical correctness, architecture, and independent reviews to verified strong reasoning models.
+3. **Dynamic parallel scheduling:** Track tasks through `QUEUED -> READY -> RUNNING -> REVIEW -> VERIFIED -> COMPLETE` (`BLOCKED`/`DEFERRED`/`NOT_RUN`). Refill freed slots immediately as dependencies clear using reactive notifications rather than polling loops, and stagger launches to reduce rate-limit contention.
+4. **Bounded failover & outage recovery:** On HTTP `429`/`502`/`503` or quota exhaustion, stop retrying exhausted endpoints, fail over once to a healthy authorized model, preserve completed receipts, mark unexecuted independent reviews `NOT_RUN` (never fabricate), and record the exact reason whenever Commander performs direct fallback work.
+5. **Skill discovery & repository-installation provenance registry:** Load only relevant installed skills verified in the target workspace (do not load unrelated domain skills). Classify external repositories strictly as `RESEARCHED`, `SHORTLISTED`, or `REFERENCE` versus `INSTALLED`, `VERIFIED_ACTIVE`, or `UNAVAILABLE`. Installing external skills or repositories requires source/commit pinning, checksum/license vetting, owner approval, and a recorded provenance receipt.
+6. **Resource & cloud gates:** Enforce the `>= 1.0 GiB` free RAM guard before any local Cargo build/test (Windows 8 GB target); default to GitHub Actions (`workflow_dispatch`) for Rust verification after connectivity and exact-head checks. `SIMULATION_ONLY` remains permanent.

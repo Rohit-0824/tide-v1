@@ -1,7 +1,7 @@
 {
   "schema": 2,
   "program": "TIDE_V6",
-  "updated": "2026-12-24",
+  "updated": "2026-12-25",
   "sources": {
     "phase_1": "https://share.gemini.google/HZSThcEQiief",
     "phase_2": "https://share.gemini.google/lpo0PO7XgRsk",
@@ -92,8 +92,8 @@
       "evidence_quality": "MEDIUM_ADVISORY",
       "verified_finding": "11 strategy families evaluated across a 4-stage pipeline.",
       "proposed_capability": "Replaceable StrategyPort registry declaring data requirements and versioning.",
-      "existing_implementation": "lab/src/lib.rs and lab/src/agents.rs baseline policies.",
-      "missing_implementation": "Trait-based StrategyPort registry and metadata schema.",
+      "existing_implementation": "lab/src/lib.rs, lab/src/agents.rs, lab/src/strategy.rs, and lab/tests/v6_15_strategy_interface.rs (StrategyPort, StrategyDescriptor, ValidatedParams, StrategyObservation, StrategyCatalog).",
+      "missing_implementation": "Downstream backtester and strategy qualification wiring deferred to V6-17/V6-18/V6-43.",
       "module": "lab, agents",
       "dependencies": [
         "V6-03"
@@ -101,7 +101,9 @@
       "acceptance_criteria": "Multiple test strategies plug in via StrategyPort without modifying OMS/risk.",
       "mission": "V6-15",
       "resource_implications": "Low",
-      "decision": "ADAPT"
+      "decision": "ADAPT",
+      "implementation_status": "MERGED_TO_MAIN",
+      "evidence_ref": "PR #34 @ 782d77b1 -> main 18403f31 (runs 51551735707, 51552630867; Goldfish a60eaa06 CLEAN)"
     },
     {
       "id": "DR06",
@@ -787,7 +789,9 @@
       "known_risks": "Overfitting, regime breaks, overnight cash shorting blocked outside SLBM (~176 F&O stocks)",
       "unresolved_questions": "Empirical Indian out-of-sample net Sharpe on each prioritized strategy remains to be measured.",
       "mission": "V6-43, V6-45",
-      "decision": "ADAPT"
+      "decision": "ADAPT",
+      "implementation_status": "PARTIAL_V6_15_STRATEGY_INTERFACE",
+      "evidence_ref": "PR #34 @ 782d77b1 -> main 18403f31 (runs 51551735707, 51552630867; Goldfish a60eaa06 CLEAN) delivers StrategyPort/Catalog contract in lab/src/strategy.rs; Gate 0 L3/manipulation rejection, 2x cost shock, and leakage linter remain PLANNED under V6-43/V6-44."
     },
     {
       "id": "DR44",

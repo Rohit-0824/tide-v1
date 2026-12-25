@@ -1,8 +1,8 @@
 {
   "mission": "TIDE_MASTER_V6",
-  "updated": "2026-12-24",
-  "revision": "9b5051fc80d48fefb71a4100399aaf0ab14e1863",
-  "working_tree": "V6_14_MERGED_SYNCED (PR #32 merged at 9b5051fc; 223/223 unique 4-crate Rust tests + build green; Goldfish 70e48ef9 CLEAN; standalone simulator::calibration with UNCALIBRATED labels; next: V6-15)",
+  "updated": "2026-12-25",
+  "revision": "18403f31b7ef801b3c25ee982ee8b7e9481f6284",
+  "working_tree": "V6_15_MERGED_SYNCED (PR #34 merged at 18403f31; 45/45 unique tests: tide-lab 38 + agents Python 7 + builds green; Goldfish a60eaa06 CLEAN; next: V6-16 Slice 1)",
   "commander_model": "Antigravity Commander (Gemini Neon High)",
   "worker_receipts": [
     {
@@ -261,7 +261,7 @@
     "native_replay": "First run backend and actor exact tests and panel binary test. Then on a fingerprinted candidate use isolated synthetic fixture from replay_control_checks_provenance_cohorts_and_calendar; sign in, leave simulation idle and flat, open Home > Offline replay, load absolute local manifest, and Step: 2/Open/0, 3/ExitOnly/0, 4/Closed/1, then Finished. Record first differing step, panel fault/error text, signed-in state and artifact hash, without credentials. Verify real lock/unlock revokes authorization and does not auto-resume. Keep native gate open until evidence exists.",
     "owner_verification_prepared": {
       "prerequisite": "Current candidate desktop build from the guarded OMS/hft-app/desktop-ui sequence; the existing desktop/target/debug/desktop-ui.exe predates the inventory, replay and auth changes and must not be used.",
-      "generate_fixture": "From E:\\Tide-Workspace\\Tide: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\New-TideNativeReplayFixture.ps1",
+      "generate_fixture": "From verified Tide V6 repository root: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\New-TideNativeReplayFixture.ps1",
       "launch": "$env:TIDE_DESKTOP_CONFIG='<desktop_config_path from the script output>'; .\\desktop\\target\\debug\\desktop-ui.exe",
       "replay_steps": "Sign in as owner; keep simulation idle and flat; open Home > Offline replay; paste the absolute manifest_path; Load replay; press Step three times (optionally a fourth). Expected visible values: 2 frames / Open / 0 gaps, then 3 / ExitOnly / 0, then 4 / Closed / 1, then Finished. Calendar should read synthetic-test-v1. Record the first step that differs and any fault text.",
       "lock_steps": "While signed in, press Win+L and unlock Windows. Expected: private views are redacted behind sign-in, no automatic resume. Sign in again and press Resume explicitly. Expected: simulation resumes only after explicit action.",
@@ -425,8 +425,8 @@
       "owner": "Commander; strategy_review read-only completed",
       "resources": "cloud Windows GNU + Python 3.11; eligible real data still absent",
       "acceptance": "Frozen strategies, four policies, stresses, complete metrics and mean daily net interval",
-      "verification": "cloud run 51020231964 (lab 22/22 + built agents.exe 2d453959... + Python agents 7/7)",
-      "evidence": "CLOUD_VERIFIED_INFRA (cloud-T10-agents-51020231964.json): determinism, SIMULATION_ONLY, UNQUALIFIED, fee-aware -2533 paise oracle, single sealed holdout, unresolved failure retention, and overlap/leakage rejection all PASSED. Market strategy qualification remains UNQUALIFIED (no eligible real NSE data).",
+      "verification": "PR #34 runs 51551735707 (tide-lab 38/38 + builds) & 51552630867 (Python agents 7/7; 45/45 unique tests on 782d77b1 -> main 18403f31); prior cloud run 51020231964 (lab 22/22 + agents.exe 2d453959... + Python agents 7/7)",
+      "evidence": "CLOUD_VERIFIED_INFRA (PR #34 @ 782d77b1 -> main 18403f31, runs 51551735707/51552630867, Goldfish a60eaa06 CLEAN; prior cloud-T10-agents-51020231964.json): StrategyPort/Catalog contract tests, determinism, SIMULATION_ONLY, UNQUALIFIED, fee-aware -2533 paise oracle, single sealed holdout, unresolved failure retention, and overlap/leakage rejection all PASSED. Market strategy qualification remains UNQUALIFIED (no eligible real NSE data).",
       "next": "Retain UNQUALIFIED until eligible real NSE dataset is supplied."
     },
     {
@@ -781,7 +781,7 @@
     ],
     "verification": "scripts/release/operator-guide.md created; scripts/Test-TideReleasePackage.ps1 7/7 passed; W11 reviewed feed_supervisor.rs (unregistered in lib.rs). Cargo builds blocked at 0.997 GiB free physical RAM (<1.0 GiB guard)."
   },
-  "next_actionable": "Implement V6-14 (Simulator Calibration: Baseline/Conservative/Stressed profiles, FidelityTier, L2 queue models, overnight gap stops, zero double-counting, UNCALIBRATED labels) on feat/v6-14-simulator-calibration. Native Windows GUI / Win+L acceptance (V6-33) remains NOT_RUN.",
+  "next_actionable": "Implement V6-16 Slice 1 (Quantitative Mathematics: pure-std returns, drawdown, variance/stddev, covariance/correlation, causal rolling windows in lab/src/math/) on feat/v6-16-quantitative-math. Slice 2 remains DEFERRED. Native Windows GUI / Win+L acceptance (V6-33) remains NOT_RUN.",
   "v6_14_simulator_calibration": {
     "status": "CLOUD_VERIFIED_STANDALONE",
     "pr_number": 32,
@@ -802,6 +802,29 @@
     "comparison_report_sha256": "98ca990eadb32c5acd648ad7391f3ae24906b14158a9c65fd5e422b8d179316b",
     "comparison_report_provenance": "deterministic integer projection (not raw CI stdout)",
     "integration_boundary": "standalone module in desktop/src/simulator/src/calibration.rs; downstream wiring deferred to V6-17/V6-43",
+    "native_windows_v6_33": "NOT_RUN"
+  },
+  "v6_15_strategy_interface": {
+    "status": "CLOUD_VERIFIED_MERGED",
+    "pr_number": 34,
+    "verified_head_sha": "782d77b19b88552d64e396447842ce54754fef0e",
+    "merge_commit_sha": "18403f31b7ef801b3c25ee982ee8b7e9481f6284",
+    "cloud_run_ids": {
+      "rust": 51551735707,
+      "python": 51552630867
+    },
+    "unique_tests_passed": 45,
+    "by_suite": {
+      "tide-lab": 38,
+      "agents-python": 7
+    },
+    "build_status": "PASSED",
+    "run_audit": false,
+    "goldfish_review": "a60eaa06-be95-4361-b18b-975934dd1bf1 (CLEAN on 782d77b1)",
+    "lab_cargo_lock_sha256": "ada778668e43f171a587408e10ec20e7f4918105734bf76e43f4123ee91b2012",
+    "desktop_cargo_lock_sha256": "03109acacdff569111fda805fbf79fedc15c8c0e7f72a76823f7886235471319",
+    "branch_protection_status": "UNVERIFIED_HTTP_403",
+    "integration_boundary": "lab/src/strategy.rs + lab/tests/v6_15_strategy_interface.rs (16 contract tests); downstream backtester/qualification wiring deferred to V6-17/V6-18/V6-43",
     "native_windows_v6_33": "NOT_RUN"
   }
 }

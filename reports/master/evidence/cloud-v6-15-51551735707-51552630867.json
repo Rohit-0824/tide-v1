@@ -1,0 +1,51 @@
+{
+  "receipt_id": "cloud-v6-15-51551735707-51552630867",
+  "mission": "V6-15",
+  "pr_number": 34,
+  "branch": "feat/v6-15-strategy-interface",
+  "verified_head_sha": "782d77b19b88552d64e396447842ce54754fef0e",
+  "merge_commit_sha": "18403f31b7ef801b3c25ee982ee8b7e9481f6284",
+  "merged_at_utc": "2026-12-25T12:15:38Z",
+  "runs": {
+    "rust": {
+      "workflow": "tide-rust-ci",
+      "run_id": 51551735707,
+      "run_url": "https://github.com/Rohit-0824/tide-v1/actions/runs/51551735707",
+      "exit_code": 0,
+      "unique_tests_passed": 38,
+      "build_status": "PASSED"
+    },
+    "python": {
+      "workflow": "tide-python-tests",
+      "run_id": 51552630867,
+      "run_url": "https://github.com/Rohit-0824/tide-v1/actions/runs/51552630867",
+      "exit_code": 0,
+      "unique_tests_passed": 7
+    }
+  },
+  "unique_tests_passed": 45,
+  "failed": 0,
+  "ignored": 0,
+  "run_audit": false,
+  "lab_cargo_lock_sha256": "ada778668e43f171a587408e10ec20e7f4918105734bf76e43f4123ee91b2012",
+  "desktop_cargo_lock_sha256": "03109acacdff569111fda805fbf79fedc15c8c0e7f72a76823f7886235471319",
+  "branch_protection_status": "UNVERIFIED_HTTP_403",
+  "independent_reviews": [
+    {
+      "agent_id": "a60eaa06-be95-4361-b18b-975934dd1bf1",
+      "type": "egm-codebase-details",
+      "verdict": "CLEAN",
+      "head_sha": "782d77b19b88552d64e396447842ce54754fef0e",
+      "open_findings": 0
+    },
+    {
+      "agent_id": "3da2e8e3-45b9-410b-8079-8ac6872d82be",
+      "type": "egm-design",
+      "verdict": "CLEAN",
+      "head_sha": "ebb6c513",
+      "notes": "Delta to 782d77b1 verified syntax-only"
+    }
+  ],
+  "integration_boundary": "lab/src/strategy.rs + lab/tests/v6_15_strategy_interface.rs (16 contract tests); downstream backtester/qualification wiring deferred to V6-17/V6-18/V6-43",
+  "native_windows_v6_33": "NOT_RUN"
+}
