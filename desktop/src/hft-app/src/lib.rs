@@ -40,6 +40,7 @@
 //! SQLite serializes durable emergency intent against order admission.
 //! The account owner reconciles cancellation and maintains the legacy mirror.
 
+pub mod ai_provider;
 pub mod auth;
 pub mod authenticated_control;
 
