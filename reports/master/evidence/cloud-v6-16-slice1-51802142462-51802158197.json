@@ -1,0 +1,81 @@
+{
+  "receipt_id": "cloud-v6-16-slice1-51802142462-51802158197",
+  "mission": "V6-16",
+  "slice": "Slice 1 (pure-std deterministic arithmetic/return/drawdown/dispersion/correlation/rolling)",
+  "pr_number": 36,
+  "branch": "feat/v6-16-quantitative-math",
+  "base_main_sha": "f07799322d830f3ec0c8e926d241aa4fe6c02da9",
+  "verified_head_sha": "0731c41e8ed63be7ed026b9f9b58416784d7dc50",
+  "merge_commit_sha": "ba6b308d9f40c267016a0c997b440d08341eeb0e",
+  "merged_at_utc": "2026-12-25T15:49:53Z",
+  "tdd_red": {
+    "workflow": "tide-rust-ci",
+    "run_id": 51797963516,
+    "commit": "c112ede7",
+    "compile_errors": 0,
+    "existing_passed": 38,
+    "new_v6_16_passed": 0,
+    "new_v6_16_total": 7
+  },
+  "runs": {
+    "rust": {
+      "workflow": "tide-rust-ci",
+      "run_id": 51802142462,
+      "run_url": "https://github.com/Rohit-0824/tide-v1/actions/runs/51802142462",
+      "exit_code": 0,
+      "unique_tests_passed": 45,
+      "breakdown": "12 lib + 10 replay + 16 v6_15 + 7 v6_16",
+      "tide_lab_warnings": 0,
+      "build_status": "PASSED",
+      "builds": [
+        "hft-app",
+        "desktop-ui"
+      ]
+    },
+    "python": {
+      "workflow": "tide-python-tests",
+      "run_id": 51802158197,
+      "run_url": "https://github.com/Rohit-0824/tide-v1/actions/runs/51802158197",
+      "exit_code": 0,
+      "unique_tests_passed": 9,
+      "includes": "2/2 test_math_reference.py invoking real agents.exe --math-eval"
+    }
+  },
+  "unique_tests_passed": 54,
+  "failed": 0,
+  "ignored": 0,
+  "run_audit": false,
+  "lab_cargo_lock_sha256": "ada778668e43f171a587408e10ec20e7f4918105734bf76e43f4123ee91b2012",
+  "desktop_cargo_lock_sha256": "03109acacdff569111fda805fbf79fedc15c8c0e7f72a76823f7886235471319",
+  "branch_protection_status": "UNVERIFIED_HTTP_403",
+  "independent_reviews": [
+    {
+      "agent_id": "3c895b01-eae1-4659-82dc-9041b5018087",
+      "type": "egm-codebase-details",
+      "round": "R1",
+      "verdict": "FINDINGS_REMEDIATED",
+      "head_sha": "dcab8cce",
+      "notes": "2 MAJOR + 2 MINOR + NITs resolved in subsequent commits"
+    },
+    {
+      "agent_id": "abaadfd1-2894-4ed2-abd6-72f3b9972a05",
+      "type": "egm-codebase-details",
+      "round": "R2",
+      "verdict": "CLEAN",
+      "head_sha": "4fc0f495",
+      "notes": "2 non-blocking NITs"
+    },
+    {
+      "agent_id": "910f7e75-b520-4505-afd4-bbd53591db0a",
+      "type": "egm-codebase-details",
+      "round": "R3_INCREMENTAL",
+      "verdict": "CLEAN",
+      "head_sha": "0731c41e8ed63be7ed026b9f9b58416784d7dc50",
+      "open_findings": 0
+    }
+  ],
+  "integration_boundary": "lab/src/math/{mod,returns,drawdown,dispersion,correlation,rolling}.rs + lab/src/bin/agents.rs (--math-eval read-only bridge) + lab/tests/v6_16_quantitative_math.rs + agents/test_math_reference.py; pure Rust std with zero new dependencies",
+  "slice2_status": "DEFERRED_MINIMUM_V6_18_DEPS_CONDITIONALLY_AUTHORIZED",
+  "nist_numacc_status": "REQUIRES_PRIMARY_SOURCE_VERIFICATION",
+  "native_windows_v6_33": "NOT_RUN"
+}

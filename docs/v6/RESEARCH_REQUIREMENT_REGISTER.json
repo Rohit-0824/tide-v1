@@ -83,7 +83,9 @@
       "acceptance_criteria": "Unit tests match independent reference calculations within strict tolerance.",
       "mission": "V6-16",
       "resource_implications": "Low (CPU-only)",
-      "decision": "ADOPT"
+      "decision": "ADOPT",
+      "implementation_status": "PARTIAL_V6_16_SLICE1_MERGED",
+      "evidence_ref": "PR #36 @ 0731c41e -> main ba6b308d (runs 51802142462, 51802158197; Goldfish 910f7e75 CLEAN); Slice 2 DSR/MinBTL/PSR/PBO deferred"
     },
     {
       "id": "DR05",
@@ -2056,7 +2058,9 @@
       "acceptance_criteria": "Verified per owning baseline mission acceptance without weakening SIMULATION_ONLY or 8 GB RAM limits.",
       "mission": "V6-16, V6-17, V6-18, V6-44",
       "resource_implications": "Free-tier \u20b90 baseline; 8 GB Windows RAM ceiling.",
-      "decision": "ADAPT_INTO_EXISTING_BASELINE"
+      "decision": "ADAPT_INTO_EXISTING_BASELINE",
+      "implementation_status": "PARTIAL_V6_16_SLICE1_MERGED",
+      "evidence_ref": "PR #36 @ 0731c41e -> main ba6b308d (runs 51802142462, 51802158197; Goldfish 910f7e75 CLEAN); V6-17/V6-18/V6-44 remain open"
     },
     {
       "id": "DR102",
