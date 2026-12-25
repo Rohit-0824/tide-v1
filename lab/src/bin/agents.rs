@@ -46,6 +46,7 @@ fn fmt_err(e: &MathError) -> String {
         MathError::InvalidCompoundedReturn { index } => {
             format!("ERR InvalidCompoundedReturn:{index}")
         }
+        MathError::InvalidParameter { name } => format!("ERR InvalidParameter:{name}"),
         MathError::NumericalOverflow => "ERR NumericalOverflow".to_string(),
     }
 }
@@ -57,6 +58,8 @@ fn fmt_unavail(r: &UnavailableReason) -> String {
             format!("InsufficientObservations:{required}:{actual}")
         }
         UnavailableReason::ZeroVariance { series } => format!("ZeroVariance:{series}"),
+        UnavailableReason::MissingTrialDistribution => "MissingTrialDistribution".to_string(),
+        UnavailableReason::NonPositiveEdge => "NonPositiveEdge".to_string(),
     }
 }
 
@@ -233,6 +236,107 @@ fn run_math_eval() -> Result<(), String> {
                 let (w, rest) = parse_window_and_rest(payload)?;
                 let (xs, ys) = parse_pair(rest)?;
                 fmt_outcomes(math::rolling_correlation(&xs, &ys, w))
+            }
+            "SHARPE" => {
+                let parts: Vec<&str> = payload.split_whitespace().collect();
+                if parts.len() != 4 {
+                    return Err("SHARPE expects: S|P rf ann|NONE csv".to_string());
+                }
+                let kind = match parts[0] {
+                    "S" => VarianceKind::Sample,
+                    "P" => VarianceKind::Population,
+                    other => return Err(format!("bad variance kind: {other}")),
+                };
+                let rf = parts[1].parse::<f64>().map_err(|_| format!("bad rf: {}", parts[1]))?;
+                let ann = if parts[2] == "NONE" {
+                    None
+                } else {
+                    Some(parts[2].parse::<f64>().map_err(|_| format!("bad ann: {}", parts[2]))?)
+                };
+                let rs = parse_f64_list(parts[3])?;
+                fmt_outcome_f64(math::sharpe_ratio(&rs, rf, kind, ann))
+            }
+            "SKEW" => fmt_outcome_f64(math::skewness(&parse_f64_list(payload)?)),
+            "RAW_KURT" => fmt_outcome_f64(math::raw_kurtosis(&parse_f64_list(payload)?)),
+            "NORM_CDF" => {
+                let x = payload.trim().parse::<f64>().map_err(|_| format!("bad x: {payload}"))?;
+                fmt_scalar_f64(math::normal_cdf(x))
+            }
+            "NORM_PPF" => {
+                let p = payload.trim().parse::<f64>().map_err(|_| format!("bad p: {payload}"))?;
+                fmt_scalar_f64(math::normal_ppf(p))
+            }
+            "PSR" => {
+                let p: Vec<&str> = payload.split_whitespace().collect();
+                if p.len() != 5 {
+                    return Err("PSR expects: sr_hat sr_star n_obs skew raw_kurt".to_string());
+                }
+                let sr_hat = p[0].parse::<f64>().map_err(|_| "bad sr_hat".to_string())?;
+                let sr_star = p[1].parse::<f64>().map_err(|_| "bad sr_star".to_string())?;
+                let n_obs = p[2].parse::<usize>().map_err(|_| "bad n_obs".to_string())?;
+                let skew = p[3].parse::<f64>().map_err(|_| "bad skew".to_string())?;
+                let kurt = p[4].parse::<f64>().map_err(|_| "bad raw_kurt".to_string())?;
+                fmt_outcome_f64(math::psr(sr_hat, sr_star, n_obs, skew, kurt))
+            }
+            "DSR" => {
+                let p: Vec<&str> = payload.split_whitespace().collect();
+                if p.len() != 6 {
+                    return Err("DSR expects: sr_hat var|NONE n_trials n_obs skew raw_kurt".to_string());
+                }
+                let sr_hat = p[0].parse::<f64>().map_err(|_| "bad sr_hat".to_string())?;
+                let var = if p[1] == "NONE" {
+                    None
+                } else {
+                    Some(p[1].parse::<f64>().map_err(|_| "bad var".to_string())?)
+                };
+                let n_trials = p[2].parse::<usize>().map_err(|_| "bad n_trials".to_string())?;
+                let n_obs = p[3].parse::<usize>().map_err(|_| "bad n_obs".to_string())?;
+                let skew = p[4].parse::<f64>().map_err(|_| "bad skew".to_string())?;
+                let kurt = p[5].parse::<f64>().map_err(|_| "bad raw_kurt".to_string())?;
+                fmt_outcome_f64(math::dsr(sr_hat, var, n_trials, n_obs, skew, kurt))
+            }
+            "MIN_TRL" => {
+                let p: Vec<&str> = payload.split_whitespace().collect();
+                if p.len() != 5 {
+                    return Err("MIN_TRL expects: sr_hat sr_star skew raw_kurt conf".to_string());
+                }
+                let sr_hat = p[0].parse::<f64>().map_err(|_| "bad sr_hat".to_string())?;
+                let sr_star = p[1].parse::<f64>().map_err(|_| "bad sr_star".to_string())?;
+                let skew = p[2].parse::<f64>().map_err(|_| "bad skew".to_string())?;
+                let kurt = p[3].parse::<f64>().map_err(|_| "bad raw_kurt".to_string())?;
+                let conf = p[4].parse::<f64>().map_err(|_| "bad conf".to_string())?;
+                fmt_outcome_f64(math::min_trl(sr_hat, sr_star, skew, kurt, conf))
+            }
+            "MIN_BTL" => {
+                let p: Vec<&str> = payload.split_whitespace().collect();
+                if p.len() != 2 {
+                    return Err("MIN_BTL expects: n_trials target_sr".to_string());
+                }
+                let n_trials = p[0].parse::<usize>().map_err(|_| "bad n_trials".to_string())?;
+                let target_sr = p[1].parse::<f64>().map_err(|_| "bad target_sr".to_string())?;
+                fmt_outcome_f64(math::min_btl(n_trials, target_sr))
+            }
+            "PBO" => {
+                let (s_str, rest) = payload
+                    .trim_start()
+                    .split_once(' ')
+                    .ok_or_else(|| "PBO expects: num_partitions row1|row2|...".to_string())?;
+                let num_partitions = s_str.trim().parse::<usize>().map_err(|_| "bad S".to_string())?;
+                let mut matrix = Vec::new();
+                for row_str in rest.split('|') {
+                    matrix.push(parse_f64_list(row_str)?);
+                }
+                match math::pbo(&matrix, num_partitions) {
+                    Ok(MetricOutcome::Available(s)) => format!(
+                        "OK_PBO {} {} {} {}",
+                        fmt_f64(s.pbo),
+                        fmt_f64(s.prob_oos_loss),
+                        fmt_f64(s.logit_mean),
+                        s.num_splits
+                    ),
+                    Ok(MetricOutcome::Unavailable(r)) => format!("UNAVAIL {}", fmt_unavail(&r)),
+                    Err(e) => fmt_err(&e),
+                }
             }
             other => return Err(format!("unknown math-eval command: {other}")),
         };
