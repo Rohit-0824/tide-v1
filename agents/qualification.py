@@ -234,8 +234,8 @@ def _build_purged_fold(
         purged = False
         embargoed = False
         for s, e in test_spans:
-            t_start = intervals[s].start_ms
-            t_end = intervals[e - 1].end_ms
+            t_start = min(intervals[p].start_ms for p in range(s, e))
+            t_end = max(intervals[p].end_ms for p in range(s, e))
             # Purge any training observation whose [start_ms, label_available_ms] overlaps
             # [t_start - purge_ms, t_end].
             if iv_start <= t_end and iv_label_end >= t_start - purge_ms:
@@ -386,10 +386,10 @@ def check_single_touch_holdout_registry(registry: Path) -> None:
             continue
         identity = receipt.get("identity") or {}
         holdout_rows = (identity.get("splits") or {}).get("holdout") or []
+        require(bool(holdout_rows), f"holdout attempt {attempt_path.name} missing split hashes")
         for row in holdout_rows:
             sha = row.get("sha256")
-            if not sha:
-                continue
+            require(isinstance(sha, str) and bool(sha), f"holdout attempt {attempt_path.name} missing sha256")
             require(
                 sha not in seen,
                 f"holdout session {sha[:12]} accessed multiple times ({seen.get(sha)} and {attempt_path.name})",
@@ -444,6 +444,93 @@ def _bps_paise_half_up(turnover_p: int, bps: int) -> int:
     return (turnover_p * bps + 5_000) // 10_000
 
 
+VALID_FIDELITIES = ("OHLCV", "TOP_OF_BOOK", "L1", "L2", "L3")
+REQUIRED_CRITERIA_KEYS = (
+    "min_sessions",
+    "min_trades",
+    "min_psr",
+    "min_dsr",
+    "max_pbo",
+    "require_positive_net",
+    "require_positive_2x_cost_shock",
+    "confidence_level",
+    "target_annualized_sr",
+)
+
+
+def _validate_evaluation_criteria(criteria: object) -> list[str]:
+    issues: list[str] = []
+    if not isinstance(criteria, dict):
+        return ["INVALID_CRITERIA_NOT_OBJECT"]
+    for key in REQUIRED_CRITERIA_KEYS:
+        if key not in criteria:
+            issues.append(f"MISSING_CRITERIA_KEY:{key}")
+    if issues:
+        return issues
+    for int_key in ("min_sessions", "min_trades"):
+        val = criteria[int_key]
+        if not _is_strict_int(val) or val < 1:
+            issues.append(f"INVALID_CRITERIA_{int_key.upper()}")
+    for prob_key in ("min_psr", "min_dsr", "max_pbo"):
+        val = criteria[prob_key]
+        if not _is_finite_number(val) or not (0.0 <= float(val) <= 1.0):
+            issues.append(f"INVALID_CRITERIA_{prob_key.upper()}")
+    conf = criteria["confidence_level"]
+    if not _is_finite_number(conf) or not (0.5 < float(conf) < 1.0):
+        issues.append("INVALID_CRITERIA_CONFIDENCE_LEVEL")
+    tsr = criteria["target_annualized_sr"]
+    if not _is_finite_number(tsr) or float(tsr) <= 0.0:
+        issues.append("INVALID_CRITERIA_TARGET_ANNUALIZED_SR")
+    for bool_key in ("require_positive_net", "require_positive_2x_cost_shock"):
+        if type(criteria[bool_key]) is not bool:
+            issues.append(f"INVALID_CRITERIA_{bool_key.upper()}")
+    return issues
+
+
+def _reconcile_sessions_with_log(
+    attempt_path: Path,
+    sessions: Sequence[dict[str, object]],
+) -> list[str]:
+    """Ensure caller-supplied sessions reconcile cleanly with the attempt's durable sessions.jsonl."""
+    log_path = attempt_path / "sessions.jsonl"
+    if not log_path.is_file():
+        return ["MISSING_ATTEMPT_SESSIONS_LOG"]
+    try:
+        raw_lines = [ln for ln in log_path.read_bytes().splitlines() if ln.strip()]
+        log_rows = [json.loads(ln) for ln in raw_lines]
+    except (OSError, ValueError, json.JSONDecodeError) as error:
+        return [f"SESSIONS_LOG_READ_ERROR:{error}"]
+    if not log_rows:
+        return ["EMPTY_ATTEMPT_SESSIONS_LOG"]
+    if not sessions:
+        return []
+    # Require exact date+net_p agreement for any overlapping date recorded with integer net_p
+    # (either top-level row['net_p'] or real evaluate.py row['agents']['net_p']).
+    log_by_date: dict[str, int] = {}
+    for row in log_rows:
+        if not isinstance(row, dict) or not isinstance(row.get("date"), str):
+            continue
+        agents_obj = row.get("agents")
+        if _is_strict_int(row.get("net_p")):
+            log_by_date[row["date"]] = row["net_p"]
+        elif isinstance(agents_obj, dict) and _is_strict_int(agents_obj.get("net_p")):
+            log_by_date[row["date"]] = agents_obj["net_p"]
+    if len(log_rows) == len(sessions):
+        for lr, sr in zip(log_rows, sessions):
+            if not isinstance(sr, dict):
+                return ["INVALID_SESSION_ROW"]
+            if isinstance(lr, dict) and lr.get("date") != sr.get("date"):
+                return [f"SESSION_DATE_MISMATCH:{sr.get('date')}"]
+    for sr in sessions:
+        if not isinstance(sr, dict):
+            return ["INVALID_SESSION_ROW"]
+        d = sr.get("date")
+        n = sr.get("net_p")
+        if isinstance(d, str) and d in log_by_date and _is_strict_int(n) and log_by_date[d] != n:
+            return [f"SESSION_NET_MISMATCH:{d}"]
+    return []
+
+
 def evaluate_cost_sensitivity(
     sessions: Sequence[dict[str, object]],
     calibration_profile: str,
@@ -454,6 +541,8 @@ def evaluate_cost_sensitivity(
     """Compute integer-paise calibration stress and 2x cost shock without double-counting."""
     require(calibration_profile in CALIBRATION_PROFILES, f"unknown calibration profile {calibration_profile!r}")
     require(cost_basis in ("NET", "GROSS"), f"unsupported cost_basis {cost_basis!r}")
+    norm_fidelity = str(fidelity).upper()
+    require(norm_fidelity in VALID_FIDELITIES, f"unsupported fidelity {fidelity!r}")
     profile = CALIBRATION_PROFILES[calibration_profile]
     total_reported_p = 0
     total_fees_p = 0
@@ -461,22 +550,25 @@ def evaluate_cost_sensitivity(
     gap_cost_p = 0
     spread_fallback_p = 0
     impact_drag_p = 0
-    use_spread_fallback = fidelity.upper() == "OHLCV"
+    use_spread_fallback = norm_fidelity == "OHLCV"
     gap_bps = int(profile["gap_slippage_extra_bps"])
     fallback_bps = int(profile["half_spread_fallback_bps"])
     impact_tenths = int(profile["impact_y_tenths"])
 
     for row in sessions:
+        require(isinstance(row, dict), "session row must be an object")
         net_val = row["net_p"]
         fees_val = row.get("fees_p", 0)
         turn_val = row.get("turnover_p", 0)
+        is_gap = row.get("is_gap", False)
+        require(type(is_gap) is bool, "session is_gap must be bool")
         require(_is_strict_int(net_val), "session net_p must be integer paise")
         require(_is_strict_int(fees_val) and fees_val >= 0, "session fees_p must be non-negative integer paise")
         require(_is_strict_int(turn_val) and turn_val >= 0, "session turnover_p must be non-negative integer paise")
         total_reported_p += net_val
         total_fees_p += fees_val
         total_turnover_p += turn_val
-        if row.get("is_gap"):
+        if is_gap:
             gap_cost_p += _bps_paise_half_up(turn_val, gap_bps)
         if use_spread_fallback:
             spread_fallback_p += _bps_paise_half_up(turn_val, fallback_bps)
@@ -498,7 +590,7 @@ def evaluate_cost_sensitivity(
         "calibration_profile": calibration_profile,
         "calibration_status": profile["status"],
         "observation_kind": profile["observation_kind"],
-        "fidelity": fidelity,
+        "fidelity": norm_fidelity,
         "cost_basis": cost_basis,
         "reported_total_p": total_reported_p,
         "modeled_fees_p": total_fees_p,
@@ -646,6 +738,11 @@ def qualify_experiment(
     )
     if not integrity["ok"] or integrity["status"] != "VALID":
         invalid_checks.append(f"INTEGRITY_{integrity['status']}:{','.join(integrity['issues'])}")
+    elif integrity.get("state") != "COMPLETED":
+        invalid_checks.append(f"ATTEMPT_NOT_COMPLETED:{integrity.get('state')}")
+
+    if receipt is not None and not invalid_checks:
+        invalid_checks.extend(_reconcile_sessions_with_log(attempt_path, sessions))
 
     try:
         check_single_touch_holdout_registry(registry)
@@ -672,12 +769,17 @@ def qualify_experiment(
     ):
         invalid_checks.append("INVALID_ANNUALIZATION_FACTOR")
 
+    if receipt is not None and isinstance(receipt.get("identity"), dict):
+        spec_obj = receipt["identity"].get("spec")
+        if isinstance(spec_obj, dict):
+            invalid_checks.extend(_validate_evaluation_criteria(spec_obj.get("evaluation_criteria")))
+
     logical_n = (summary or {}).get("logical_trial_count", 0)
     if summary is not None:
         if logical_n < 1:
             invalid_checks.append("MISSING_LOGICAL_TRIAL_HISTORY")
-        if trial_sharpes is None or len(trial_sharpes) < logical_n:
-            invalid_checks.append("INCOMPLETE_TRIAL_HISTORY_SHARPES")
+        if trial_sharpes is None or len(trial_sharpes) != logical_n:
+            invalid_checks.append("INCOMPLETE_OR_MISMATCHED_TRIAL_HISTORY_SHARPES")
         elif any(not _is_finite_number(v) for v in trial_sharpes):
             invalid_checks.append("NON_FINITE_TRIAL_SHARPE")
 
@@ -687,6 +789,25 @@ def qualify_experiment(
             invalid_checks.append("INVALID_EFFECTIVE_INDEPENDENT_TRIALS")
         elif effective_independent_trials > logical_n:
             invalid_checks.append("EFFECTIVE_TRIALS_EXCEED_LOGICAL_TRIALS")
+
+    # Validate performance matrix entries up front so malformed cells fail closed.
+    if performance_matrix is not None:
+        if not performance_matrix:
+            invalid_checks.append("EMPTY_PERFORMANCE_MATRIX")
+        else:
+            row_len = None
+            for r_idx, row in enumerate(performance_matrix):
+                if not isinstance(row, Sequence) or isinstance(row, (str, bytes)):
+                    invalid_checks.append(f"INVALID_MATRIX_ROW:{r_idx}")
+                    break
+                if row_len is None:
+                    row_len = len(row)
+                elif len(row) != row_len:
+                    invalid_checks.append("RAGGED_PERFORMANCE_MATRIX")
+                    break
+                if any(not _is_finite_number(cell) for cell in row):
+                    invalid_checks.append(f"NON_FINITE_MATRIX_CELL:{r_idx}")
+                    break
 
     if invalid_checks:
         return _base_result(
@@ -705,13 +826,36 @@ def qualify_experiment(
     cal_profile = spec["calibration_profile"]
     fidelity = spec["data_fidelity"]
 
-    # Aggregate integer-paise session accounting and deterministic bootstrap.
-    agg = aggregate(list(sessions))
-    daily_nets = [int(r["net_p"]) for r in sessions]
-    bootstrap = whole_session_bootstrap(daily_nets, seed=BOOTSTRAP_SEED)
-    cost_sens = evaluate_cost_sensitivity(
-        sessions, cal_profile, fidelity=fidelity, cost_basis=cost_basis
-    )
+    # Fail-closed session aggregation and cost sensitivity (zero uncaught exceptions).
+    try:
+        if not sessions:
+            insufficient_checks.append("EMPTY_SESSIONS")
+            return _base_result(
+                OUTCOME_INSUFFICIENT_EVIDENCE,
+                receipt=receipt,
+                summary=summary,
+                failed_checks=insufficient_checks,
+                rationale="No sessions supplied for qualification.",
+                validation_methodology=validation_methodology,
+                effective_trials_assumption=effective_trials_assumption,
+            )
+        agg = aggregate(list(sessions))
+        daily_nets = [int(r["net_p"]) for r in sessions]
+        bootstrap = whole_session_bootstrap(daily_nets, seed=BOOTSTRAP_SEED)
+        cost_sens = evaluate_cost_sensitivity(
+            sessions, cal_profile, fidelity=fidelity, cost_basis=cost_basis
+        )
+    except (ValueError, KeyError, TypeError) as error:
+        return _base_result(
+            OUTCOME_INVALID_EXPERIMENT,
+            receipt=receipt,
+            summary=summary,
+            failed_checks=[f"SESSION_VALIDATION_ERROR:{error}"],
+            rationale="Session accounting or cost-sensitivity validation failed.",
+            validation_methodology=validation_methodology,
+            effective_trials_assumption=effective_trials_assumption,
+        )
+
     sample_counts = {
         "days": agg["days"],
         "trades": agg["trades"],
@@ -719,27 +863,48 @@ def qualify_experiment(
         "bootstrap_resamples": BOOTSTRAP_RESAMPLES,
     }
 
-    min_sessions = criteria.get("min_sessions", 2)
-    min_trades = criteria.get("min_trades", 1)
+    min_sessions = criteria["min_sessions"]
+    min_trades = criteria["min_trades"]
     if agg["days"] < min_sessions:
         insufficient_checks.append(f"MIN_SESSIONS:{agg['days']}<{min_sessions}")
     if agg["trades"] < min_trades:
         insufficient_checks.append(f"MIN_TRADES:{agg['trades']}<{min_trades}")
 
-    # Batch 1: primary sample moments + Sharpe via Rust agents.exe --math-eval.
+    # Batch 1: ALWAYS request unannualized per-session Sharpe for PSR/DSR/MinTRL consistency;
+    # optionally request annualized Sharpe separately for reporting only.
     returns = [n / CAPITAL for n in daily_nets]
-    ann_tok = "NONE" if annualization_factor is None else f"{float(annualization_factor):.17e}"
     batch1_cmds = [
-        f"SHARPE S {float(risk_free_rate):.17e} {ann_tok} {_fmt_f64_csv(returns)}",
+        f"SHARPE S {float(risk_free_rate):.17e} NONE {_fmt_f64_csv(returns)}",
         f"SKEW {_fmt_f64_csv(returns)}",
         f"RAW_KURT {_fmt_f64_csv(returns)}",
     ]
-    b1 = runner(batch1_cmds)
+    if annualization_factor is not None:
+        batch1_cmds.append(
+            f"SHARPE S {float(risk_free_rate):.17e} {float(annualization_factor):.17e} {_fmt_f64_csv(returns)}"
+        )
+    try:
+        b1 = runner(batch1_cmds)
+    except (ValueError, OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+        return _base_result(
+            OUTCOME_INVALID_EXPERIMENT,
+            receipt=receipt,
+            summary=summary,
+            failed_checks=[f"MATH_BRIDGE_ERROR:{error}"],
+            rationale="Rust --math-eval batch 1 failed.",
+            validation_methodology=validation_methodology,
+            effective_trials_assumption=effective_trials_assumption,
+            sample_counts=sample_counts,
+            cost_sensitivity=cost_sens,
+            bootstrap=bootstrap,
+        )
+
     metrics: dict[str, object] = {
         "sharpe": b1[0],
         "skewness": b1[1],
         "raw_kurtosis": b1[2],
     }
+    if annualization_factor is not None:
+        metrics["sharpe_annualized"] = b1[3]
 
     for key, res in (("SHARPE", b1[0]), ("SKEW", b1[1]), ("RAW_KURT", b1[2])):
         if res["status"] == "ERR":
@@ -758,8 +923,8 @@ def qualify_experiment(
         skew = float(b1[1]["value"])
         raw_kurt = float(b1[2]["value"])
         n_obs = len(returns)
-        conf = float(criteria.get("confidence_level", 0.95))
-        target_sr = float(criteria.get("target_annualized_sr", 1.0))
+        conf = float(criteria["confidence_level"])
+        target_sr = float(criteria["target_annualized_sr"])
         trial_var = (
             _sample_variance([float(v) for v in trial_sharpes])
             if trial_sharpes is not None and len(trial_sharpes) >= 2
@@ -777,7 +942,23 @@ def qualify_experiment(
             mat_str = "|".join(_fmt_f64_csv(row) for row in performance_matrix)
             batch2_cmds.append(f"PBO {num_pbo_partitions} {mat_str}")
 
-        b2 = runner(batch2_cmds)
+        try:
+            b2 = runner(batch2_cmds)
+        except (ValueError, OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            return _base_result(
+                OUTCOME_INVALID_EXPERIMENT,
+                receipt=receipt,
+                summary=summary,
+                failed_checks=[f"MATH_BRIDGE_ERROR:{error}"],
+                rationale="Rust --math-eval batch 2 failed.",
+                validation_methodology=validation_methodology,
+                effective_trials_assumption=effective_trials_assumption,
+                sample_counts=sample_counts,
+                metrics=metrics,
+                cost_sensitivity=cost_sens,
+                bootstrap=bootstrap,
+            )
+
         metrics["psr"] = b2[0]
         metrics["dsr"] = b2[1]
         metrics["min_trl"] = b2[2]
@@ -788,9 +969,9 @@ def qualify_experiment(
                 invalid_checks.append(f"MATH_ERR_{key}:{res.get('error')}")
             elif res["status"] != "OK":
                 insufficient_checks.append(f"UNAVAILABLE_{key}:{res.get('reason')}")
-            elif key == "PSR" and "min_psr" in criteria and float(res["value"]) < float(criteria["min_psr"]):
+            elif key == "PSR" and float(res["value"]) < float(criteria["min_psr"]):
                 rejected_checks.append(f"PSR_BELOW_MIN:{res['value']:.4f}<{criteria['min_psr']}")
-            elif key == "DSR" and "min_dsr" in criteria and float(res["value"]) < float(criteria["min_dsr"]):
+            elif key == "DSR" and float(res["value"]) < float(criteria["min_dsr"]):
                 rejected_checks.append(f"DSR_BELOW_MIN:{res['value']:.4f}<{criteria['min_dsr']}")
 
         if b2[2]["status"] == "OK":
@@ -799,6 +980,15 @@ def qualify_experiment(
                 insufficient_checks.append(f"BELOW_MIN_TRL:{n_obs}<{req_obs}")
         elif b2[2]["status"] == "ERR":
             invalid_checks.append(f"MATH_ERR_MIN_TRL:{b2[2].get('error')}")
+        else:
+            # NonPositiveEdge means sr_hat <= benchmark_sr (failing edge), NOT missing data.
+            if str(b2[2].get("reason", "")).startswith("NonPositiveEdge"):
+                rejected_checks.append("MIN_TRL_NON_POSITIVE_EDGE")
+            else:
+                insufficient_checks.append(f"UNAVAILABLE_MIN_TRL:{b2[2].get('reason')}")
+
+        if b2[3]["status"] == "ERR":
+            invalid_checks.append(f"MATH_ERR_MIN_BTL:{b2[3].get('error')}")
 
         if performance_matrix is not None:
             pbo_res = b2[4]
@@ -807,11 +997,11 @@ def qualify_experiment(
                 invalid_checks.append(f"MATH_ERR_PBO:{pbo_res.get('error')}")
             elif pbo_res["status"] != "OK_PBO":
                 insufficient_checks.append(f"UNAVAILABLE_PBO:{pbo_res.get('reason')}")
-            elif "max_pbo" in criteria and float(pbo_res["pbo"]) > float(criteria["max_pbo"]):
+            elif float(pbo_res["pbo"]) > float(criteria["max_pbo"]):
                 rejected_checks.append(f"PBO_ABOVE_MAX:{pbo_res['pbo']:.4f}>{criteria['max_pbo']}")
-        elif "max_pbo" in criteria:
+        else:
             insufficient_checks.append("MISSING_PBO_MATRIX")
-    elif "max_pbo" in criteria and performance_matrix is None:
+    elif performance_matrix is None:
         insufficient_checks.append("MISSING_PBO_MATRIX")
 
     # Economic & 2x cost-shock gates (integer paise).

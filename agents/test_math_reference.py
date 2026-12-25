@@ -437,9 +437,10 @@ class TestV616RustVsStdlibOracle(unittest.TestCase):
             bin_sha = experiments.file_sha256(binary)
 
             def _stub_eval(h, t, tk, on_session=None):
-                row = {"date": "2026-01-01", "sha256": "1" * 64, "status": "COMPLETE", "net_p": 12000}
-                if on_session is not None:
-                    on_session(row)
+                for i, v in enumerate([12_000, 15_000, 9_000, 18_000, 11_000, 16_000, 13_000, 14_000]):
+                    row = {"date": f"2026-01-{i + 1:02d}", "sha256": "1" * 64, "status": "COMPLETE", "net_p": v}
+                    if on_session is not None:
+                        on_session(row)
                 return {"mode": "SIMULATION_ONLY", "strategy_qualification": "UNQUALIFIED", "engine_sha256": bin_sha}
 
             experiments.execute_attempt(

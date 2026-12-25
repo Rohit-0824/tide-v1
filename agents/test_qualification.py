@@ -126,7 +126,7 @@ def register_completed_v2(root: Path, spec=None, net_p: int = 20_000):
     )
 
     def _eval(history, target, tick, on_session=None):
-        row = {"date": "2026-01-01", "sha256": "1" * 64, "status": "COMPLETE", "net_p": net_p}
+        row = {"date": "2025-12-31", "sha256": "1" * 64, "status": "COMPLETE", "net_p": net_p}
         if on_session is not None:
             on_session(row)
         return {
@@ -576,19 +576,87 @@ class TestV618QualificationOutcomes(unittest.TestCase):
             )
             self.assertEqual(neg["outcome"], qual.OUTCOME_REJECTED)
 
-            # 27 & 30 & 42: Multiple logical trials without variance (or single trial_sharpe) -> INSUFFICIENT_EVIDENCE
-            r_dsr = qual.qualify_experiment(
-                attempt, reg, sessions=make_sessions([12_000, 15_000, 9_000, 18_000]),
-                trial_sharpes=[2.0], effective_independent_trials=2, math_runner=stdlib_math_runner,
-            )
-            self.assertEqual(r_dsr["outcome"], qual.OUTCOME_INVALID_EXPERIMENT)
+            # 27 & 30 & 42: Multiple logical trials with identical sharpes (var=0 -> MissingTrialDistribution) -> INSUFFICIENT_EVIDENCE
+            mt_var0_dir = Path(tempfile.mkdtemp())
+            try:
+                md0, mv0, mh0, mreg0, me0, mc0 = make_env(mt_var0_dir)
+                atts0 = []
+                for idx in range(2):
+                    sp0 = make_spec_v2(candidate_id=f"v0-{idx}", validated_params={"lookback": 5 + idx})
+                    a0 = experiments.register_experiment(sp0, md0, mv0, mh0, mreg0, "validation", engine_path=me0, code_files=mc0)
+                    def _ok0(h, t, tk, on_session=None):
+                        on_session({"date": "2025-12-31", "sha256": "1" * 64, "status": "COMPLETE", "net_p": 12000})
+                        return {"mode": "SIMULATION_ONLY", "strategy_qualification": "UNQUALIFIED", "engine_sha256": experiments.file_sha256(me0)}
+                    experiments.execute_attempt(a0, md0, mv0, mh0, evaluator=_ok0, engine_path=me0, code_files=mc0)
+                    atts0.append(a0)
+                r_var0 = qual.qualify_experiment(
+                    atts0[-1], mreg0, sessions=make_sessions([12_000, 15_000, 9_000, 18_000]),
+                    performance_matrix=neg_mat,
+                    trial_sharpes=[2.0, 2.0], effective_independent_trials=2, math_runner=stdlib_math_runner,
+                )
+                self.assertEqual(r_var0["outcome"], qual.OUTCOME_INSUFFICIENT_EVIDENCE)
+            finally:
+                import shutil
+                shutil.rmtree(mt_var0_dir, ignore_errors=True)
 
-            # Missing required metric (e.g. max_pbo set in criteria without performance_matrix) -> INSUFFICIENT_EVIDENCE
+            # Missing required metric (max_pbo set without performance_matrix) -> INSUFFICIENT_EVIDENCE
             no_pbo = qual.qualify_experiment(
                 attempt, reg, sessions=make_sessions([12_000, 15_000, 9_000, 18_000]),
                 trial_sharpes=[2.0], effective_independent_trials=1, math_runner=stdlib_math_runner,
             )
             self.assertEqual(no_pbo["outcome"], qual.OUTCOME_INSUFFICIENT_EVIDENCE)
+
+            # Non-COMPLETED attempt (REGISTERED) cannot be qualified even with valid envelope
+            reg_only_dir = Path(tempfile.mkdtemp())
+            try:
+                rd, rv, rh, rreg, re_, rc = make_env(reg_only_dir)
+                ra = experiments.register_experiment(make_spec_v2(), rd, rv, rh, rreg, "validation", engine_path=re_, code_files=rc)
+                r_not_done = qual.qualify_experiment(
+                    ra, rreg, sessions=make_sessions([12_000, 15_000, 9_000, 18_000]),
+                    performance_matrix=neg_mat, trial_sharpes=[2.0], effective_independent_trials=1,
+                    math_runner=stdlib_math_runner,
+                )
+                self.assertEqual(r_not_done["outcome"], qual.OUTCOME_INVALID_EXPERIMENT)
+            finally:
+                import shutil
+                shutil.rmtree(reg_only_dir, ignore_errors=True)
+
+            # Minimal/missing evaluation_criteria keys -> INVALID_EXPERIMENT
+            bad_crit_dir = Path(tempfile.mkdtemp())
+            try:
+                _, _, _, creg, _, _, catt = register_completed_v2(
+                    bad_crit_dir, spec=make_spec_v2(evaluation_criteria={"note": "incomplete"})
+                )
+                r_bad_crit = qual.qualify_experiment(
+                    catt, creg, sessions=make_sessions([12_000, 15_000, 9_000, 18_000]),
+                    performance_matrix=neg_mat, trial_sharpes=[2.0], effective_independent_trials=1,
+                    math_runner=stdlib_math_runner,
+                )
+                self.assertEqual(r_bad_crit["outcome"], qual.OUTCOME_INVALID_EXPERIMENT)
+            finally:
+                import shutil
+                shutil.rmtree(bad_crit_dir, ignore_errors=True)
+
+            # Session net_p mismatch against durable attempt sessions.jsonl -> INVALID_EXPERIMENT
+            mismatch = qual.qualify_experiment(
+                attempt, reg, sessions=[{"date": "2025-12-31", "flat": True, "closed": 2, "wins": 2, "net_p": 999_999, "locked": False}],
+                performance_matrix=neg_mat, trial_sharpes=[2.0], effective_independent_trials=1,
+                math_runner=stdlib_math_runner,
+            )
+            self.assertEqual(mismatch["outcome"], qual.OUTCOME_INVALID_EXPERIMENT)
+            # Non-flat session / invalid fidelity / non-bool is_gap fail closed without uncaught exceptions
+            r_unflat = qual.qualify_experiment(
+                attempt, reg, sessions=[{"date": "2026-01-01", "flat": False, "closed": 1, "wins": 0, "net_p": 1000, "locked": False}],
+                performance_matrix=neg_mat, trial_sharpes=[2.0], effective_independent_trials=1,
+                math_runner=stdlib_math_runner,
+            )
+            self.assertEqual(r_unflat["outcome"], qual.OUTCOME_INVALID_EXPERIMENT)
+            with self.assertRaisesRegex(ValueError, "fidelity"):
+                qual.evaluate_cost_sensitivity(make_sessions([1000]), "BASELINE", fidelity="OHLC")
+            bad_gap = make_sessions([1000])
+            bad_gap[0]["is_gap"] = "false"
+            with self.assertRaisesRegex(ValueError, "is_gap"):
+                qual.evaluate_cost_sensitivity(bad_gap, "BASELINE")
 
     def test_19_24_26_27_28_29_30_extra_contract_cases(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -684,7 +752,7 @@ class TestV618QualificationOutcomes(unittest.TestCase):
                 )
                 att = experiments.register_experiment(sp, md, mv, mh, mreg, "validation", engine_path=me, code_files=mc)
                 def _ok(h, t, tk, on_session=None):
-                    row = {"date": "2026-01-01", "sha256": "1" * 64, "status": "COMPLETE", "net_p": 10000}
+                    row = {"date": "2025-12-31", "sha256": "1" * 64, "status": "COMPLETE", "net_p": 10000}
                     on_session(row)
                     return {"mode": "SIMULATION_ONLY", "strategy_qualification": "UNQUALIFIED", "engine_sha256": experiments.file_sha256(me)}
                 experiments.execute_attempt(att, md, mv, mh, evaluator=_ok, engine_path=me, code_files=mc)
