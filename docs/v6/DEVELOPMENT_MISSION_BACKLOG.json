@@ -374,7 +374,11 @@
         "DR29"
       ],
       "owner_zone": "F",
-      "notes": "V6-16 Slice 1 merged via PR #36; next unblocked mission. T10 lab 22/22 + agents 7/7 verified; add schema v2 ExperimentManifest preregistration, canonical experiment_id, logical trial vs execution attempt separation, durable history-derived trial counters, explicit lifecycle state machine with stale RUNNING recovery, and verify_manifest_integrity()."
+      "notes": "V6-16 Slice 1 merged via PR #36; next unblocked mission. T10 lab 22/22 + agents 7/7 verified; add schema v2 ExperimentManifest preregistration, canonical experiment_id, logical trial vs execution attempt separation, durable history-derived trial counters, explicit lifecycle state machine with stale RUNNING recovery, and verify_manifest_integrity().",
+      "depends_on_satisfied_by": [
+        "V6-14",
+        "V6-16 (Slice 1 merged via PR #36; Slice 2 deferred)"
+      ]
     },
     {
       "id": "V6-18",
