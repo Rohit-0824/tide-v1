@@ -1,0 +1,111 @@
+{
+  "receipt_id": "cloud-v6-19-51841683009-51841687454",
+  "mission": "V6-19",
+  "title": "Autonomous research supervisor",
+  "pr_number": 44,
+  "branch": "feat/v6-19-research-supervisor",
+  "base_main_sha": "8fb48fb025c5e30d6ee9d3aaef635b0fa132e430",
+  "verified_head_sha": "f4b4ac8a393820b6883e65c9e1ae625b7056edda",
+  "merge_commit_sha": "016cca8120ac70fd6c471be267fe74f508a315fc",
+  "merged_at_utc": "2026-12-25T20:33:18Z",
+  "implemented_scope": [
+    "Hash-chained immutable PreRegistrationLedger (preregistration_ledger.jsonl) and RejectionLog (rejection_log.jsonl) with atomic temp+fsync+replace writes, bounded reads, strict JSON rejecting NaN/Infinity, and symlink rejection",
+    "Bounded DR81 research roles (HYPOTHESIS_PROPOSER, EVALUATOR, REVIEWER with REVIEWER blocking worker_cmd, worker_fn, and holdout)",
+    "Immutable strategy_id -> strategy_family binding and duplicate (experiment_id, stage, logical_trial_index) prevention",
+    "PROVIDERS_OFF enforcement with scrubbed provider/proxy env vars in subprocesses",
+    "Dual OS advisory locks (state_dir/supervisor.lock + registry/.supervisor.lock) plus V6-17 attempt_run_lock held across RUNNING",
+    "Out-of-band lock-free tamper-verified EmergencyControlLatch (Event + emergency.latch with Windows os.replace retry and previous_latch_sha256 audit on clear)",
+    "Deadlock-free temp-file-backed subprocess I/O with MAX_WORKER_OUTPUT_BYTES cap and owned process-tree cleanup (taskkill /T /F on Windows, os.killpg on POSIX)",
+    "Pre-commit V6-18 qualification while attempt state is RUNNING: COMPLETED only for QUALIFIED, REJECTED otherwise (never unlocks holdout), FAILED on exception",
+    "Atomic resumable checkpoint.json with cumulative elapsed_wall_clock_seconds, pairwise (job_id, prereg_id) ledger binding, non-retryable failure skipping, and linked parent_attempt_id retry lineage for interrupted jobs",
+    "Minimal backward-compatible allow_precommit_running=False and math_timeout_seconds=None kwargs in agents/qualification.py"
+  ],
+  "tdd_red": {
+    "mode": "local_behavioral_stub",
+    "passed": 0,
+    "errors": 9,
+    "total": 9,
+    "import_errors": 0,
+    "exit_code": 1,
+    "notes": "9/9 failed with NotImplementedError('V6-19 unimplemented'); 0 import or syntax errors"
+  },
+  "runs": {
+    "python": {
+      "workflow": "tide-python-tests",
+      "suite": "agents",
+      "run_id": 51841683009,
+      "run_url": "https://github.com/Rohit-0824/tide-v1/actions/runs/51841683009",
+      "exit_code": 0,
+      "unique_tests_passed": 58,
+      "includes": "test_supervisor.py (12 tests) + test_qualification.py (12) + test_experiments_v2.py (23) + existing agents & real agents.exe E2E"
+    },
+    "rust": {
+      "workflow": "tide-rust-ci",
+      "run_id": 51841687454,
+      "run_url": "https://github.com/Rohit-0824/tide-v1/actions/runs/51841687454",
+      "exit_code": 0,
+      "unique_tests_passed": 52,
+      "breakdown": "12 lib + 10 replay + 16 v6_15 + 7 v6_16_s1 + 7 v6_16_s2",
+      "tide_lab_warnings": 0,
+      "build_status": "PASSED",
+      "builds": [
+        "hft-app",
+        "desktop-ui"
+      ],
+      "build_duration": "4m 41s"
+    }
+  },
+  "unique_tests_passed": 110,
+  "failed": 0,
+  "ignored": 0,
+  "run_audit": false,
+  "local_hygiene": {
+    "ruff": "CLEAN",
+    "check_arch_dag": "PASSED",
+    "gitleaks_leaks": 0
+  },
+  "lab_cargo_lock_sha256": "ada778668e43f171a587408e10ec20e7f4918105734bf76e43f4123ee91b2012",
+  "desktop_cargo_lock_sha256": "03109acacdff569111fda805fbf79fedc15c8c0e7f72a76823f7886235471319",
+  "branch_protection_status": "UNVERIFIED_HTTP_403",
+  "independent_reviews": [
+    {
+      "agent_id": "8fece03e-eaed-4d08-91aa-6de4daefbeda",
+      "type": "egm-codebase-details",
+      "model": "pro",
+      "round": "R1",
+      "verdict": "FINDINGS_REMEDIATED",
+      "head_sha": "07f89f986d8c6d0dae29c6b65d92b0167fc9603a",
+      "notes": "3 BLOCKER + 7 MAJOR + 6 MINOR + 5 NIT addressed"
+    },
+    {
+      "agent_id": "8fece03e-eaed-4d08-91aa-6de4daefbeda",
+      "type": "egm-codebase-details",
+      "model": "pro",
+      "round": "R2",
+      "verdict": "FINDINGS_REMEDIATED",
+      "head_sha": "fd628c02eb7e05e8169e61c57a8d228c3d68e67a",
+      "notes": "1 BLOCKER (missing method in pre-flight cand_hash) + 3 MINOR + 3 NIT addressed"
+    },
+    {
+      "agent_id": "8fece03e-eaed-4d08-91aa-6de4daefbeda",
+      "type": "egm-codebase-details",
+      "model": "pro",
+      "round": "R3",
+      "verdict": "CLEAN_WITH_NITS",
+      "head_sha": "f4b4ac8a393820b6883e65c9e1ae625b7056edda",
+      "open_blocking_findings": 0,
+      "non_blocking_nits": [
+        "agents/supervisor.py:1369-1383 duplicates experiments.py:570-579 identity dict inline",
+        "agents/test_supervisor.py:527 uses substring PID check on tasklist; res_dup does not assert exact holdout-seal reason string",
+        "Documented boundaries: run_math_eval_batch TimeoutExpired fails closed as REJECTED; hard kill -9 between register_experiment and checkpoint write leaves interrupted_attempts unpopulated; deleting emergency.latch clears engagement on a fresh instance"
+      ]
+    }
+  ],
+  "integration_boundary": "agents/supervisor.py + agents/test_supervisor.py + minimal kwargs in agents/qualification.py (pure Python stdlib). Desktop UI integration is NOT claimed and remains deferred.",
+  "deferred_items": [
+    "Pure-Rust 10-stage lab, Hansen Step-SPA, Thresholdout, Sortino, Net PF, ADF/KPSS, SPRT, VaR/ES, FDR, skfolio, DuckDB/Polars, V6-43, V6-44",
+    "NIST StRD NumAcc2-4 (REQUIRES_PRIMARY_SOURCE_VERIFICATION)"
+  ],
+  "nist_numacc_status": "REQUIRES_PRIMARY_SOURCE_VERIFICATION",
+  "native_windows_v6_33": "NOT_RUN"
+}
