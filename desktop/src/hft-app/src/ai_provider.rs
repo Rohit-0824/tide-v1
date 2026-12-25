@@ -1,0 +1,931 @@
+//! V6-20 AI Provider Interface (`LlmProviderPort`, DR08, DR20, DR30, DR90, DR100).
+//!
+//! Strictly read-only, offline-first, and `SIMULATION_ONLY`:
+//! - Default mode is [`ProviderMode::ProvidersOff`] (0 MB LLM memory).
+//! - [`Tier0TemplateProvider`] produces deterministic explanations offline (0 MB).
+//! - [`Tier1LocalSidecarAdapter`] enforces loopback-only endpoints, `<= 1.7B` models,
+//!   and `dwMemoryLoad < 82%` memory pressure eviction.
+//! - [`Tier2ByoCloudAdapter`] is disabled by default, requires explicit opt-in and
+//!   a positive monthly INR spend cap (paise) with atomic accumulating reservation,
+//!   and never logs credentials.
+//! - [`ProviderRouter`] falls back deterministically to Tier 0 on any provider error,
+//!   timeout, schema violation, or privacy violation, propagating `NonSimulationRejected`.
+//! - Zero references to `ControlService`, `OrderManager`, `RiskEngine`, or `EventJournal`:
+//!   AI providers cannot mutate financial state or submit orders.
+
+use core_types::Money;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc};
+use std::thread;
+use std::time::Duration;
+use thiserror::Error;
+
+pub const AI_PROVIDER_SCHEMA_VERSION: u32 = 1;
+pub const RAM_EVICTION_THRESHOLD_PCT: u8 = 82;
+pub const MAX_TIER1_MODEL_PARAMS_TENTHS: u16 = 17; // <= 1.7B parameters
+pub const MAX_EXPLANATION_BYTES: usize = 65_536;
+pub const MAX_TIMEOUT_MS: u64 = 30_000;
+pub const MAX_TOPIC_BYTES: usize = 512;
+pub const MAX_FACTS_COUNT: usize = 256;
+pub const MAX_FACT_KEY_BYTES: usize = 128;
+pub const MAX_FACT_VALUE_BYTES: usize = 4_096;
+pub const MAX_IN_FLIGHT_CALLS: usize = 2;
+
+static IN_FLIGHT_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+struct InFlightGuard;
+
+impl InFlightGuard {
+    fn try_acquire() -> Result<Self, ProviderUnavailable> {
+        let mut cur = IN_FLIGHT_CALLS.load(Ordering::Acquire);
+        loop {
+            if cur >= MAX_IN_FLIGHT_CALLS {
+                return Err(ProviderUnavailable::TransportError(
+                    "in-flight concurrency limit reached".into(),
+                ));
+            }
+            match IN_FLIGHT_CALLS.compare_exchange_weak(
+                cur,
+                cur + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Ok(Self),
+                Err(next) => cur = next,
+            }
+        }
+    }
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        IN_FLIGHT_CALLS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProviderTier {
+    Tier0Template,
+    Tier1LocalSidecar,
+    Tier2ByoCloud,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProviderMode {
+    #[default]
+    ProvidersOff,
+    Tier0Only,
+    Tier1LocalOptIn,
+    Tier2CloudOptIn,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum GroundedValue {
+    IntPaise(i64),
+    Count(u64),
+    Float(f64),
+    Text(String),
+    Bool(bool),
+    Unavailable,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroundedContext {
+    pub schema_version: u32,
+    pub topic: String,
+    pub simulation_only: bool,
+    pub snapshot_sha256: Option<String>,
+    pub facts: BTreeMap<String, GroundedValue>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Explanation {
+    pub schema_version: u32,
+    pub provider_tier: ProviderTier,
+    pub provider_id: String,
+    pub summary: String,
+    pub cited_fields: Vec<String>,
+    pub caveats: Vec<String>,
+    pub simulation_only: bool,
+    pub authorizes_live_trading: bool,
+    pub mutates_oms_or_risk: bool,
+    pub fallback_used: bool,
+    pub fallback_reason: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemorySnapshot {
+    pub dw_memory_load_pct: u8,
+    pub available_ram_mb: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderConfig {
+    pub mode: ProviderMode,
+    pub timeout_ms: u64,
+    pub max_output_bytes: usize,
+    pub tier1_endpoint: Option<String>,
+    pub tier1_model_params_tenths: Option<u16>,
+    pub allow_cloud_byo: bool,
+    pub monthly_spend_cap_paise: u64,
+}
+
+impl Default for ProviderConfig {
+    fn default() -> Self {
+        Self {
+            mode: ProviderMode::ProvidersOff,
+            timeout_ms: 5_000,
+            max_output_bytes: MAX_EXPLANATION_BYTES,
+            tier1_endpoint: None,
+            tier1_model_params_tenths: None,
+            allow_cloud_byo: false,
+            monthly_spend_cap_paise: 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Error, PartialEq, Eq)]
+pub enum ProviderUnavailable {
+    #[error("providers are disabled (PROVIDERS_OFF)")]
+    ProvidersDisabled,
+    #[error("non-simulation context rejected")]
+    NonSimulationRejected,
+    #[error("invalid provider configuration: {0}")]
+    InvalidConfig(String),
+    #[error("memory pressure {load_pct}% >= threshold {threshold_pct}%")]
+    MemoryPressureEvicted { load_pct: u8, threshold_pct: u8 },
+    #[error("tier 1 model size {params_tenths}/10B exceeds max {max_tenths}/10B")]
+    ModelSizeExceeded { params_tenths: u16, max_tenths: u16 },
+    #[error("non-loopback tier 1 endpoint rejected: {0}")]
+    NonLoopbackEndpoint(String),
+    #[error("cloud provider not authorized: {0}")]
+    CloudNotAuthorized(String),
+    #[error("monthly cloud spend cap reached")]
+    SpendCapReached,
+    #[error("provider timed out after {timeout_ms} ms")]
+    Timeout { timeout_ms: u64 },
+    #[error("explanation schema violation: {0}")]
+    SchemaViolation(String),
+    #[error("privacy violation: {0}")]
+    PrivacyViolation(String),
+    #[error("provider transport error: {0}")]
+    TransportError(String),
+}
+
+pub trait LlmProviderPort: Send + Sync {
+    fn provider_id(&self) -> &str;
+    fn tier(&self) -> ProviderTier;
+    fn explain(&self, context: &GroundedContext) -> Result<Explanation, ProviderUnavailable>;
+}
+
+pub trait ProviderTransport: Send + Sync {
+    fn call(&self, payload_json: &str, timeout: Duration) -> Result<String, ProviderUnavailable>;
+}
+
+pub trait MemoryProbe: Send + Sync {
+    fn sample(&self) -> MemorySnapshot;
+}
+
+fn contains_kv_secret(lower: &str) -> bool {
+    let bytes = lower.as_bytes();
+    for kw in ["api_key", "api-key", "secret", "password", "token"] {
+        let kw_bytes = kw.as_bytes();
+        let mut start = 0usize;
+        while let Some(rel) = lower[start..].find(kw) {
+            let pos = start + rel;
+            let mut idx = pos + kw_bytes.len();
+            if idx < bytes.len() && bytes[idx] == b'"' {
+                idx += 1;
+            }
+            while idx < bytes.len() && bytes[idx].is_ascii_whitespace() {
+                idx += 1;
+            }
+            if idx < bytes.len() && (bytes[idx] == b'=' || bytes[idx] == b':') {
+                return true;
+            }
+            start = pos + kw_bytes.len();
+        }
+    }
+    false
+}
+
+fn contains_bearer_secret(lower: &str) -> bool {
+    let bytes = lower.as_bytes();
+    let needle = "bearer";
+    let mut start = 0usize;
+    while let Some(rel) = lower[start..].find(needle) {
+        let pos = start + rel;
+        let prev_ok = pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric();
+        let after = pos + needle.len();
+        let next_ws = after < bytes.len() && bytes[after].is_ascii_whitespace();
+        if prev_ok && next_ws {
+            return true;
+        }
+        start = after;
+    }
+    false
+}
+
+fn contains_sk_key(lower: &str) -> bool {
+    let bytes = lower.as_bytes();
+    let needle = "sk-";
+    let mut start = 0usize;
+    while let Some(rel) = lower[start..].find(needle) {
+        let pos = start + rel;
+        let prev_ok = pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric();
+        let mut idx = pos + needle.len();
+        let mut run = 0usize;
+        while idx < bytes.len()
+            && (bytes[idx].is_ascii_alphanumeric() || bytes[idx] == b'_' || bytes[idx] == b'-')
+        {
+            run += 1;
+            idx += 1;
+        }
+        if prev_ok && run >= 8 {
+            return true;
+        }
+        start = pos + needle.len();
+    }
+    false
+}
+
+pub fn contains_secret_pattern(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let ci_markers = [
+        "\\users\\",
+        "/users/",
+        "/home/",
+        "private_authorized",
+        "authorization:",
+        "ghp_",
+        "github_pat_",
+        "aiza",
+    ];
+    if ci_markers.iter().any(|m| lower.contains(m)) {
+        return true;
+    }
+    contains_bearer_secret(&lower) || contains_kv_secret(&lower) || contains_sk_key(&lower)
+}
+
+pub fn is_loopback_endpoint(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('@')
+        || trimmed
+            .bytes()
+            .any(|b| b < 0x20 || b == 0x7f || b.is_ascii_whitespace())
+    {
+        return false;
+    }
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        return false;
+    };
+    let scheme_lower = scheme.to_ascii_lowercase();
+    if scheme_lower != "http" && scheme_lower != "https" {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() {
+        return false;
+    }
+    let host_raw = if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((ipv6, tail)) = after_open.split_once(']') else {
+            return false;
+        };
+        if !tail.is_empty() {
+            let Some(port_s) = tail.strip_prefix(':') else {
+                return false;
+            };
+            if port_s.is_empty()
+                || !port_s.bytes().all(|b| b.is_ascii_digit())
+                || port_s.parse::<u16>().map_or(true, |p| p == 0)
+            {
+                return false;
+            }
+        }
+        ipv6
+    } else if let Some((h, port_s)) = authority.rsplit_once(':') {
+        if port_s.is_empty()
+            || !port_s.bytes().all(|b| b.is_ascii_digit())
+            || port_s.parse::<u16>().map_or(true, |p| p == 0)
+        {
+            return false;
+        }
+        h
+    } else {
+        authority
+    };
+    let host = host_raw.to_ascii_lowercase();
+    matches!(host.as_str(), "127.0.0.1" | "::1" | "localhost")
+}
+
+pub fn validate_config(config: &ProviderConfig) -> Result<(), ProviderUnavailable> {
+    if config.timeout_ms == 0 || config.timeout_ms > MAX_TIMEOUT_MS {
+        return Err(ProviderUnavailable::InvalidConfig(format!(
+            "timeout_ms must be in 1..={MAX_TIMEOUT_MS}"
+        )));
+    }
+    if config.max_output_bytes == 0 || config.max_output_bytes > MAX_EXPLANATION_BYTES {
+        return Err(ProviderUnavailable::InvalidConfig(format!(
+            "max_output_bytes must be in 1..={MAX_EXPLANATION_BYTES}"
+        )));
+    }
+    Ok(())
+}
+
+fn is_lower_hex_sha256(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn validate_context_core(context: &GroundedContext) -> Result<(), ProviderUnavailable> {
+    if context.schema_version != AI_PROVIDER_SCHEMA_VERSION {
+        return Err(ProviderUnavailable::SchemaViolation(format!(
+            "unsupported context schema_version {}",
+            context.schema_version
+        )));
+    }
+    if !context.simulation_only {
+        return Err(ProviderUnavailable::NonSimulationRejected);
+    }
+    if context.topic.trim().is_empty() || context.topic.len() > MAX_TOPIC_BYTES {
+        return Err(ProviderUnavailable::SchemaViolation(
+            "topic must be non-empty and <= 512 bytes".into(),
+        ));
+    }
+    if let Some(sha) = &context.snapshot_sha256 {
+        if contains_secret_pattern(sha) {
+            return Err(ProviderUnavailable::PrivacyViolation(
+                "snapshot_sha256 contains secret or private path pattern".into(),
+            ));
+        }
+        if !is_lower_hex_sha256(sha) {
+            return Err(ProviderUnavailable::SchemaViolation(
+                "snapshot_sha256 must be 64 lowercase hex chars".into(),
+            ));
+        }
+    }
+    if context.facts.len() > MAX_FACTS_COUNT {
+        return Err(ProviderUnavailable::SchemaViolation(format!(
+            "facts count {} exceeds max {MAX_FACTS_COUNT}",
+            context.facts.len()
+        )));
+    }
+    for (k, v) in &context.facts {
+        if k.trim().is_empty() || k.len() > MAX_FACT_KEY_BYTES {
+            return Err(ProviderUnavailable::SchemaViolation(format!(
+                "fact key must be non-empty and <= {MAX_FACT_KEY_BYTES} bytes"
+            )));
+        }
+        match v {
+            GroundedValue::Float(f) if !f.is_finite() => {
+                return Err(ProviderUnavailable::SchemaViolation(format!(
+                    "non-finite float in fact {k}"
+                )));
+            }
+            GroundedValue::Text(s) if s.len() > MAX_FACT_VALUE_BYTES => {
+                return Err(ProviderUnavailable::SchemaViolation(format!(
+                    "fact {k} exceeds max {MAX_FACT_VALUE_BYTES} bytes"
+                )));
+            }
+            _ => {}
+        }
+    }
+    let ctx_len = serde_json::to_vec(context)
+        .map_err(|e| ProviderUnavailable::SchemaViolation(e.to_string()))?
+        .len();
+    if ctx_len > MAX_EXPLANATION_BYTES {
+        return Err(ProviderUnavailable::SchemaViolation(format!(
+            "context byte size {ctx_len} exceeds max {MAX_EXPLANATION_BYTES}"
+        )));
+    }
+    Ok(())
+}
+
+pub fn sanitize_context_for_external(
+    context: &GroundedContext,
+) -> Result<GroundedContext, ProviderUnavailable> {
+    validate_context_core(context)?;
+    if contains_secret_pattern(&context.topic) {
+        return Err(ProviderUnavailable::PrivacyViolation(
+            "topic contains secret or private path pattern".into(),
+        ));
+    }
+    for (k, v) in &context.facts {
+        if contains_secret_pattern(k) {
+            return Err(ProviderUnavailable::PrivacyViolation(
+                "fact key contains secret or private path pattern".into(),
+            ));
+        }
+        if let GroundedValue::Text(s) = v {
+            if contains_secret_pattern(s) {
+                return Err(ProviderUnavailable::PrivacyViolation(format!(
+                    "fact {k} contains secret or private path pattern"
+                )));
+            }
+        }
+    }
+    Ok(context.clone())
+}
+
+pub fn validate_explanation(
+    explanation: &Explanation,
+    context: &GroundedContext,
+    max_bytes: usize,
+) -> Result<(), ProviderUnavailable> {
+    if max_bytes == 0 || max_bytes > MAX_EXPLANATION_BYTES {
+        return Err(ProviderUnavailable::InvalidConfig(format!(
+            "max_bytes must be in 1..={MAX_EXPLANATION_BYTES}"
+        )));
+    }
+    if explanation.schema_version != AI_PROVIDER_SCHEMA_VERSION {
+        return Err(ProviderUnavailable::SchemaViolation(
+            "unsupported explanation schema_version".into(),
+        ));
+    }
+    if !explanation.simulation_only {
+        return Err(ProviderUnavailable::SchemaViolation(
+            "explanation must set simulation_only=true".into(),
+        ));
+    }
+    if explanation.authorizes_live_trading {
+        return Err(ProviderUnavailable::SchemaViolation(
+            "explanation must set authorizes_live_trading=false".into(),
+        ));
+    }
+    if explanation.mutates_oms_or_risk {
+        return Err(ProviderUnavailable::SchemaViolation(
+            "explanation must set mutates_oms_or_risk=false".into(),
+        ));
+    }
+    if explanation.provider_id.trim().is_empty() {
+        return Err(ProviderUnavailable::SchemaViolation("empty provider_id".into()));
+    }
+    if explanation.summary.trim().is_empty() {
+        return Err(ProviderUnavailable::SchemaViolation("empty summary".into()));
+    }
+    let encoded_len = serde_json::to_vec(explanation)
+        .map_err(|e| ProviderUnavailable::SchemaViolation(e.to_string()))?
+        .len();
+    if encoded_len > max_bytes {
+        return Err(ProviderUnavailable::SchemaViolation(format!(
+            "explanation byte size {encoded_len} exceeds max {max_bytes}"
+        )));
+    }
+    let allowed: BTreeSet<&str> = context.facts.keys().map(String::as_str).collect();
+    let mut seen_cited: BTreeSet<&str> = BTreeSet::new();
+    for field in &explanation.cited_fields {
+        if !allowed.contains(field.as_str()) {
+            return Err(ProviderUnavailable::SchemaViolation(format!(
+                "cited field '{field}' not present in GroundedContext"
+            )));
+        }
+        if !seen_cited.insert(field.as_str()) {
+            return Err(ProviderUnavailable::SchemaViolation(format!(
+                "duplicate cited field '{field}'"
+            )));
+        }
+        if contains_secret_pattern(field) {
+            return Err(ProviderUnavailable::PrivacyViolation(
+                "cited field contains secret or private path pattern".into(),
+            ));
+        }
+    }
+    if contains_secret_pattern(&explanation.provider_id)
+        || contains_secret_pattern(&explanation.summary)
+        || explanation.caveats.iter().any(|c| contains_secret_pattern(c))
+        || explanation
+            .fallback_reason
+            .as_deref()
+            .is_some_and(contains_secret_pattern)
+    {
+        return Err(ProviderUnavailable::PrivacyViolation(
+            "explanation contains secret or private path pattern".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn format_paise_inr(paise: i64) -> String {
+    format!("INR {} ({paise} paise)", Money(paise).to_inr_decimal_string())
+}
+
+fn redact_for_template(s: &str) -> String {
+    if contains_secret_pattern(s) {
+        "[REDACTED]".to_string()
+    } else {
+        s.to_string()
+    }
+}
+
+fn sanitize_fallback_reason(reason: String) -> String {
+    let trimmed = reason.trim();
+    if trimmed.is_empty() || contains_secret_pattern(trimmed) {
+        return "provider unavailable (details redacted)".to_string();
+    }
+    let mut out = String::new();
+    for ch in trimmed.chars() {
+        if out.len() + ch.len_utf8() > 256 {
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Default deterministic 0 MB offline template provider.
+#[derive(Clone, Debug, Default)]
+pub struct Tier0TemplateProvider;
+
+impl Tier0TemplateProvider {
+    pub const ID: &'static str = "tier0-deterministic-template";
+
+    pub fn explain_with_fallback(
+        &self,
+        context: &GroundedContext,
+        fallback_reason: Option<String>,
+    ) -> Result<Explanation, ProviderUnavailable> {
+        self.explain_with_limit(context, fallback_reason, MAX_EXPLANATION_BYTES)
+    }
+
+    pub fn explain_with_limit(
+        &self,
+        context: &GroundedContext,
+        fallback_reason: Option<String>,
+        max_output_bytes: usize,
+    ) -> Result<Explanation, ProviderUnavailable> {
+        validate_context_core(context)?;
+        let safe_reason = fallback_reason.map(sanitize_fallback_reason);
+        let mut parts = Vec::with_capacity(context.facts.len());
+        let mut cited = Vec::with_capacity(context.facts.len());
+        for (key, value) in &context.facts {
+            if !contains_secret_pattern(key) {
+                cited.push(key.clone());
+            }
+            let rendered = match value {
+                GroundedValue::IntPaise(p) => format_paise_inr(*p),
+                GroundedValue::Count(c) => c.to_string(),
+                GroundedValue::Float(f) => format!("{f:.6}"),
+                GroundedValue::Text(s) => redact_for_template(s),
+                GroundedValue::Bool(b) => b.to_string(),
+                GroundedValue::Unavailable => "Unavailable".to_string(),
+            };
+            parts.push(format!("{}={rendered}", redact_for_template(key)));
+        }
+        let summary = format!(
+            "[SIMULATION_ONLY] {}: {}.",
+            redact_for_template(&context.topic),
+            if parts.is_empty() {
+                "no facts provided".to_string()
+            } else {
+                parts.join(", ")
+            }
+        );
+        let explanation = Explanation {
+            schema_version: AI_PROVIDER_SCHEMA_VERSION,
+            provider_tier: ProviderTier::Tier0Template,
+            provider_id: Self::ID.to_string(),
+            summary,
+            cited_fields: cited,
+            caveats: vec![
+                "SIMULATION_ONLY: does not authorize live trading or guarantee profitability."
+                    .to_string(),
+                "Deterministic offline template (0 MB LLM memory).".to_string(),
+            ],
+            simulation_only: true,
+            authorizes_live_trading: false,
+            mutates_oms_or_risk: false,
+            fallback_used: safe_reason.is_some(),
+            fallback_reason: safe_reason,
+        };
+        validate_explanation(&explanation, context, max_output_bytes)?;
+        Ok(explanation)
+    }
+}
+
+impl LlmProviderPort for Tier0TemplateProvider {
+    fn provider_id(&self) -> &str {
+        Self::ID
+    }
+
+    fn tier(&self) -> ProviderTier {
+        ProviderTier::Tier0Template
+    }
+
+    fn explain(&self, context: &GroundedContext) -> Result<Explanation, ProviderUnavailable> {
+        self.explain_with_fallback(context, None)
+    }
+}
+
+fn invoke_with_timeout<T: ProviderTransport + 'static>(
+    transport: Arc<T>,
+    payload: String,
+    timeout_ms: u64,
+) -> Result<String, ProviderUnavailable> {
+    let guard = InFlightGuard::try_acquire()?;
+    let (tx, rx) = mpsc::channel();
+    let timeout = Duration::from_millis(timeout_ms);
+    thread::Builder::new()
+        .name("tide-ai-provider".into())
+        .spawn(move || {
+            let _guard = guard;
+            let res = transport.call(&payload, timeout);
+            let _ = tx.send(res);
+        })
+        .map_err(|e| ProviderUnavailable::TransportError(format!("thread spawn failed: {e}")))?;
+    match rx.recv_timeout(timeout) {
+        Ok(res) => res,
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(ProviderUnavailable::Timeout { timeout_ms }),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(ProviderUnavailable::TransportError(
+            "transport worker disconnected".into(),
+        )),
+    }
+}
+
+fn parse_and_validate_external(
+    raw: &str,
+    expected_tier: ProviderTier,
+    context: &GroundedContext,
+    max_bytes: usize,
+) -> Result<Explanation, ProviderUnavailable> {
+    if raw.len() > max_bytes {
+        return Err(ProviderUnavailable::SchemaViolation(format!(
+            "raw response byte size {} exceeds max {max_bytes}",
+            raw.len()
+        )));
+    }
+    let mut parsed: Explanation = serde_json::from_str(raw)
+        .map_err(|e| ProviderUnavailable::SchemaViolation(format!("invalid JSON: {e}")))?;
+    if parsed.provider_tier != expected_tier {
+        return Err(ProviderUnavailable::SchemaViolation(
+            "adapter returned mismatched provider_tier".into(),
+        ));
+    }
+    parsed.fallback_used = false;
+    parsed.fallback_reason = None;
+    validate_explanation(&parsed, context, max_bytes)?;
+    Ok(parsed)
+}
+
+/// Optional Tier 1 loopback-only local sidecar (`<= 1.7B`, `dwMemoryLoad < 82%`).
+pub struct Tier1LocalSidecarAdapter<T: ProviderTransport + 'static, M: MemoryProbe> {
+    config: ProviderConfig,
+    transport: Arc<T>,
+    memory_probe: M,
+    id: String,
+}
+
+impl<T: ProviderTransport + 'static, M: MemoryProbe> Tier1LocalSidecarAdapter<T, M> {
+    pub fn new(config: ProviderConfig, transport: T, memory_probe: M) -> Self {
+        Self {
+            config,
+            transport: Arc::new(transport),
+            memory_probe,
+            id: "tier1-local-sidecar".to_string(),
+        }
+    }
+}
+
+impl<T: ProviderTransport + 'static, M: MemoryProbe> LlmProviderPort
+    for Tier1LocalSidecarAdapter<T, M>
+{
+    fn provider_id(&self) -> &str {
+        &self.id
+    }
+
+    fn tier(&self) -> ProviderTier {
+        ProviderTier::Tier1LocalSidecar
+    }
+
+    fn explain(&self, context: &GroundedContext) -> Result<Explanation, ProviderUnavailable> {
+        if !context.simulation_only {
+            return Err(ProviderUnavailable::NonSimulationRejected);
+        }
+        validate_config(&self.config)?;
+        if self.config.mode != ProviderMode::Tier1LocalOptIn {
+            return Err(ProviderUnavailable::ProvidersDisabled);
+        }
+        let endpoint = self
+            .config
+            .tier1_endpoint
+            .as_deref()
+            .ok_or_else(|| ProviderUnavailable::InvalidConfig("missing tier1_endpoint".into()))?;
+        if !is_loopback_endpoint(endpoint) {
+            return Err(ProviderUnavailable::NonLoopbackEndpoint(endpoint.to_string()));
+        }
+        let params_tenths = self.config.tier1_model_params_tenths.ok_or_else(|| {
+            ProviderUnavailable::InvalidConfig("missing tier1_model_params_tenths".into())
+        })?;
+        if params_tenths == 0 {
+            return Err(ProviderUnavailable::InvalidConfig(
+                "tier1_model_params_tenths must be >= 1".into(),
+            ));
+        }
+        if params_tenths > MAX_TIER1_MODEL_PARAMS_TENTHS {
+            return Err(ProviderUnavailable::ModelSizeExceeded {
+                params_tenths,
+                max_tenths: MAX_TIER1_MODEL_PARAMS_TENTHS,
+            });
+        }
+        let mem = self.memory_probe.sample();
+        if mem.dw_memory_load_pct > 100 || mem.dw_memory_load_pct >= RAM_EVICTION_THRESHOLD_PCT {
+            return Err(ProviderUnavailable::MemoryPressureEvicted {
+                load_pct: mem.dw_memory_load_pct,
+                threshold_pct: RAM_EVICTION_THRESHOLD_PCT,
+            });
+        }
+        let clean = sanitize_context_for_external(context)?;
+        let payload = serde_json::to_string(&clean)
+            .map_err(|e| ProviderUnavailable::SchemaViolation(e.to_string()))?;
+        let raw = invoke_with_timeout(
+            Arc::clone(&self.transport),
+            payload,
+            self.config.timeout_ms,
+        )?;
+        parse_and_validate_external(
+            &raw,
+            ProviderTier::Tier1LocalSidecar,
+            &clean,
+            self.config.max_output_bytes,
+        )
+    }
+}
+
+/// Optional Tier 2 BYO cloud adapter (disabled by default; atomic accumulating spend cap).
+pub struct Tier2ByoCloudAdapter<T: ProviderTransport + 'static> {
+    config: ProviderConfig,
+    transport: Arc<T>,
+    spend_used_paise: AtomicU64,
+    estimated_call_cost_paise: u64,
+    id: String,
+}
+
+impl<T: ProviderTransport + 'static> Tier2ByoCloudAdapter<T> {
+    pub fn new(config: ProviderConfig, transport: T, spend_used_paise: u64) -> Self {
+        Self {
+            config,
+            transport: Arc::new(transport),
+            spend_used_paise: AtomicU64::new(spend_used_paise),
+            estimated_call_cost_paise: 1,
+            id: "tier2-byo-cloud".to_string(),
+        }
+    }
+
+    pub fn with_call_cost(mut self, cost_paise: u64) -> Self {
+        self.estimated_call_cost_paise = cost_paise;
+        self
+    }
+
+    pub fn spend_used_paise(&self) -> u64 {
+        self.spend_used_paise.load(Ordering::Acquire)
+    }
+
+    fn reserve_spend(&self) -> Result<(), ProviderUnavailable> {
+        let cap = self.config.monthly_spend_cap_paise;
+        let cost = self.estimated_call_cost_paise;
+        if cost == 0 {
+            return Err(ProviderUnavailable::InvalidConfig(
+                "estimated_call_cost_paise must be >= 1".into(),
+            ));
+        }
+        let mut cur = self.spend_used_paise.load(Ordering::Acquire);
+        loop {
+            let next = cur
+                .checked_add(cost)
+                .filter(|&sum| sum <= cap)
+                .ok_or(ProviderUnavailable::SpendCapReached)?;
+            match self.spend_used_paise.compare_exchange_weak(
+                cur,
+                next,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Ok(()),
+                Err(obs) => cur = obs,
+            }
+        }
+    }
+}
+
+impl<T: ProviderTransport + 'static> LlmProviderPort for Tier2ByoCloudAdapter<T> {
+    fn provider_id(&self) -> &str {
+        &self.id
+    }
+
+    fn tier(&self) -> ProviderTier {
+        ProviderTier::Tier2ByoCloud
+    }
+
+    fn explain(&self, context: &GroundedContext) -> Result<Explanation, ProviderUnavailable> {
+        if !context.simulation_only {
+            return Err(ProviderUnavailable::NonSimulationRejected);
+        }
+        validate_config(&self.config)?;
+        if self.config.mode != ProviderMode::Tier2CloudOptIn
+            || !self.config.allow_cloud_byo
+            || self.config.monthly_spend_cap_paise == 0
+        {
+            return Err(ProviderUnavailable::CloudNotAuthorized(
+                "requires Tier2CloudOptIn, allow_cloud_byo=true, and spend cap > 0".into(),
+            ));
+        }
+        let clean = sanitize_context_for_external(context)?;
+        self.reserve_spend()?;
+        let payload = serde_json::to_string(&clean)
+            .map_err(|e| ProviderUnavailable::SchemaViolation(e.to_string()))?;
+        let raw = invoke_with_timeout(
+            Arc::clone(&self.transport),
+            payload,
+            self.config.timeout_ms,
+        )?;
+        parse_and_validate_external(
+            &raw,
+            ProviderTier::Tier2ByoCloud,
+            &clean,
+            self.config.max_output_bytes,
+        )
+    }
+}
+
+/// Fail-closed router that deterministically falls back to Tier 0 templates.
+pub struct ProviderRouter<'a> {
+    config: ProviderConfig,
+    tier0: Tier0TemplateProvider,
+    external: Option<&'a dyn LlmProviderPort>,
+}
+
+impl<'a> ProviderRouter<'a> {
+    pub fn new(config: ProviderConfig, external: Option<&'a dyn LlmProviderPort>) -> Self {
+        Self {
+            config,
+            tier0: Tier0TemplateProvider,
+            external,
+        }
+    }
+
+    pub fn explain(&self, context: &GroundedContext) -> Result<Explanation, ProviderUnavailable> {
+        if !context.simulation_only {
+            return Err(ProviderUnavailable::NonSimulationRejected);
+        }
+        validate_config(&self.config)?;
+        match self.config.mode {
+            ProviderMode::ProvidersOff => self.tier0.explain_with_limit(
+                context,
+                Some("PROVIDERS_OFF".to_string()),
+                self.config.max_output_bytes,
+            ),
+            ProviderMode::Tier0Only => {
+                self.tier0
+                    .explain_with_limit(context, None, self.config.max_output_bytes)
+            }
+            ProviderMode::Tier1LocalOptIn | ProviderMode::Tier2CloudOptIn => {
+                let expected_tier = if self.config.mode == ProviderMode::Tier1LocalOptIn {
+                    ProviderTier::Tier1LocalSidecar
+                } else {
+                    ProviderTier::Tier2ByoCloud
+                };
+                if let Some(ext) = self.external {
+                    if ext.tier() != expected_tier {
+                        return self.tier0.explain_with_limit(
+                            context,
+                            Some("external provider tier mismatch".to_string()),
+                            self.config.max_output_bytes,
+                        );
+                    }
+                    match sanitize_context_for_external(context)
+                        .and_then(|clean| ext.explain(&clean).map(|e| (clean, e)))
+                        .and_then(|(clean, exp)| {
+                            if exp.provider_tier != expected_tier {
+                                return Err(ProviderUnavailable::SchemaViolation(
+                                    "external explanation provider_tier mismatch".into(),
+                                ));
+                            }
+                            validate_explanation(&exp, &clean, self.config.max_output_bytes)
+                                .map(|()| exp)
+                        }) {
+                        Ok(exp) => Ok(exp),
+                        Err(ProviderUnavailable::NonSimulationRejected) => {
+                            Err(ProviderUnavailable::NonSimulationRejected)
+                        }
+                        Err(err) => self.tier0.explain_with_limit(
+                            context,
+                            Some(err.to_string()),
+                            self.config.max_output_bytes,
+                        ),
+                    }
+                } else {
+                    self.tier0.explain_with_limit(
+                        context,
+                        Some("external provider unavailable".to_string()),
+                        self.config.max_output_bytes,
+                    )
+                }
+            }
+        }
+    }
+}
