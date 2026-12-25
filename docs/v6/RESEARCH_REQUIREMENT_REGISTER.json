@@ -1,7 +1,7 @@
 {
   "schema": 2,
   "program": "TIDE_V6",
-  "updated": "2026-12-25",
+  "updated": "2026-12-26",
   "sources": {
     "phase_1": "https://share.gemini.google/HZSThcEQiief",
     "phase_2": "https://share.gemini.google/lpo0PO7XgRsk",
@@ -74,8 +74,8 @@
       "evidence_quality": "HIGH_ADVISORY",
       "verified_finding": "MinBTL/DSR adjustments (e.g. 0.9375 @ N=100 vs 0.780 @ N=1000) and dual statistical + economic gating.",
       "proposed_capability": "Pure-Rust DSR, MinBTL, and dual net-after-fee qualification gates.",
-      "existing_implementation": "Basic Python bootstrap/determinism checks in agents/evaluate.py.",
-      "missing_implementation": "Pure-Rust DSR, MinBTL, and economic significance metrics in lab/.",
+      "existing_implementation": "Pure-Rust std statistical primitives (sharpe_ratio, skewness, raw_kurtosis, normal_cdf, normal_ppf, psr, dsr, min_trl, min_btl, pbo) in lab/src/math/ (PR #36 ba6b308d, PR #40 ab9de729) plus Python qualification orchestration in agents/qualification.py (PR #42 b1cd20e4).",
+      "missing_implementation": "Pure-Rust qualification orchestration, economic significance metrics (Sortino, Net PF), and real NSE dataset validation.",
       "module": "lab",
       "dependencies": [
         "V6-15"
@@ -114,8 +114,8 @@
       "evidence_quality": "HIGH_ADVISORY",
       "verified_finding": "5-gate auto-rejection pipeline, Purged K-Fold/CPCV, single-touch Final Vault Holdout.",
       "proposed_capability": "Chronological anti-overfitting validation and locked holdout vault.",
-      "existing_implementation": "Leakage rejection in agents/test_evaluate.py (7/7 passing).",
-      "missing_implementation": "Purged K-Fold, CPCV, PBO, and durable holdout-access counter.",
+      "existing_implementation": "Leakage rejection in agents/test_evaluate.py plus Purged K-Fold, lazy bounded CPCV, PBO integration, feature/label/warmup/preprocessing/param-selection leakage guards, and registry-scan single-touch holdout protection (check_single_touch_holdout_registry) in agents/qualification.py (PR #42 b1cd20e4).",
+      "missing_implementation": "Standalone durable holdout-access counter file (currently derived by scanning registered manifests), Hansen Step-SPA, and Thresholdout.",
       "module": "lab",
       "dependencies": [
         "V6-16"
@@ -1087,7 +1087,7 @@
       "mission": "V6-44, V6-45",
       "decision": "ADAPT",
       "implementation_status": "PARTIAL_V6_14_V6_18_COST_SENSITIVITY_MERGED",
-      "evidence_ref": "PR #32 (9b5051fc) + PR #42 (b1cd20e4): BASELINE/CONSERVATIVE/STRESSED cost sensitivity & 2x shock merged; empirical NSE mid-cap slippage calibration & V6-44/V6-45 open"
+      "evidence_ref": "PR #32 (9b5051fc) + PR #42 (b1cd20e4): BASELINE/CONSERVATIVE/STRESSED cost sensitivity & 2x shock merged in agents/qualification.py; Gate 0 Feasibility Pre-Screen (<2.5x post-Apr 2026 cost floor / <5m retail REST holding horizon rejection), empirical NSE mid-cap slippage calibration & V6-44/V6-45 open"
     },
     {
       "id": "DR56",
@@ -2070,7 +2070,7 @@
       "resource_implications": "Free-tier \u20b90 baseline; 8 GB Windows RAM ceiling.",
       "decision": "ADAPT_INTO_EXISTING_BASELINE",
       "implementation_status": "PARTIAL_V6_16_MIN_DEPS_V6_17_V6_18_MERGED",
-      "evidence_ref": "PR #36 (ba6b308d) + PR #38 (0235887a) + PR #40 (ab9de729) + PR #42 (b1cd20e4); V6-44, DuckDB/Polars, and PIT ISIN universe remain open"
+      "evidence_ref": "PR #36 (ba6b308d) + PR #38 (0235887a) + PR #40 (ab9de729) + PR #42 (b1cd20e4); V6-44, DuckDB/Polars, PIT ISIN universe, drift monitoring, and eligible real NSE dataset remain open"
     },
     {
       "id": "DR102",

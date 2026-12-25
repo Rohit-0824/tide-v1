@@ -73,7 +73,7 @@
       "model": "pro",
       "round": "R1",
       "verdict": "FINDINGS_REMEDIATED",
-      "head_sha": "a18c32d7",
+      "head_sha": "a18c32d7fd599a5badc9c3a2458fbac67a0b22e0",
       "notes": "1 BLOCKER + 4 MAJOR + 2 MINOR + 1 NIT addressed"
     },
     {
@@ -82,7 +82,7 @@
       "model": "pro",
       "round": "R2",
       "verdict": "FINDINGS_REMEDIATED",
-      "head_sha": "6b324a83",
+      "head_sha": "6b324a83b4ad9ca5008ae6b4eddc70263bc45801",
       "notes": "2 residual MAJORs addressed"
     },
     {
@@ -95,7 +95,8 @@
       "open_blocking_findings": 0,
       "non_blocking_nits": [
         "agents/test_qualification.py: r_unflat passes 1 session vs 4 logged, hitting SESSION_COUNT_MISMATCH before aggregate() flat=False check"
-      ]
+      ],
+      "open_findings": 0
     }
   ],
   "integration_boundary": "agents/qualification.py + agents/test_qualification.py + agents/test_math_reference.py (pure Python stdlib + batched agents.exe --math-eval). Market strategy qualification remains UNQUALIFIED (no eligible real NSE dataset).",
