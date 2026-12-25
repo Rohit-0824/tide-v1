@@ -370,14 +370,20 @@ class ExperimentV2Tests(unittest.TestCase):
                 self.assertEqual(recovered, [])
                 self.assertEqual(experiments.get_attempt_state(a1), "RUNNING")
             finally:
-                if holder.poll() is None and holder.stdin is not None:
-                    holder.stdin.write("\n")
-                    holder.stdin.flush()
-                holder.wait(timeout=10)
-                if holder.stdin is not None:
-                    holder.stdin.close()
-                if holder.stdout is not None:
-                    holder.stdout.close()
+                try:
+                    if holder.poll() is None and holder.stdin is not None:
+                        holder.stdin.write("\n")
+                        holder.stdin.flush()
+                except OSError:
+                    pass
+                try:
+                    holder.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    holder.kill()
+                    holder.wait(timeout=5)
+                for pipe in (holder.stdin, holder.stdout):
+                    if pipe is not None:
+                        pipe.close()
 
     def test_15_invalid_lifecycle_transitions(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -423,14 +429,20 @@ class ExperimentV2Tests(unittest.TestCase):
                 ):
                     pass
             finally:
-                if holder.poll() is None and holder.stdin is not None:
-                    holder.stdin.write("\n")
-                    holder.stdin.flush()
-                holder.wait(timeout=10)
-                if holder.stdin is not None:
-                    holder.stdin.close()
-                if holder.stdout is not None:
-                    holder.stdout.close()
+                try:
+                    if holder.poll() is None and holder.stdin is not None:
+                        holder.stdin.write("\n")
+                        holder.stdin.flush()
+                except OSError:
+                    pass
+                try:
+                    holder.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    holder.kill()
+                    holder.wait(timeout=5)
+                for pipe in (holder.stdin, holder.stdout):
+                    if pipe is not None:
+                        pipe.close()
 
     def test_17_crash_consistency_durable_before_execution(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -451,6 +463,8 @@ class ExperimentV2Tests(unittest.TestCase):
                     a1, dev, val, hold, evaluator=crashing_eval, engine_path=engine, code_files=code_files
                 )
             self.assertTrue((a1 / "sessions.jsonl").is_file())
+            self.assertTrue((a1 / "failure.json").is_file())
+            self.assertEqual(experiments.get_attempt_state(a1), "FAILED")
             self.assertIn("PARTIAL", (a1 / "sessions.jsonl").read_text(encoding="utf-8"))
 
     def test_18_deterministic_seed_schedule(self):
@@ -589,6 +603,176 @@ class ExperimentV2Tests(unittest.TestCase):
                 a1, dev, val, hold, evaluator=stub_evaluator("COMPLETED", engine), engine_path=engine, code_files=code_files
             )
             self.assertEqual(result["strategy_qualification"], "UNQUALIFIED")
+
+    def test_25_strict_types_and_nonfinite_json_rejected(self):
+        strict_bad = [
+            spec_v2(schema=True),
+            spec_v2(schema=1.0),
+            spec_v2(schema=2.0),
+            spec_v2(lot_size_shares=True),
+            spec_v2(price_scale=100.0),
+            spec_v2(validated_params={"bad": float("inf")}),
+        ]
+        for bad in strict_bad:
+            with self.assertRaises(ValueError, msg=f"Should reject {bad!r}"):
+                experiments.validate_spec(bad)
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "bad.json"
+            for raw in ('{"x": NaN}', '{"x": Infinity}', '{"x": -Infinity}'):
+                p.write_text(raw, encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "non-finite JSON constant"):
+                    experiments.read_json(p, 1024)
+
+    def test_26_idempotent_returns_latest_and_forbids_branching_retries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dev, val, hold, reg, engine, code_files = make_splits(Path(tmp))
+            a1 = experiments.register_experiment(
+                spec_v2(), dev, val, hold, reg, "validation", engine_path=engine, code_files=code_files
+            )
+            m1 = json.loads((a1 / "manifest.json").read_text(encoding="utf-8"))
+            # Cannot retry REGISTERED attempt.
+            with self.assertRaisesRegex(ValueError, "cannot retry attempt in state REGISTERED"):
+                experiments.register_experiment(
+                    spec_v2(), dev, val, hold, reg, "validation",
+                    parent_attempt_id=m1["attempt_id"], engine_path=engine, code_files=code_files,
+                )
+            with self.assertRaises(ValueError):
+                experiments.execute_attempt(
+                    a1, dev, val, hold, evaluator=stub_evaluator("FAILED", engine), engine_path=engine, code_files=code_files
+                )
+            # Retry a2 registered (currently REGISTERED) -> idempotent returns a2, branching retry forbidden.
+            a2 = experiments.register_experiment(
+                spec_v2(), dev, val, hold, reg, "validation",
+                parent_attempt_id=m1["attempt_id"], engine_path=engine, code_files=code_files,
+            )
+            idem = experiments.register_experiment(
+                spec_v2(), dev, val, hold, reg, "validation",
+                idempotent=True, engine_path=engine, code_files=code_files,
+            )
+            self.assertEqual(idem, a2)
+            with self.assertRaisesRegex(ValueError, "sibling in state REGISTERED"):
+                experiments.register_experiment(
+                    spec_v2(), dev, val, hold, reg, "validation",
+                    parent_attempt_id=m1["attempt_id"], engine_path=engine, code_files=code_files,
+                )
+            # Complete a2 -> branching retry from a1 still forbidden.
+            experiments.execute_attempt(
+                a2, dev, val, hold, evaluator=stub_evaluator("COMPLETED", engine), engine_path=engine, code_files=code_files
+            )
+            with self.assertRaisesRegex(ValueError, "sibling in state COMPLETED"):
+                experiments.register_experiment(
+                    spec_v2(), dev, val, hold, reg, "validation",
+                    parent_attempt_id=m1["attempt_id"], engine_path=engine, code_files=code_files,
+                )
+
+    def test_27_retry_rules_and_drift_precheck(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dev, val, hold, reg, engine, code_files = make_splits(Path(tmp))
+            # CANCELLED cannot be retried.
+            ac = experiments.register_experiment(
+                spec_v2(validated_params={"lookback": 11}), dev, val, hold, reg, "validation",
+                engine_path=engine, code_files=code_files,
+            )
+            experiments.transition_attempt(ac, "CANCELLED", reason="owner cancelled")
+            mc = json.loads((ac / "manifest.json").read_text(encoding="utf-8"))
+            with self.assertRaisesRegex(ValueError, "cannot retry attempt in state CANCELLED"):
+                experiments.register_experiment(
+                    spec_v2(validated_params={"lookback": 11}), dev, val, hold, reg, "validation",
+                    parent_attempt_id=mc["attempt_id"], engine_path=engine, code_files=code_files,
+                )
+            # INTERRUPTED can be retried, but engine drift blocks retry.
+            ai = experiments.register_experiment(
+                spec_v2(validated_params={"lookback": 12}), dev, val, hold, reg, "validation",
+                engine_path=engine, code_files=code_files,
+            )
+            experiments.transition_attempt(ai, "RUNNING")
+            experiments.recover_stale_attempts(reg)
+            mi = json.loads((ai / "manifest.json").read_text(encoding="utf-8"))
+            orig_engine = engine.read_bytes()
+            engine.write_bytes(b"DRIFTED_ENGINE")
+            with self.assertRaisesRegex(ValueError, "candidate_sha256 mismatch"):
+                experiments.register_experiment(
+                    spec_v2(validated_params={"lookback": 12}), dev, val, hold, reg, "validation",
+                    parent_attempt_id=mi["attempt_id"], engine_path=engine, code_files=code_files,
+                )
+            engine.write_bytes(orig_engine)
+            ai2 = experiments.register_experiment(
+                spec_v2(validated_params={"lookback": 12}), dev, val, hold, reg, "validation",
+                parent_attempt_id=mi["attempt_id"], engine_path=engine, code_files=code_files,
+            )
+            self.assertNotEqual(ai, ai2)
+            # Pre-execution drift check stops execute_attempt before invoking evaluator.
+            engine.write_bytes(b"DRIFTED_BEFORE_EXEC")
+            called = {"count": 0}
+            def counting_eval(*args, **kwargs):
+                called["count"] += 1
+                return stub_evaluator("COMPLETED", engine)(*args, **kwargs)
+            with self.assertRaisesRegex(ValueError, "DRIFTED"):
+                experiments.execute_attempt(
+                    ai2, dev, val, hold, evaluator=counting_eval, engine_path=engine, code_files=code_files
+                )
+            self.assertEqual(called["count"], 0)
+
+    def test_28_corrupted_validation_and_cross_candidate_holdout_seal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dev, val, hold, reg, engine, code_files = make_splits(Path(tmp))
+            # Corrupted validation attempt cannot unlock holdout.
+            av = experiments.register_experiment(
+                spec_v2(), dev, val, hold, reg, "validation", engine_path=engine, code_files=code_files
+            )
+            experiments.execute_attempt(
+                av, dev, val, hold, evaluator=stub_evaluator("COMPLETED", engine), engine_path=engine, code_files=code_files
+            )
+            orig_sessions = (av / "sessions.jsonl").read_bytes()
+            (av / "sessions.jsonl").write_text('{"corrupt":true}\n', encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "requires a completed validation"):
+                experiments.register_experiment(
+                    spec_v2(), dev, val, hold, reg, "holdout", engine_path=engine, code_files=code_files
+                )
+            (av / "sessions.jsonl").write_bytes(orig_sessions)
+            # Valid validation unlocks holdout for candidate 1.
+            experiments.register_experiment(
+                spec_v2(), dev, val, hold, reg, "holdout", engine_path=engine, code_files=code_files
+            )
+            # Different candidate with valid validation is STILL blocked by holdout seal.
+            other_spec = spec_v2(validated_params={"lookback": 99, "threshold_bps": 1.0})
+            av2 = experiments.register_experiment(
+                other_spec, dev, val, hold, reg, "validation", engine_path=engine, code_files=code_files
+            )
+            experiments.execute_attempt(
+                av2, dev, val, hold, evaluator=stub_evaluator("COMPLETED", engine), engine_path=engine, code_files=code_files
+            )
+            with self.assertRaisesRegex(ValueError, "already attempted"):
+                experiments.register_experiment(
+                    other_spec, dev, val, hold, reg, "holdout", engine_path=engine, code_files=code_files
+                )
+
+    def test_29_artifact_envelope_tampering_detected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dev, val, hold, reg, engine, code_files = make_splits(Path(tmp))
+            a1 = experiments.register_experiment(
+                spec_v2(), dev, val, hold, reg, "validation", engine_path=engine, code_files=code_files
+            )
+            experiments.execute_attempt(
+                a1, dev, val, hold, evaluator=stub_evaluator("COMPLETED", engine), engine_path=engine, code_files=code_files
+            )
+            res_path = a1 / "result.json"
+            res = json.loads(res_path.read_text(encoding="utf-8"))
+            res["strategy_qualification"] = "QUALIFIED"
+            res["status"] = "REJECTED"
+            res_path.write_text(json.dumps(res), encoding="utf-8")
+            check = experiments.verify_manifest_integrity(a1)
+            self.assertFalse(check["ok"])
+            self.assertEqual(check["status"], "CORRUPTED")
+            self.assertTrue(any("QUALIFICATION_INVALID" in i for i in check["issues"]))
+            self.assertTrue(any("STATUS_MISMATCH" in i for i in check["issues"]))
+
+            # Renamed attempt dir triggers ATTEMPT_ID_MISMATCH.
+            moved = reg / "attempt-renamed-mismatch"
+            a1.rename(moved)
+            check2 = experiments.verify_manifest_integrity(moved)
+            self.assertFalse(check2["ok"])
+            self.assertTrue(any("ATTEMPT_ID_MISMATCH" in i for i in check2["issues"]))
 
 
 if __name__ == "__main__":

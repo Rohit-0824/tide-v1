@@ -15,6 +15,7 @@ import hashlib
 import json
 import math
 import os
+import shutil
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -81,11 +82,15 @@ RETRYABLE_STATES = ("FAILED", "INTERRUPTED")
 GENESIS_HASH = "0" * 64
 
 
+def _reject_json_constant(token):
+    raise ValueError(f"non-finite JSON constant: {token}")
+
+
 def read_json(path, limit):
     with path.open("rb") as stream:
         contents = stream.read(limit + 1)
     require(len(contents) <= limit, "manifest exceeds byte bound")
-    value = json.loads(contents)
+    value = json.loads(contents, parse_constant=_reject_json_constant)
     require(isinstance(value, dict), "manifest must be an object")
     return value
 
@@ -167,7 +172,10 @@ def _validate_common_spec(spec):
         type(spec.get("tick_p")) is int and 1 <= spec["tick_p"] <= 10000, "invalid tick"
     )
     require(
-        spec.get("lot_size_shares") == 1 and spec.get("price_scale") == 100,
+        type(spec.get("lot_size_shares")) is int
+        and spec["lot_size_shares"] == 1
+        and type(spec.get("price_scale")) is int
+        and spec["price_scale"] == 100,
         "unsupported price/lot domain",
     )
     permissions = spec.get("permission")
@@ -192,7 +200,7 @@ def _validate_common_spec(spec):
 def validate_spec(spec):
     require(isinstance(spec, dict), "spec must be an object")
     schema = spec.get("schema")
-    require(schema in (1, 2), "unsupported experiment schema")
+    require(type(schema) is int and schema in (1, 2), "unsupported experiment schema")
     _validate_common_spec(spec)
     if schema == 1:
         return
@@ -266,6 +274,8 @@ def compute_experiment_id(spec, splits):
             "fee_policy": spec["fee_policy"],
             "matcher_assumptions": spec["matcher_assumptions"],
             "model_version": spec["model_version"],
+            "quality_omissions": spec["quality_omissions"],
+            "session_completeness": spec["session_completeness"],
             "session_calendar_version": spec["session_calendar_version"],
             "tick_p": spec["tick_p"],
             "lot_size_shares": spec["lot_size_shares"],
@@ -413,7 +423,8 @@ def _append_lifecycle_event(attempt_path, state, prev_state, prev_hash, seq, rea
 def read_lifecycle(attempt_path):
     log_path = Path(attempt_path) / "lifecycle.jsonl"
     require(log_path.is_file(), "missing lifecycle.jsonl")
-    raw = log_path.read_bytes()
+    with log_path.open("rb") as stream:
+        raw = stream.read(MAX_LIFECYCLE_BYTES + 1)
     require(len(raw) <= MAX_LIFECYCLE_BYTES, "lifecycle.jsonl exceeds byte bound")
     lines = [line for line in raw.splitlines() if line]
     require(bool(lines), "empty lifecycle.jsonl")
@@ -421,13 +432,13 @@ def read_lifecycle(attempt_path):
     expected_prev_hash = GENESIS_HASH
     prev_state = None
     for idx, line in enumerate(lines):
-        event = json.loads(line)
+        event = json.loads(line, parse_constant=_reject_json_constant)
         require(isinstance(event, dict), "lifecycle event must be an object")
         recorded_hash = event.get("event_sha256")
         require(hex_digest(recorded_hash), "invalid lifecycle event_sha256")
         body = {k: v for k, v in event.items() if k != "event_sha256"}
         require(digest(body) == recorded_hash, "lifecycle hash chain tampered")
-        require(event.get("seq") == idx, "lifecycle seq mismatch")
+        require(type(event.get("seq")) is int and event.get("seq") == idx, "lifecycle seq mismatch")
         require(event.get("prev_sha256") == expected_prev_hash, "lifecycle prev_sha256 mismatch")
         state = event.get("state")
         require(state in LIFECYCLE_STATES, f"invalid lifecycle state {state!r}")
@@ -516,7 +527,13 @@ def _check_prior_holdout_and_validation(registry, stage, candidate_hash, holdout
         ):
             prior_result = read_json(prior_path / "result.json", 16 * 1024 * 1024)
             if prior_result.get("candidate_sha256") == candidate_hash and prior_result.get("status") == "COMPLETED":
-                validated = True
+                prior_schema = prior.get("schema")
+                if type(prior_schema) is int and prior_schema == 2:
+                    integrity = verify_manifest_integrity(prior_path)
+                    if integrity["ok"] and integrity.get("state") == "COMPLETED":
+                        validated = True
+                elif type(prior_schema) is int and prior_schema == 1:
+                    validated = True
     if stage == "holdout":
         require(
             validated,
@@ -540,7 +557,7 @@ def register_experiment(
 ):
     """Register an immutable schema v2 experiment attempt before execution."""
     validate_spec(spec)
-    require(spec["schema"] == 2, "register_experiment requires schema=2")
+    require(type(spec["schema"]) is int and spec["schema"] == 2, "register_experiment requires schema=2")
     require(stage in ("validation", "holdout"), "invalid experiment stage")
     require(
         type(logical_trial_index) is int and logical_trial_index >= 0,
@@ -582,12 +599,19 @@ def register_experiment(
                     break
             require(parent_entry is not None, f"parent attempt not found: {parent_attempt_id}")
             parent_path, parent_manifest = parent_entry
-            require(parent_manifest.get("schema") == 2, "cannot retry legacy schema=1 attempt")
+            require(
+                type(parent_manifest.get("schema")) is int and parent_manifest.get("schema") == 2,
+                "cannot retry legacy schema=1 attempt",
+            )
             require(parent_manifest.get("stage") != "holdout", "cannot retry holdout attempt")
             require(parent_manifest.get("stage") == stage, "retry stage mismatch")
             require(
                 parent_manifest.get("experiment_id") == experiment_id,
                 "retry experiment_id mismatch",
+            )
+            require(
+                parent_manifest.get("candidate_sha256") == candidate_hash,
+                "retry candidate_sha256 mismatch",
             )
             parent_state = get_attempt_state(parent_path)
             require(
@@ -596,11 +620,20 @@ def register_experiment(
             )
             trial_id = parent_manifest["logical_trial_id"]
             trial_idx = parent_manifest["logical_trial_index"]
-            same_trial_numbers = [
-                p.get("attempt_number", 1)
-                for _, p in priors
-                if p.get("schema") == 2 and p.get("logical_trial_id") == trial_id
+            siblings = [
+                (p_path, p)
+                for p_path, p in priors
+                if type(p.get("schema")) is int
+                and p.get("schema") == 2
+                and p.get("logical_trial_id") == trial_id
             ]
+            for sib_path, _ in siblings:
+                sib_state = get_attempt_state(sib_path)
+                require(
+                    sib_state not in ("REGISTERED", "RUNNING", "COMPLETED", "REJECTED"),
+                    f"cannot retry trial with sibling in state {sib_state}",
+                )
+            same_trial_numbers = [p.get("attempt_number", 1) for _, p in siblings]
             attempt_number = max(same_trial_numbers) + 1
             is_retry = True
         else:
@@ -612,52 +645,62 @@ def register_experiment(
                     "logical_trial_index": trial_idx,
                 }
             )
-            for prior_path, prior in priors:
-                if prior.get("schema") == 2 and prior.get("logical_trial_id") == trial_id:
-                    if idempotent:
-                        return prior_path
-                    require(False, "duplicate experiment registration")
+            matches = [
+                (prior_path, prior)
+                for prior_path, prior in priors
+                if type(prior.get("schema")) is int
+                and prior.get("schema") == 2
+                and prior.get("logical_trial_id") == trial_id
+            ]
+            if matches:
+                if idempotent:
+                    return max(matches, key=lambda item: item[1].get("attempt_number", 1))[0]
+                require(False, "duplicate experiment registration")
             attempt_number = 1
             is_retry = False
 
         attempt_id = f"attempt-{uuid.uuid4().hex}"
         attempt_path = registry / attempt_id
         attempt_path.mkdir()
-        derived_seeds = {
-            purpose: derive_seed(
-                spec["seed_schedule"]["master_seed"], experiment_id, trial_idx, purpose
+        try:
+            derived_seeds = {
+                purpose: derive_seed(
+                    spec["seed_schedule"]["master_seed"], experiment_id, trial_idx, purpose
+                )
+                for purpose in spec["seed_schedule"]["purposes"]
+            }
+            receipt = {
+                "schema": 2,
+                "attempt_id": attempt_id,
+                "experiment_id": experiment_id,
+                "logical_trial_id": trial_id,
+                "logical_trial_index": trial_idx,
+                "attempt_number": attempt_number,
+                "parent_attempt_id": parent_attempt_id,
+                "is_retry": is_retry,
+                "candidate_sha256": candidate_hash,
+                "stage": stage,
+                "identity": identity,
+                "derived_seeds": derived_seeds,
+                "created_utc": _utc_now(),
+                "permission_verification": "OPERATOR_DECLARED",
+                "execution_mode": "SIMULATION_ONLY",
+                "strategy_qualification": "UNQUALIFIED",
+            }
+            receipt["manifest_sha256"] = digest(receipt)
+            write_new(attempt_path / "manifest.json", receipt)
+            _append_lifecycle_event(
+                attempt_path,
+                "REGISTERED",
+                None,
+                GENESIS_HASH,
+                0,
+                reason="retry_registered" if is_retry else "initial_registration",
+                metadata={"attempt_number": attempt_number, "is_retry": is_retry},
             )
-            for purpose in spec["seed_schedule"]["purposes"]
-        }
-        receipt = {
-            "schema": 2,
-            "attempt_id": attempt_id,
-            "experiment_id": experiment_id,
-            "logical_trial_id": trial_id,
-            "logical_trial_index": trial_idx,
-            "attempt_number": attempt_number,
-            "parent_attempt_id": parent_attempt_id,
-            "is_retry": is_retry,
-            "candidate_sha256": candidate_hash,
-            "stage": stage,
-            "identity": identity,
-            "derived_seeds": derived_seeds,
-            "created_utc": _utc_now(),
-            "permission_verification": "OPERATOR_DECLARED",
-            "execution_mode": "SIMULATION_ONLY",
-            "strategy_qualification": "UNQUALIFIED",
-        }
-        receipt["manifest_sha256"] = digest(receipt)
-        write_new(attempt_path / "manifest.json", receipt)
-        _append_lifecycle_event(
-            attempt_path,
-            "REGISTERED",
-            None,
-            GENESIS_HASH,
-            0,
-            reason="retry_registered" if is_retry else "initial_registration",
-            metadata={"attempt_number": attempt_number, "is_retry": is_retry},
-        )
+        except Exception:
+            shutil.rmtree(attempt_path, ignore_errors=True)
+            raise
     return attempt_path
 
 
@@ -676,7 +719,7 @@ def execute_attempt(
     require(outcome in ("COMPLETED", "REJECTED"), "invalid terminal outcome")
     attempt_path = Path(attempt_path)
     receipt = read_json(attempt_path / "manifest.json", 2 * 1024 * 1024)
-    require(receipt.get("schema") == 2, "execute_attempt requires schema=2")
+    require(type(receipt.get("schema")) is int and receipt.get("schema") == 2, "execute_attempt requires schema=2")
     identity = receipt["identity"]
     spec = identity["spec"]
     splits = identity["splits"]
@@ -684,8 +727,19 @@ def execute_attempt(
     attempt_id = receipt["attempt_id"]
     run_fn = evaluator if evaluator is not None else evaluate
 
+    # Fail closed before starting execution or running evaluator on corruption/drift.
+    require_valid_attempt(
+        attempt_path,
+        development=development,
+        validation=validation,
+        holdout=holdout,
+        engine_path=engine_path,
+        code_files=code_files,
+    )
+
     with attempt_run_lock(attempt_path):
         transition_attempt(attempt_path, "RUNNING", reason="execution_started")
+        result_written = False
         try:
             target = validation if receipt["stage"] == "validation" else holdout
             with (attempt_path / "sessions.jsonl").open("xb") as sessions:
@@ -695,10 +749,9 @@ def execute_attempt(
                     os.fsync(sessions.fileno())
 
                 result = run_fn(development, target, spec["tick_p"], on_session=record)
-            resolved_engine, current_engine_hash, current_code_hashes = _resolve_engine_and_code(
+            _, current_engine_hash, current_code_hashes = _resolve_engine_and_code(
                 engine_path, code_files
             )
-            _ = resolved_engine
             require(
                 result.get("engine_sha256") == identity["engine_sha256"]
                 and current_engine_hash == identity["engine_sha256"],
@@ -724,24 +777,26 @@ def execute_attempt(
                 "strategy_qualification": "UNQUALIFIED",
             }
             write_new(attempt_path / "result.json", payload)
+            result_written = True
             transition_attempt(attempt_path, outcome, reason="execution_finished")
             return payload
         except Exception as error:
-            failure_payload = {
-                "status": "FAILED",
-                "attempt_id": attempt_id,
-                "experiment_id": receipt["experiment_id"],
-                "logical_trial_id": receipt["logical_trial_id"],
-                "candidate_sha256": candidate_hash,
-                "reason": str(error),
-                "execution_mode": "SIMULATION_ONLY",
-                "strategy_qualification": "UNQUALIFIED",
-            }
-            if not (attempt_path / "failure.json").exists():
-                write_new(attempt_path / "failure.json", failure_payload)
-            transition_attempt(
-                attempt_path, "FAILED", reason=str(error)[:512]
-            )
+            if not result_written:
+                failure_payload = {
+                    "status": "FAILED",
+                    "attempt_id": attempt_id,
+                    "experiment_id": receipt["experiment_id"],
+                    "logical_trial_id": receipt["logical_trial_id"],
+                    "candidate_sha256": candidate_hash,
+                    "reason": str(error),
+                    "execution_mode": "SIMULATION_ONLY",
+                    "strategy_qualification": "UNQUALIFIED",
+                }
+                if not (attempt_path / "failure.json").exists():
+                    write_new(attempt_path / "failure.json", failure_payload)
+                transition_attempt(
+                    attempt_path, "FAILED", reason=str(error)[:512]
+                )
             raise
 
 
@@ -751,35 +806,42 @@ def recover_stale_attempts(registry):
     recovered = []
     with registry_guard(registry):
         for attempt_path, receipt in registered_attempts(registry):
-            if receipt.get("schema") != 2:
+            if type(receipt.get("schema")) is not int or receipt.get("schema") != 2:
                 continue
             try:
-                state = get_attempt_state(attempt_path)
-            except (ValueError, OSError, json.JSONDecodeError):
+                lock_ctx = attempt_run_lock(attempt_path)
+                lock_ctx.__enter__()
+            except OSError:
+                # Active worker holds OS advisory lock; never interrupt.
                 continue
-            if state != "RUNNING":
-                continue
-            if is_attempt_lock_held(attempt_path):
-                continue
-            interrupted_path = attempt_path / "interrupted.json"
-            if not interrupted_path.exists():
-                write_new(
-                    interrupted_path,
-                    {
-                        "status": "INTERRUPTED",
-                        "attempt_id": receipt["attempt_id"],
-                        "experiment_id": receipt["experiment_id"],
-                        "logical_trial_id": receipt["logical_trial_id"],
-                        "candidate_sha256": receipt["candidate_sha256"],
-                        "recovered_utc": _utc_now(),
-                        "reason": "stale RUNNING attempt without active OS lock",
-                        "strategy_qualification": "UNQUALIFIED",
-                    },
+            try:
+                try:
+                    state = get_attempt_state(attempt_path)
+                except (ValueError, OSError, json.JSONDecodeError):
+                    continue
+                if state != "RUNNING":
+                    continue
+                interrupted_path = attempt_path / "interrupted.json"
+                if not interrupted_path.exists():
+                    write_new(
+                        interrupted_path,
+                        {
+                            "status": "INTERRUPTED",
+                            "attempt_id": receipt["attempt_id"],
+                            "experiment_id": receipt["experiment_id"],
+                            "logical_trial_id": receipt["logical_trial_id"],
+                            "candidate_sha256": receipt["candidate_sha256"],
+                            "recovered_utc": _utc_now(),
+                            "reason": "stale RUNNING attempt without active OS lock",
+                            "strategy_qualification": "UNQUALIFIED",
+                        },
+                    )
+                transition_attempt(
+                    attempt_path, "INTERRUPTED", reason="stale_running_recovered"
                 )
-            transition_attempt(
-                attempt_path, "INTERRUPTED", reason="stale_running_recovered"
-            )
-            recovered.append(receipt["attempt_id"])
+                recovered.append(receipt["attempt_id"])
+            finally:
+                lock_ctx.__exit__(None, None, None)
     return recovered
 
 
@@ -795,7 +857,7 @@ def summarize_registry(registry):
 
     for attempt_path, receipt in registered_attempts(registry):
         execution_attempt_count += 1
-        if receipt.get("schema") != 2:
+        if type(receipt.get("schema")) is not int or receipt.get("schema") != 2:
             legacy_count += 1
             continue
         exp_id = receipt["experiment_id"]
@@ -856,6 +918,8 @@ def verify_manifest_integrity(
         return {"ok": False, "status": "CORRUPTED", "schema": None, "issues": [f"MANIFEST_PARSE_ERROR: {error}"]}
 
     schema = receipt.get("schema")
+    if type(schema) is not int:
+        return {"ok": False, "status": "CORRUPTED", "schema": schema, "issues": ["UNSUPPORTED_SCHEMA"]}
     if schema == 1:
         return {
             "ok": True,
@@ -869,6 +933,9 @@ def verify_manifest_integrity(
     corrupted = []
     missing = []
     drifted = []
+
+    if receipt.get("attempt_id") != attempt_path.name:
+        corrupted.append("ATTEMPT_ID_MISMATCH")
 
     recorded_manifest_sha = receipt.get("manifest_sha256")
     manifest_body = {k: v for k, v in receipt.items() if k != "manifest_sha256"}
@@ -902,6 +969,20 @@ def verify_manifest_integrity(
         except (ValueError, OSError, json.JSONDecodeError) as error:
             corrupted.append(f"LIFECYCLE_CORRUPTED: {error}")
 
+    def _check_artifact_envelope(artifact, label, expected_status):
+        if artifact.get("status") != expected_status:
+            corrupted.append(f"{label}_STATUS_MISMATCH")
+        if artifact.get("attempt_id") != receipt.get("attempt_id"):
+            corrupted.append(f"{label}_ATTEMPT_ID_MISMATCH")
+        if artifact.get("experiment_id") != receipt.get("experiment_id"):
+            corrupted.append(f"{label}_EXPERIMENT_ID_MISMATCH")
+        if artifact.get("logical_trial_id") != receipt.get("logical_trial_id"):
+            corrupted.append(f"{label}_TRIAL_ID_MISMATCH")
+        if artifact.get("candidate_sha256") != receipt.get("candidate_sha256"):
+            corrupted.append(f"{label}_CANDIDATE_MISMATCH")
+        if artifact.get("strategy_qualification") != "UNQUALIFIED":
+            corrupted.append(f"{label}_QUALIFICATION_INVALID")
+
     if state in ("COMPLETED", "REJECTED"):
         result_path = attempt_path / "result.json"
         sessions_path = attempt_path / "sessions.jsonl"
@@ -912,8 +993,7 @@ def verify_manifest_integrity(
         if result_path.is_file() and sessions_path.is_file():
             try:
                 res = read_json(result_path, 16 * 1024 * 1024)
-                if res.get("candidate_sha256") != receipt.get("candidate_sha256"):
-                    corrupted.append("RESULT_CANDIDATE_MISMATCH")
+                _check_artifact_envelope(res, "RESULT", state)
                 if res.get("session_log_sha256") != file_sha256(sessions_path):
                     corrupted.append("SESSIONS_SHA256_MISMATCH")
             except (ValueError, OSError, json.JSONDecodeError) as error:
@@ -925,8 +1005,7 @@ def verify_manifest_integrity(
         else:
             try:
                 fail = read_json(failure_path, 16 * 1024 * 1024)
-                if fail.get("candidate_sha256") != receipt.get("candidate_sha256"):
-                    corrupted.append("FAILURE_CANDIDATE_MISMATCH")
+                _check_artifact_envelope(fail, "FAILURE", "FAILED")
             except (ValueError, OSError, json.JSONDecodeError) as error:
                 corrupted.append(f"FAILURE_CORRUPTED: {error}")
     elif state == "INTERRUPTED":
@@ -936,8 +1015,7 @@ def verify_manifest_integrity(
         else:
             try:
                 intr = read_json(interrupted_path, 16 * 1024 * 1024)
-                if intr.get("candidate_sha256") != receipt.get("candidate_sha256"):
-                    corrupted.append("INTERRUPTED_CANDIDATE_MISMATCH")
+                _check_artifact_envelope(intr, "INTERRUPTED", "INTERRUPTED")
             except (ValueError, OSError, json.JSONDecodeError) as error:
                 corrupted.append(f"INTERRUPTED_CORRUPTED: {error}")
 
@@ -989,7 +1067,7 @@ def require_valid_attempt(attempt_path, **kwargs):
 def register_and_run(spec, development, validation, holdout, registry, stage):
     validate_spec(spec)
     require(stage in ("validation", "holdout"), "invalid experiment stage")
-    if spec["schema"] == 2:
+    if type(spec["schema"]) is int and spec["schema"] == 2:
         attempt = register_experiment(spec, development, validation, holdout, registry, stage)
         execute_attempt(attempt, development, validation, holdout)
         return attempt
