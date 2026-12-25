@@ -218,7 +218,9 @@ fn normal_cdf_symmetry_monotonicity_and_tails() {
     for w in xs.windows(2) {
         assert!(normal_cdf(w[0]).unwrap() <= normal_cdf(w[1]).unwrap());
     }
-    assert_eq!(normal_cdf(-38.0).unwrap(), 0.0);
+    let c_m38 = normal_cdf(-38.0).unwrap();
+    assert!(c_m38 > 0.0 && c_m38 < 1e-315, "expected subnormal tail at -38: {c_m38:e}");
+    assert_eq!(normal_cdf(-39.0).unwrap(), 0.0);
     assert_eq!(normal_cdf(38.0).unwrap(), 1.0);
     assert_eq!(normal_cdf(-100.0).unwrap(), 0.0);
     assert_eq!(normal_cdf(100.0).unwrap(), 1.0);
