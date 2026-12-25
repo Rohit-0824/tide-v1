@@ -502,8 +502,8 @@
       "evidence_quality": "HIGH_ADVISORY",
       "verified_finding": "Pure-Rust 10-stage lab, PreRegistrationLedger, DSR >=0.95, PBO <=0.25, Hansen Step-SPA p <=0.05, Thresholdout, single-touch Holdout Vault.",
       "proposed_capability": "Bounded autonomous research supervisor with pre-registration and hard compute budgets.",
-      "existing_implementation": "lab/ (22/22) and Python agents/ (7/7) with built agents.exe.",
-      "missing_implementation": "Pure-Rust statistical validation gates, PreRegistrationLedger, and bounded experiment scheduler.",
+      "existing_implementation": "lab/ (52/52), V6-17 agents/experiments.py schema v2, V6-18 agents/qualification.py, and V6-19 agents/supervisor.py (PR #44 016cca81): hash-chained PreRegistrationLedger/RejectionLog, cumulative wall-clock/iteration/family-trial/failure budgets, bounded subprocess I/O, EmergencyControlLatch, resumable checkpoints, and single-touch holdout controls.",
+      "missing_implementation": "Pure-Rust 10-stage lab orchestration, Hansen Step-SPA, Thresholdout, and desktop UI integration.",
       "module": "lab, agents",
       "dependencies": [
         "V6-16",
@@ -512,7 +512,9 @@
       "acceptance_criteria": "Run terminates within configured iteration/time budget; holdout locked to single touch.",
       "mission": "V6-19",
       "resource_implications": "Bounded CPU",
-      "decision": "ADAPT"
+      "decision": "ADAPT",
+      "implementation_status": "PARTIAL_V6_19_PYTHON_SUPERVISOR_MERGED",
+      "evidence_ref": "PR #44 @ f4b4ac8a -> main 016cca81 (runs 51841683009/51841687454; 110/110 unique tests; Goldfish 8fece03e R3 CLEAN_WITH_NITS)"
     },
     {
       "id": "DR30",
@@ -1677,8 +1679,8 @@
       "evidence_quality": "PROPOSED_EXTENSION_ADVISORY",
       "verified_finding": "Bounded research roles (mapped from Tide-V6-GitHub-Kit Research-map.md; requires primary implementation verification when scheduled).",
       "proposed_capability": "Bounded research roles",
-      "existing_implementation": "Partial/none; advisory mapping onto existing mission scope.",
-      "missing_implementation": "Scoped under V6-19.",
+      "existing_implementation": "Bounded DR81 roles (HYPOTHESIS_PROPOSER, EVALUATOR, REVIEWER) with capability restrictions (REVIEWER blocks worker_cmd, worker_fn, and holdout) implemented in agents/supervisor.py (PR #44 016cca81).",
+      "missing_implementation": "Desktop UI / Rust supervisor role integration (deferred).",
       "module": "research/agents",
       "dependencies": [
         "V6-19"
@@ -1686,7 +1688,9 @@
       "acceptance_criteria": "Verified against V6-19 acceptance tests without weakening SIMULATION_ONLY or 8 GB RAM limits.",
       "mission": "V6-19",
       "resource_implications": "Must preserve 8 GB RAM budget and free-tier CI.",
-      "decision": "PROPOSED_EXTENSION"
+      "decision": "PROPOSED_EXTENSION",
+      "implementation_status": "MERGED_TO_MAIN_PYTHON_SUPERVISOR",
+      "evidence_ref": "PR #44 @ f4b4ac8a -> main 016cca81 (runs 51841683009/51841687454; 110/110 unique tests; Goldfish 8fece03e R3 CLEAN_WITH_NITS)"
     },
     {
       "id": "DR82",

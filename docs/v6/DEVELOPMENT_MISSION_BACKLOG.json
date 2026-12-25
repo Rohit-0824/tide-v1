@@ -2,7 +2,7 @@
   "schema": 2,
   "program": "TIDE_V6",
   "updated": "2026-12-26",
-  "baseline_main": "b1cd20e43b9ce34cb4e68b564e1631ce2e99a11e",
+  "baseline_main": "016cca8120ac70fd6c471be267fe74f508a315fc",
   "active_branch": "main",
   "missions": [
     {
@@ -412,7 +412,7 @@
       "id": "V6-19",
       "wave": "D",
       "title": "Autonomous research supervisor",
-      "stage": "NEXT_UNBLOCKED",
+      "stage": "CLOUD_VERIFIED_MERGED",
       "depends_on": [
         "V6-18"
       ],
@@ -425,16 +425,18 @@
         "DR29"
       ],
       "owner_zone": "F",
-      "notes": "Bounded PreRegistrationLedger, iteration/time limits, fail-closed rejections.",
+      "notes": "PR #44 merged at 016cca81 (head f4b4ac8a, TDD RED 9/9 behavioral NotImplementedError, Python 51841683009 58/58 + Rust 51841687454 52/52 + desktop builds PASSED = 110/110 unique tests, ruff clean, check-arch-dag PASSED, gitleaks 0 leaks, Goldfish 8fece03e R1-R3 CLEAN_WITH_NITS w/ 0 blocking & 3 NITs). Implements hash-chained PreRegistrationLedger/RejectionLog, bounded DR81 roles, strategy_id->family binding, duplicate-trial prevention, PROVIDERS_OFF, dual supervisor locks, tamper-verified EmergencyControlLatch, deadlock-free temp-file subprocess I/O with owned tree cleanup, pre-commit V6-18 qualification, resumable checkpoints, cumulative wall-clock budgets, linked retry lineage, and validation->holdout promotion controls. Pure Python supervisor; desktop UI wiring deferred.",
       "depends_on_satisfied_by": [
         "V6-18 (PR #42 merged at b1cd20e43b9ce34cb4e68b564e1631ce2e99a11e)"
-      ]
+      ],
+      "implementation_status": "MERGED_TO_MAIN",
+      "cloud_verification": "PASS (Python 51841683009 58/58 + Rust 51841687454 52/52 + builds PASSED = 110/110 unique tests on f4b4ac8a -> main 016cca81; Goldfish 8fece03e R3 CLEAN_WITH_NITS)"
     },
     {
       "id": "V6-20",
       "wave": "D",
       "title": "AI provider module",
-      "stage": "PLANNED",
+      "stage": "NEXT_UNBLOCKED",
       "depends_on": [
         "V6-03"
       ],
@@ -444,7 +446,10 @@
         "DR30"
       ],
       "owner_zone": "D/F",
-      "notes": "LlmProviderPort: Tier 0 templates (0 MB) default + optional Tier 1 <=1.7B Q4_K_M + optional BYO cloud."
+      "notes": "LlmProviderPort: Tier 0 templates (0 MB) default + optional Tier 1 <=1.7B Q4_K_M + optional BYO cloud.",
+      "depends_on_satisfied_by": [
+        "V6-03 (PR #16 merged)"
+      ]
     },
     {
       "id": "V6-21",
@@ -1188,5 +1193,5 @@
       ]
     }
   },
-  "baseline_revision": "b1cd20e43b9ce34cb4e68b564e1631ce2e99a11e"
+  "baseline_revision": "016cca8120ac70fd6c471be267fe74f508a315fc"
 }
