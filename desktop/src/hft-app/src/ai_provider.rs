@@ -900,6 +900,11 @@ impl<'a> ProviderRouter<'a> {
                     match sanitize_context_for_external(context)
                         .and_then(|clean| ext.explain(&clean).map(|e| (clean, e)))
                         .and_then(|(clean, exp)| {
+                            if exp.provider_tier != expected_tier {
+                                return Err(ProviderUnavailable::SchemaViolation(
+                                    "external explanation provider_tier mismatch".into(),
+                                ));
+                            }
                             validate_explanation(&exp, &clean, self.config.max_output_bytes)
                                 .map(|()| exp)
                         }) {

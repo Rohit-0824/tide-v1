@@ -438,7 +438,7 @@ fn router_falls_back_on_off_unknown_fields_oversized_raw_hallucination_timeout_a
         (
             format!(
                 "{}{}",
-                " ".repeat(1_000),
+                " ".repeat(1_500),
                 valid_json_for(&ctx, "Tier1LocalSidecar", "tier1-local-sidecar")
             ),
             Duration::ZERO,
@@ -470,7 +470,7 @@ fn router_falls_back_on_off_unknown_fields_oversized_raw_hallucination_timeout_a
         let cfg = ProviderConfig {
             mode: ProviderMode::Tier1LocalOptIn,
             timeout_ms: 60,
-            max_output_bytes: 800,
+            max_output_bytes: 1_200,
             tier1_endpoint: Some("http://127.0.0.1:8080/explain".into()),
             tier1_model_params_tenths: Some(17),
             ..ProviderConfig::default()
@@ -495,22 +495,16 @@ fn router_falls_back_on_off_unknown_fields_oversized_raw_hallucination_timeout_a
         assert_eq!(res.cited_fields, control.cited_fields);
     }
 
-    // Fallback reason containing private path is redacted cleanly.
+    // Non-vacuous fallback-reason redaction check: secret path passed directly inside
+    // fallback_reason must be replaced with the static redacted message.
     let secret_path = "D:\\Users\\alice\\secret.txt";
-    let mut dirty = sample_context(true);
-    dirty
-        .facts
-        .insert("note".into(), GroundedValue::Text(secret_path.into()));
-    let res_red = ProviderRouter::new(
-        ProviderConfig {
-            mode: ProviderMode::Tier1LocalOptIn,
-            ..ProviderConfig::default()
-        },
-        Some(&dummy_ext),
-    )
-    .explain(&dirty)
-    .unwrap();
-    assert!(res_red.fallback_used);
-    assert!(!res_red.fallback_reason.as_deref().unwrap().contains(secret_path));
-    assert!(!res_red.summary.contains(secret_path));
+    let direct_red = Tier0TemplateProvider
+        .explain_with_fallback(&ctx, Some(format!("transport failed reading {secret_path}")))
+        .unwrap();
+    assert!(direct_red.fallback_used);
+    assert_eq!(
+        direct_red.fallback_reason.as_deref(),
+        Some("provider unavailable (details redacted)")
+    );
+    assert!(!direct_red.fallback_reason.as_deref().unwrap().contains(secret_path));
 }

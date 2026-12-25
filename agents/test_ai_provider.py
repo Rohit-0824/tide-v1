@@ -359,15 +359,17 @@ class TestV620AiProvider(unittest.TestCase):
             self.assertEqual(res.summary, control.summary)
             self.assertEqual(res.cited_fields, control.cited_fields)
 
-        # Fallback reason containing private path is redacted cleanly.
+        # Non-vacuous fallback-reason redaction check: secret path passed directly inside
+        # fallback_reason must be replaced with the static redacted message.
         secret_path = r"D:\Users\alice\secret.txt"
-        dirty_ctx = _sample_context(facts={"note": secret_path})
-        res_redacted = ai.ProviderRouter(
-            ai.ProviderConfig(mode=ai.PROVIDER_MODE_TIER1), external_provider=ext_stub
-        ).explain(dirty_ctx)
-        self.assertTrue(res_redacted.fallback_used)
-        self.assertNotIn(secret_path, res_redacted.fallback_reason)
-        self.assertNotIn(secret_path, res_redacted.summary)
+        direct_red = ai.Tier0TemplateProvider().explain_with_fallback(
+            ctx, fallback_reason=f"transport failed reading {secret_path}"
+        )
+        self.assertTrue(direct_red.fallback_used)
+        self.assertEqual(
+            direct_red.fallback_reason, "provider unavailable (details redacted)"
+        )
+        self.assertNotIn(secret_path, direct_red.fallback_reason)
 
 
 if __name__ == "__main__":

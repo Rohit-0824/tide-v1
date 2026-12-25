@@ -746,6 +746,11 @@ class ProviderRouter:
         try:
             clean = sanitize_context_for_external(context)
             exp = self.external_provider.explain(clean)
+            if exp.provider_tier != expected_tier:
+                raise ProviderError(
+                    "SCHEMA_VIOLATION",
+                    "external explanation provider_tier mismatch",
+                )
             return validate_explanation(exp, clean, max_bytes=self.config.max_output_bytes)
         except ProviderError as error:
             if error.reason_code == "NON_SIMULATION_REJECTED":
