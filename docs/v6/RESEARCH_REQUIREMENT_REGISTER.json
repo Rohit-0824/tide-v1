@@ -152,8 +152,8 @@
       "evidence_quality": "UNRENDERED_DOM",
       "verified_finding": "Standalone body 08_AI_RESEARCH_SYSTEM.md did not render in shared DOM; referenced only in Master Index.",
       "proposed_capability": "Bounded AI research orchestration (supplemented by DR30).",
-      "existing_implementation": "agents/evaluate.py and agents/experiments.py.",
-      "missing_implementation": "Obtain exported DR08 if needed; use DR30 as primary AI design basis.",
+      "existing_implementation": "agents/experiments.py, agents/qualification.py, agents/supervisor.py, desktop/src/hft-app/src/ai_provider.rs, agents/ai_provider.py (PR #46 V6-20 merged at 8ea8e321).",
+      "missing_implementation": "V6-21 NumericFidelityGuard/FTS5 RAG/TideBench-6; V6-27 desktop AI drawer; V6-42 sqlite-vec/ONNX.",
       "module": "agents, lab",
       "dependencies": [
         "V6-19"
@@ -348,8 +348,8 @@
       "evidence_quality": "MEDIUM_ADVISORY",
       "verified_finding": "9 plugin extension axes.",
       "proposed_capability": "Compile-time Rust trait ports first (MarketDataPort, StrategyPort, LlmProviderPort).",
-      "existing_implementation": "Concrete modules under desktop/src/, lab/, agents/, feed/.",
-      "missing_implementation": "Documented trait contracts and adapter conformance tests.",
+      "existing_implementation": "Concrete modules under desktop/src/, lab/, agents/, feed/; LlmProviderPort + Tier0/Tier1/Tier2 adapters + conformance tests implemented in V6-20 (PR #46 merged at 8ea8e321).",
+      "missing_implementation": "Remaining port conformance suites across non-AI ports where not yet added.",
       "module": "market-data, lab, agents",
       "dependencies": [
         "V6-03"
@@ -523,8 +523,8 @@
       "evidence_quality": "HIGH_ADVISORY",
       "verified_finding": "Qwen3-1.7B Q4_K_M (~1.47 GB w/ Q8_0 KV cache), Chronos-3-Tiny 49.5 MB ONNX, SQLite FTS5+sqlite-vec Hybrid RAG, NumericFidelityGuard, TideBench-6.",
       "proposed_capability": "Tier 0 deterministic Rust explanation templates (0 MB) default + optional Tier 1 <=1.7B loopback sidecar gated by dwMemoryLoad < 82% + optional BYO-key cloud.",
-      "existing_implementation": "None in desktop-ui (UI slot planned).",
-      "missing_implementation": "LlmProviderPort trait, Tier 0 template engine, NumericFidelityGuard, TideBench-6 eval harness.",
+      "existing_implementation": "V6-20 LlmProviderPort, Tier 0 template engine (0 MB offline default), Tier 1 <=1.7B loopback adapter, Tier 2 BYO cloud adapter, and Python counterpart merged in PR #46 (8ea8e321).",
+      "missing_implementation": "NumericFidelityGuard, FTS5 local retrieval, and TideBench-6 (V6-21); desktop UI slot (V6-27); sqlite-vec/ONNX (V6-42).",
       "module": "hft-app, agents, desktop-ui",
       "dependencies": [
         "V6-03"
@@ -1845,8 +1845,8 @@
       "evidence_quality": "PROPOSED_EXTENSION_ADVISORY",
       "verified_finding": "Provider quality and privacy (mapped from Tide-V6-GitHub-Kit Research-map.md; requires primary implementation verification when scheduled).",
       "proposed_capability": "Provider quality and privacy",
-      "existing_implementation": "Partial/none; advisory mapping onto existing mission scope.",
-      "missing_implementation": "Scoped under V6-20.",
+      "existing_implementation": "V6-20 PR #46 (8ea8e321) enforces secret/private-path sanitization, PROVIDERS_OFF default, loopback-only Tier 1, dwMemoryLoad < 82% eviction, atomic spend cap, and NonSimulationRejected propagation.",
+      "missing_implementation": "Redaction hardening (authorization/single-quoted KV/Unicode whitespace) scheduled in V6-21.",
       "module": "ai-provider",
       "dependencies": [
         "V6-20"
@@ -2040,8 +2040,8 @@
       "evidence_quality": "RESEARCH_PROPOSAL_PRIMARY_CITED",
       "verified_finding": "8 GB RAM AI sandbox (Zero-AI default, cloud PydanticAI, <=4B local llama.cpp, numeric verification wall) (advisory; policy thresholds like DSR/PBO/mutation rate require explicit owner approval).",
       "proposed_capability": "8 GB RAM AI sandbox (Zero-AI default, cloud PydanticAI, <=4B local llama.cpp, numeric verification wall)",
-      "existing_implementation": "Reconciled in docs/v6/DR96_DR105_RECONCILIATION.md.",
-      "missing_implementation": "Scoped onto existing baseline mission(s): V6-20, V6-21, V6-42.",
+      "existing_implementation": "Reconciled in docs/v6/DR96_DR105_RECONCILIATION.md; Zero-AI PROVIDERS_OFF default + Tier 0/1/2 sandbox implemented in V6-20 (PR #46 merged at 8ea8e321).",
+      "missing_implementation": "Numeric verification wall (V6-21); optional sqlite-vec/ONNX (V6-42).",
       "module": "ai-sandbox",
       "dependencies": [
         "V6-20",

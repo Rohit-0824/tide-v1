@@ -1,0 +1,113 @@
+{
+  "receipt_id": "cloud-v6-20-51846288413-51846292945",
+  "mission": "V6-20",
+  "title": "AI provider module",
+  "pr_number": 46,
+  "branch": "feat/v6-20-ai-provider-module",
+  "base_main_sha": "bd1a9eae4132ca7a273fb585757f527159a0d1a7",
+  "verified_head_sha": "b67b82f072a6ff12b91dca748817663ac2395cdd",
+  "merge_commit_sha": "8ea8e321d96abbe8683b0dd69c4b36149d7ebe06",
+  "merged_at_utc": "2026-12-25T21:10:24Z",
+  "implemented_scope": [
+    "Rust LlmProviderPort trait and Tier0TemplateProvider (0 MB offline, reusing core_types::Money::to_inr_decimal_string), Tier1LocalSidecarAdapter (loopback-only, <=1.7B Q4_K_M, dwMemoryLoad < 82% eviction), Tier2ByoCloudAdapter (disabled by default, allow_cloud_byo + atomic AtomicU64 CAS accumulating monthly spend cap in paise), and ProviderRouter with NonSimulationRejected propagation, expected tier check, pre-parse max_output_bytes cap, re-validation, and fallback_reason redaction",
+    "Strict JSON / serde deny_unknown_fields, MAX_IN_FLIGHT_CALLS = 2 RAII guard + non-panicking thread::Builder::spawn, strict loopback port parsing, case-insensitive secret/private-path detection with word-boundary sk- and bearer checks",
+    "Pure Python 3.11 stdlib counterpart agents/ai_provider.py with identical semantic invariants (object_pairs_hook duplicate-key rejection, RecursionError guard, recursive JSON validation + deep copy, urlsplit ValueError guard, BoundedSemaphore(2), threading.Lock accumulating spend cap, allow_cloud_byo is True, 0 <= dw_memory_load_pct <= 100)",
+    "Rust integration tests desktop/src/hft-app/tests/v6_20_ai_provider.rs (4 tests) and Python tests agents/test_ai_provider.py (6 tests); pub mod ai_provider added to desktop/src/hft-app/src/lib.rs",
+    "Default mode remains PROVIDERS_OFF; zero references to ControlService, OrderManager, RiskEngine, or EventJournal"
+  ],
+  "tdd_red": {
+    "mode": "local_behavioral_stub",
+    "passed": 0,
+    "errors": 6,
+    "total": 6,
+    "import_errors": 0,
+    "exit_code": 1,
+    "notes": "6/6 failed with NotImplementedError('V6-20 unimplemented'); 0 import or syntax errors"
+  },
+  "runs": {
+    "python": {
+      "workflow": "tide-python-tests",
+      "suite": "agents",
+      "run_id": 51846288413,
+      "run_url": "https://github.com/Rohit-0824/tide-v1/actions/runs/51846288413",
+      "exit_code": 0,
+      "unique_tests_passed": 64,
+      "tide_lab_tests_passed": 52,
+      "includes": "tide-lab 52 (12+10+16+7+7) + Python agents 64 (incl. 6 test_ai_provider.py + 12 test_supervisor.py + real agents.exe E2E)"
+    },
+    "rust": {
+      "workflow": "tide-rust-ci",
+      "run_id": 51846292945,
+      "run_url": "https://github.com/Rohit-0824/tide-v1/actions/runs/51846292945",
+      "exit_code": 0,
+      "unique_tests_passed": 66,
+      "breakdown": "hft-app 66 (53 lib + 2 bin + 1 emergency_interlock + 4 v6_13_deterministic_replay + 4 v6_20_ai_provider + 2 v6_risk_emergency_invariants)",
+      "hft_app_warnings": 0,
+      "build_status": "PASSED",
+      "builds": [
+        "hft-app",
+        "desktop-ui"
+      ],
+      "build_duration": "9m 16s"
+    }
+  },
+  "unique_tests_passed": 182,
+  "failed": 0,
+  "ignored": 0,
+  "run_audit": false,
+  "local_hygiene": {
+    "ruff": "CLEAN",
+    "check_arch_dag": "PASSED",
+    "gitleaks_dir_head_leaks": 0,
+    "gitleaks_git_full_pr_range_leaks": 1,
+    "gitleaks_historical_disclosure": "1 synthetic test fixture literal (api_key=MYSECRETKEY12345) in initial commit 9e5b7f4:agents/test_ai_provider.py:113, confirmed non-credential synthetic test data, replaced in 5559ba4; gitleaks dir on HEAD = 0 leaks; gitleaks git 9e5b7f4..HEAD = 0 leaks; full range bd1a9eae..HEAD = 1 historical synthetic finding in 9e5b7f4; git history not rewritten"
+  },
+  "lab_cargo_lock_sha256": "ada778668e43f171a587408e10ec20e7f4918105734bf76e43f4123ee91b2012",
+  "desktop_cargo_lock_sha256": "03109acacdff569111fda805fbf79fedc15c8c0e7f72a76823f7886235471319",
+  "branch_protection_status": "UNVERIFIED_HTTP_403",
+  "independent_reviews": [
+    {
+      "agent_id": "57acc910-c71b-4ea1-9c55-23ba18b2451d",
+      "type": "egm-codebase-details",
+      "model": "pro",
+      "round": "R1",
+      "verdict": "FINDINGS_REMEDIATED",
+      "head_sha": "9e5b7f4",
+      "notes": "0 BLOCKER + 6 MAJOR + 5 MINOR + 4 NIT remediated in 5559ba4"
+    },
+    {
+      "agent_id": "57acc910-c71b-4ea1-9c55-23ba18b2451d",
+      "type": "egm-codebase-details",
+      "model": "pro",
+      "round": "R2",
+      "verdict": "CLEAN_WITH_NITS",
+      "head_sha": "5559ba4",
+      "open_blocking_findings": 0,
+      "notes": "0 blocking, 4 NIT; Rust CI 51845912862 caught 878-byte Tier 0 fallback > 800-byte test limit, fixed in b67b82f"
+    },
+    {
+      "agent_id": "57acc910-c71b-4ea1-9c55-23ba18b2451d",
+      "type": "egm-codebase-details",
+      "model": "pro",
+      "round": "R3",
+      "verdict": "CLEAN_WITH_NITS",
+      "head_sha": "b67b82f072a6ff12b91dca748817663ac2395cdd",
+      "open_blocking_findings": 0,
+      "open_findings": 0,
+      "non_blocking_nits": [
+        "Negative paise sign placement ('INR -125.50 ...' in Rust vs '-INR 125.50 ...' in Python)",
+        "'authorization:' / single-quoted KV repr / ASCII-only whitespace check in Rust is_loopback_endpoint (scheduled for hardening in V6-21)",
+        "Global MAX_IN_FLIGHT_CALLS = 2 trade-off",
+        "Optional extra unit tests (tier mismatch, concurrency limit, direct validate_explanation, Python RecursionError/oversize dict/invalid spend args)"
+      ]
+    }
+  ],
+  "integration_boundary": "desktop/src/hft-app/src/ai_provider.rs + desktop/src/hft-app/src/lib.rs (+1 line) + desktop/src/hft-app/tests/v6_20_ai_provider.rs + agents/ai_provider.py + agents/test_ai_provider.py. Standalone provider interface with PROVIDERS_OFF default, MAX_EXPLANATION_BYTES=65536, MAX_IN_FLIGHT_CALLS=2, and Tier 0 deterministic fallback. NumericFidelityGuard/RAG/TideBench-6 belong to V6-21; desktop UI drawer belongs to V6-27; sqlite-vec/ONNX belong to V6-42; market strategy qualification remains UNQUALIFIED (no eligible real NSE dataset).",
+  "deferred_items": [
+    "V6-21 (FTS5 RAG, NumericFidelityGuard, TideBench-6), V6-27 (AI explainability UI drawer), V6-42 (sqlite-vec/ONNX embeddings)",
+    "Pure-Rust 10-stage lab, Hansen Step-SPA, Thresholdout, Sortino, Net PF, ADF/KPSS, SPRT, VaR/ES, FDR, skfolio, DuckDB/Polars, V6-43, V6-44",
+    "NIST StRD NumAcc2-4 (REQUIRES_PRIMARY_SOURCE_VERIFICATION)"
+  ],
+  "nist_numacc_status": "REQUIRES_PRIMARY_SOURCE_VERIFICATION",
+  "native_windows_v6_33": "NOT_RUN"
+}
