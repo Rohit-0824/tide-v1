@@ -235,6 +235,18 @@ class SupervisorTest(unittest.TestCase):
                 ledger.register(rev_cmd, experiment_id="d" * 64, budget=budget)
             self.assertEqual(ctx.exception.reason_code, "ROLE_CAPABILITY_DENIED")
 
+            rev_fn = _make_job(
+                "j_rev_fn",
+                dev,
+                val,
+                hold,
+                role="REVIEWER",
+                worker_fn=_worker_returning_sessions(_make_passing_sessions()),
+            )
+            with self.assertRaises(sup.SupervisorError) as ctx:
+                ledger.register(rev_fn, experiment_id="d" * 64, budget=budget)
+            self.assertEqual(ctx.exception.reason_code, "ROLE_CAPABILITY_DENIED")
+
             rev_hold = _make_job("j_rev_hold", dev, val, hold, role="REVIEWER", stage="holdout")
             with self.assertRaises(sup.SupervisorError) as ctx:
                 ledger.register(rev_hold, experiment_id="d" * 64, budget=budget)
@@ -494,6 +506,33 @@ class SupervisorTest(unittest.TestCase):
 
             t.join(timeout=5.0)
             self.assertFalse(t.is_alive(), "supervisor did not stop promptly after external emergency latch")
+            # Confirm stalled child process PID actually exited.
+            self.assertTrue(pid_file.exists())
+            child_pid = int(pid_file.read_text(encoding="ascii").strip())
+            pid_deadline = time.monotonic() + 3.0
+            child_alive = True
+            while time.monotonic() < pid_deadline:
+                try:
+                    import os
+                    if os.name == "nt":
+                        import subprocess as _sp
+                        chk = _sp.run(
+                            ["tasklist", "/FI", f"PID eq {child_pid}", "/NH"],
+                            capture_output=True,
+                            text=True,
+                            timeout=3.0,
+                            check=False,
+                        )
+                        child_alive = str(child_pid) in chk.stdout
+                    else:
+                        os.kill(child_pid, 0)
+                        child_alive = True
+                except OSError:
+                    child_alive = False
+                if not child_alive:
+                    break
+                time.sleep(0.05)
+            self.assertFalse(child_alive, f"stalled child PID {child_pid} still alive after emergency halt")
             res = result_box["res"]
             self.assertEqual(res["status"], sup.STATUS_EMERGENCY_HALTED)
             self.assertEqual(res["completed_job_ids"], ["ok1"])
@@ -527,21 +566,6 @@ class SupervisorTest(unittest.TestCase):
             cleared = reloaded.clear(operator_reason="verified safe to resume")
             self.assertEqual(cleared["previous_latch_sha256"], "CORRUPTED")
             self.assertFalse(reloaded.is_engaged())
-
-            # Retry same job2 with identical locked spec/cmd is NOT allowed to mutate cmd;
-            # here we pass a fresh job2_stall with a short timeout would re-stall, so use a
-            # file-driven script that completes on second run via an env/file flag!
-            pass_flag = root / "allow_pass.flag"
-            pass_flag.write_text("go", encoding="ascii")
-            smart_script = (
-                f"import json, pathlib, sys, time; "
-                f"sessions = {json.dumps(_make_passing_sessions())}; "
-                f"ready = pathlib.Path({str(ready_flag)!r}); "
-                f"flag = pathlib.Path({str(pass_flag)!r}); "
-                f"(sys.stdout.write(json.dumps({{'status':'COMPLETED','sessions':sessions}})) if flag.exists() "
-                f"else (ready.write_text('ready'), time.sleep(30)))"
-            )
-            self.assertTrue(smart_script)
 
             # Separate clean run proving linked retry lineage on resume_research_run:
             state_dir_r = root / "sup_retry"
@@ -693,6 +717,75 @@ class SupervisorTest(unittest.TestCase):
             rej_entries = sup.RejectionLog(state_dir).read_entries()
             self.assertTrue(any(e["job_id"] == "rej1" and e["outcome"] == "REJECTED" for e in rej_entries))
             self.assertTrue(any(e["job_id"] == "h1" for e in rej_entries))
+
+    def test_qualified_validation_promotes_to_holdout_successfully(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dev, val, hold, reg, engine, code = make_env(root)
+            state_dir = root / "sup_promo"
+            val_job = _make_job(
+                "val_ok",
+                dev,
+                val,
+                hold,
+                stage="validation",
+                candidate_id="promo-cand",
+                lookback=7,
+                logical_trial_index=0,
+                trial_sharpes=[0.45],
+                worker_fn=_worker_returning_sessions(_make_passing_sessions()),
+            )
+            hold_job = _make_job(
+                "hold_ok",
+                dev,
+                val,
+                hold,
+                stage="holdout",
+                candidate_id="promo-cand",
+                lookback=7,
+                logical_trial_index=1,
+                trial_sharpes=[0.45, 0.35],
+                worker_fn=_worker_returning_sessions(_make_passing_sessions()),
+            )
+            res = sup.run_research_batch(
+                [val_job, hold_job],
+                state_dir=state_dir,
+                registry=reg,
+                budget=sup.SupervisorBudget(max_iterations=5, max_family_trials=5),
+                engine_path=engine,
+                code_files=code,
+            )
+            self.assertEqual(res["status"], sup.STATUS_COMPLETED)
+            self.assertEqual(res["completed_job_ids"], ["val_ok", "hold_ok"])
+            self.assertEqual(len(res["outcomes"]), 2)
+            for out in res["outcomes"]:
+                self.assertEqual(out["qualification_outcome"], "QUALIFIED")
+                self.assertEqual(out["safety_classification"], "SIMULATION_ONLY")
+                self.assertFalse(out["authorizes_live_trading"])
+                self.assertFalse(out["mutates_oms_or_risk"])
+            # Second holdout access for same holdout split must still fail closed.
+            dup_hold = _make_job(
+                "hold_dup",
+                dev,
+                val,
+                hold,
+                stage="holdout",
+                candidate_id="promo-cand",
+                lookback=7,
+                logical_trial_index=2,
+                trial_sharpes=[0.45, 0.35, 0.30],
+                worker_fn=_worker_returning_sessions(_make_passing_sessions()),
+            )
+            res_dup = sup.resume_research_run(
+                [val_job, hold_job, dup_hold],
+                state_dir=state_dir,
+                registry=reg,
+                budget=sup.SupervisorBudget(max_iterations=5, max_family_trials=5),
+                engine_path=engine,
+                code_files=code,
+            )
+            self.assertEqual(res_dup["status"], sup.STATUS_FAILED_CLOSED)
+            self.assertEqual(res_dup["completed_job_ids"], ["val_ok", "hold_ok"])
 
     def test_cancel_checkpoint_resume_and_tamper_checks(self):
         with tempfile.TemporaryDirectory() as tmp:

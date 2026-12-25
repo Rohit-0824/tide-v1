@@ -404,6 +404,8 @@ def _validate_prereg_entry(obj: dict[str, Any]) -> str | None:
         return "invalid job_id"
     if not isinstance(obj.get("strategy_family"), str) or not obj["strategy_family"]:
         return "invalid strategy_family"
+    if not isinstance(obj.get("strategy_id"), str) or not obj["strategy_id"]:
+        return "invalid strategy_id"
     return None
 
 
@@ -485,10 +487,12 @@ def _validate_job_governance(job: ResearchJob) -> None:
     ):
         raise SupervisorError("INVALID_WORKER_CMD", "worker_cmd must be a non-empty sequence of non-empty strings")
     # Bounded DR81 role capability restrictions: REVIEWER is read-only / validation-only.
-    if job.role == "REVIEWER" and (job.worker_cmd is not None or job.stage == "holdout"):
+    if job.role == "REVIEWER" and (
+        job.worker_cmd is not None or job.worker_fn is not None or job.stage == "holdout"
+    ):
         raise SupervisorError(
             "ROLE_CAPABILITY_DENIED",
-            "REVIEWER role cannot execute worker_cmd or access holdout stage",
+            "REVIEWER role cannot execute worker_cmd/worker_fn or access holdout stage",
         )
 
 
@@ -878,10 +882,15 @@ def verify_checkpoint_integrity(state_dir: Path) -> dict[str, Any]:
     if cp.get("prereg_ledger_entries") != ledger_check["entry_count"]:
         return {"ok": False, "error": "checkpoint prereg_ledger_entries mismatch"}
 
-    ledger_prereg_ids = {e["preregistration_id"] for e in ledger.read_entries()}
-    for pid in cp["completed_prereg_ids"]:
-        if pid not in ledger_prereg_ids:
-            return {"ok": False, "error": f"completed preregistration_id {pid!r} missing from ledger"}
+    ledger_entries = ledger.read_entries()
+    ledger_by_prereg = {e["preregistration_id"]: e["job_id"] for e in ledger_entries}
+    if len(cp["completed_job_ids"]) != len(cp["completed_prereg_ids"]):
+        return {"ok": False, "error": "completed_job_ids/completed_prereg_ids length mismatch"}
+    for jid, pid in zip(cp["completed_job_ids"], cp["completed_prereg_ids"]):
+        if ledger_by_prereg.get(pid) != jid:
+            return {"ok": False, "error": f"completed pair ({jid!r}, {pid!r}) mismatch against ledger"}
+    if cp["failed_job_ids"] != cp["terminal_failed_job_ids"]:
+        return {"ok": False, "error": "failed_job_ids does not match terminal_failed_job_ids"}
 
     rej_check = RejectionLog(state_dir).verify_integrity()
     if not rej_check["ok"]:
@@ -983,7 +992,9 @@ def _run_subprocess_worker(
 ) -> tuple[str, dict[str, Any]]:
     proc: subprocess.Popen[bytes] | None = None
     try:
-        with tempfile.TemporaryDirectory(prefix="tide-sup-worker-") as tmp_dir:
+        with tempfile.TemporaryDirectory(
+            prefix="tide-sup-worker-", ignore_cleanup_errors=True
+        ) as tmp_dir:
             out_path = Path(tmp_dir) / "stdout.bin"
             err_path = Path(tmp_dir) / "stderr.bin"
             popen_kwargs: dict[str, Any] = {
@@ -1353,6 +1364,7 @@ def _execute_batch_impl(
                 exp_id = experiments.compute_experiment_id(job.spec, splits)
 
                 # Pre-flight holdout prerequisite check BEFORE burning a family trial slot.
+                # Match experiments.register_experiment()'s exact identity schema (incl. "method").
                 if job.stage == "holdout":
                     _, eng_hash, code_hashes = experiments._resolve_engine_and_code(engine_path, code_files)
                     cand_hash = digest(
@@ -1365,6 +1377,7 @@ def _execute_batch_impl(
                                 "seed": experiments.BOOTSTRAP_SEED,
                                 "resamples": experiments.BOOTSTRAP_RESAMPLES,
                             },
+                            "method": "frozen-development-by-complete-session",
                         }
                     )
                     holdout_hashes = {row["sha256"] for row in splits["holdout"]}
@@ -1628,7 +1641,32 @@ def _execute_batch_impl(
                                 float(budget.per_job_timeout_seconds), qual_wall_rem
                             )
                             base_runner = q_kwargs.get("math_runner", math_runner)
-                            if base_runner is not None:
+                            if base_runner is None:
+                                _math_to = q_kwargs["math_timeout_seconds"]
+                                _eng = engine_path
+
+                                def _default_guarded_runner(
+                                    cmds: list[str],
+                                    _timeout: float = _math_to,
+                                    _executable: Path | None = _eng,
+                                ) -> list[dict[str, object]]:
+                                    if latch.is_engaged():
+                                        raise SupervisorError(
+                                            "EMERGENCY_HALTED",
+                                            "emergency latch engaged before math evaluation",
+                                        )
+                                    res = qual.run_math_eval_batch(
+                                        cmds, executable=_executable, timeout_seconds=_timeout
+                                    )
+                                    if latch.is_engaged():
+                                        raise SupervisorError(
+                                            "EMERGENCY_HALTED",
+                                            "emergency latch engaged during math evaluation",
+                                        )
+                                    return res
+
+                                q_kwargs["math_runner"] = _default_guarded_runner
+                            else:
                                 def _guarded_runner(
                                     cmds: list[str],
                                     _inner=base_runner,
@@ -1668,6 +1706,25 @@ def _execute_batch_impl(
                                 )
                                 early_checkpoint = emit_checkpoint(
                                     STATUS_EMERGENCY_HALTED, [job.job_id, *rest_ids]
+                                )
+                            elif cancel_event is not None and cancel_event.is_set():
+                                _mark_attempt_terminal_failure(
+                                    attempt_path,
+                                    target_state="INTERRUPTED",
+                                    reason="cancel requested before terminal commit",
+                                )
+                                interrupted_attempts[job.job_id] = attempt_id
+                                last_reason_codes = ["CANCELLED"]
+                                rej_log.append(
+                                    job_id=job.job_id,
+                                    preregistration_id=prereg_entry["preregistration_id"],
+                                    attempt_id=attempt_id,
+                                    reason_codes=last_reason_codes,
+                                    detail="cancel requested before terminal commit",
+                                    outcome=STATUS_CANCELLED,
+                                )
+                                early_checkpoint = emit_checkpoint(
+                                    STATUS_CANCELLED, [job.job_id, *rest_ids]
                                 )
                             else:
                                 q_outcome = str(q_result.get("outcome", qual.OUTCOME_INVALID_EXPERIMENT))
