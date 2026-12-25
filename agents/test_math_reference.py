@@ -201,6 +201,168 @@ class TestV616RustVsStdlibOracle(unittest.TestCase):
         outs = _run_batch([f"COMPOUND {payload}"])
         self._assert_rel(_parse_f64_token(outs[0].split()[1]), exact, 1e-12, "1M_1e-16")
 
+    def test_slice2_statistical_dependencies_vs_stdlib_oracle(self) -> None:
+        import itertools
+
+        def fmt_list(xs: list[float]) -> str:
+            return ",".join(f"{x:.17e}" for x in xs)
+
+        def ref_norm_cdf(x: float) -> float:
+            return 0.5 * math.erfc(-x / math.sqrt(2.0))
+
+        def ref_sharpe(xs: list[float], rf: float, ann: float | None = None) -> float:
+            ex = [Fraction.from_float(x) - Fraction.from_float(rf) for x in xs]
+            mu = sum(ex) / len(ex)
+            var = sum((e - mu) ** 2 for e in ex) / (len(ex) - 1)
+            sr = Decimal(mu.numerator) / Decimal(mu.denominator) / (
+                Decimal(var.numerator) / Decimal(var.denominator)
+            ).sqrt()
+            if ann is not None:
+                sr *= Decimal(str(ann)).sqrt()
+            return float(sr)
+
+        def ref_moments(xs: list[float]) -> tuple[float, float]:
+            fs = [Fraction.from_float(x) for x in xs]
+            n = len(fs)
+            mu = sum(fs) / n
+            m2 = sum((x - mu) ** 2 for x in fs) / n
+            m3 = sum((x - mu) ** 3 for x in fs) / n
+            m4 = sum((x - mu) ** 4 for x in fs) / n
+            dm2 = Decimal(m2.numerator) / Decimal(m2.denominator)
+            dm3 = Decimal(m3.numerator) / Decimal(m3.denominator)
+            dm4 = Decimal(m4.numerator) / Decimal(m4.denominator)
+            return float(dm3 / (dm2 * dm2.sqrt())), float(dm4 / (dm2 * dm2))
+
+        def ref_cscv_pbo(mat: list[list[float]], s_parts: int) -> tuple[float, float, float, int]:
+            t_rows = len(mat)
+            m_cols = len(mat[0])
+            blk = t_rows // s_parts
+            half = s_parts // 2
+            logits: list[float] = []
+            overfit = 0
+            losses = 0
+
+            def score(vals: list[float]) -> float:
+                n = len(vals)
+                mu = sum(vals) / n
+                var = sum((v - mu) ** 2 for v in vals) / (n - 1)
+                if var == 0.0:
+                    return 0.0 if mu == 0.0 else (math.inf if mu > 0.0 else -math.inf)
+                return mu / math.sqrt(var)
+
+            for is_blks in itertools.combinations(range(s_parts), half):
+                is_set = set(is_blks)
+                is_sc = []
+                oos_sc = []
+                for m in range(m_cols):
+                    is_v = [mat[b * blk + r][m] for b in range(s_parts) if b in is_set for r in range(blk)]
+                    oos_v = [mat[b * blk + r][m] for b in range(s_parts) if b not in is_set for r in range(blk)]
+                    is_sc.append(score(is_v))
+                    oos_sc.append(score(oos_v))
+                best = 0
+                for m in range(1, m_cols):
+                    if is_sc[m] > is_sc[best]:
+                        best = m
+                tgt = oos_sc[best]
+                lt = sum(1 for v in oos_sc if v < tgt)
+                eq = sum(1 for v in oos_sc if v == tgt)
+                w = (lt + 0.5 * (eq + 1)) / (m_cols + 1)
+                lg = math.log(w / (1.0 - w))
+                if lg <= 0.0:
+                    overfit += 1
+                if tgt < 0.0:
+                    losses += 1
+                logits.append(lg)
+            n_sp = len(logits)
+            return overfit / n_sp, losses / n_sp, sum(logits) / n_sp, n_sp
+
+        rs = [0.01, 0.02, -0.01, 0.03, 0.0]
+        skew_data = [1.0, 2.0, 2.0, 10.0]
+        exp_skew, exp_kurt = ref_moments(skew_data)
+        mat = [
+            [0.05, 0.01, -0.01],
+            [0.04, 0.015, 0.0],
+            [0.06, 0.012, -0.005],
+            [0.03, 0.011, 0.002],
+            [-0.05, 0.010, 0.004],
+            [-0.06, 0.014, 0.003],
+            [-0.04, 0.013, 0.005],
+            [-0.05, 0.011, 0.002],
+        ]
+        exp_pbo, exp_loss, exp_lgm, exp_nsp = ref_cscv_pbo(mat, 4)
+        mat_str = "|".join(fmt_list(row) for row in mat)
+
+        cmds = [
+            f"SHARPE S 0.0 252.0 {fmt_list(rs)}",
+            f"SKEW {fmt_list(skew_data)}",
+            f"RAW_KURT {fmt_list(skew_data)}",
+            "NORM_CDF -7.0",
+            "NORM_CDF 3.5",
+            "NORM_PPF 1e-10",
+            "NORM_PPF 0.99",
+            "PSR 0.5 0.0 101 0.0 3.0",
+            "PSR 0.5 0.0 101 0.0 0.0",
+            "DSR 0.5 NONE 10 100 0.0 3.0",
+            "DSR 0.5 0.05 100 100 0.0 3.0",
+            "MIN_TRL 0.5 0.0 0.0 3.0 0.95",
+            "MIN_BTL 100 1.0",
+            f"PBO 4 {mat_str}",
+        ]
+        outs = _run_batch(cmds)
+        self.assertEqual(len(outs), len(cmds))
+
+        # 0-2: Sharpe, Skewness, Raw Kurtosis
+        self._assert_rel(_parse_f64_token(outs[0].split()[1]), ref_sharpe(rs, 0.0, 252.0), 1e-13, "sharpe_ann")
+        self._assert_rel(_parse_f64_token(outs[1].split()[1]), exp_skew, 1e-13, "skew")
+        self._assert_rel(_parse_f64_token(outs[2].split()[1]), exp_kurt, 1e-13, "raw_kurt")
+
+        # 3-6: Normal CDF tails and PPF
+        self._assert_rel(_parse_f64_token(outs[3].split()[1]), ref_norm_cdf(-7.0), 1e-12, "cdf_m7")
+        self._assert_rel(_parse_f64_token(outs[4].split()[1]), ref_norm_cdf(3.5), 1e-13, "cdf_p35")
+        z_m10 = _parse_f64_token(outs[5].split()[1])
+        self._assert_rel(ref_norm_cdf(z_m10), 1e-10, 1e-11, "ppf_1e-10_rt")
+        z_99 = _parse_f64_token(outs[6].split()[1])
+        self._assert_rel(ref_norm_cdf(z_99), 0.99, 1e-12, "ppf_0.99_rt")
+
+        # 7-8: PSR & excess-kurtosis rejection
+        exp_psr = ref_norm_cdf(0.5 * math.sqrt(100.0) / math.sqrt(1.0 + 0.5 * 0.25))
+        self._assert_rel(_parse_f64_token(outs[7].split()[1]), exp_psr, 1e-12, "psr")
+        self.assertEqual(outs[8], "ERR InvalidParameter:raw_kurtosis")
+
+        # 9-10: DSR missing trial variance & N=100 reference
+        self.assertEqual(outs[9], "UNAVAIL MissingTrialDistribution")
+        gamma = 0.5772156649015329
+        # Compute independent z via Newton on math.erfc
+        def ref_ppf(p: float) -> float:
+            lo, hi = -10.0, 10.0
+            for _ in range(100):
+                mid = 0.5 * (lo + hi)
+                if ref_norm_cdf(mid) < p:
+                    lo = mid
+                else:
+                    hi = mid
+            return 0.5 * (lo + hi)
+
+        sr0 = math.sqrt(0.05) * (
+            (1.0 - gamma) * ref_ppf(1.0 - 1.0 / 100.0)
+            + gamma * ref_ppf(1.0 - 1.0 / (100.0 * math.e))
+        )
+        exp_dsr = ref_norm_cdf((0.5 - sr0) * math.sqrt(99.0) / math.sqrt(1.0 + 0.5 * 0.25))
+        self._assert_rel(_parse_f64_token(outs[10].split()[1]), exp_dsr, 1e-11, "dsr_100")
+
+        # 11-12: MinTRL & MinBTL
+        exp_trl = 1.0 + 1.125 * (ref_ppf(0.95) / 0.5) ** 2
+        self._assert_rel(_parse_f64_token(outs[11].split()[1]), exp_trl, 1e-11, "min_trl")
+        self._assert_rel(_parse_f64_token(outs[12].split()[1]), 2.0 * math.log(100.0), 1e-13, "min_btl")
+
+        # 13: CSCV PBO
+        parts = outs[13].split()
+        self.assertEqual(parts[0], "OK_PBO")
+        self._assert_rel(_parse_f64_token(parts[1]), exp_pbo, 1e-13, "pbo")
+        self._assert_rel(_parse_f64_token(parts[2]), exp_loss, 1e-13, "prob_oos_loss")
+        self._assert_rel(_parse_f64_token(parts[3]), exp_lgm, 1e-13, "logit_mean")
+        self.assertEqual(int(parts[4]), exp_nsp)
+
 
 if __name__ == "__main__":
     unittest.main()
