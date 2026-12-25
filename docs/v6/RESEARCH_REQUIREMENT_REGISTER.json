@@ -1,7 +1,7 @@
 {
   "schema": 2,
   "program": "TIDE_V6",
-  "updated": "2026-12-25",
+  "updated": "2026-12-26",
   "sources": {
     "phase_1": "https://share.gemini.google/HZSThcEQiief",
     "phase_2": "https://share.gemini.google/lpo0PO7XgRsk",
@@ -74,8 +74,8 @@
       "evidence_quality": "HIGH_ADVISORY",
       "verified_finding": "MinBTL/DSR adjustments (e.g. 0.9375 @ N=100 vs 0.780 @ N=1000) and dual statistical + economic gating.",
       "proposed_capability": "Pure-Rust DSR, MinBTL, and dual net-after-fee qualification gates.",
-      "existing_implementation": "Basic Python bootstrap/determinism checks in agents/evaluate.py.",
-      "missing_implementation": "Pure-Rust DSR, MinBTL, and economic significance metrics in lab/.",
+      "existing_implementation": "Pure-Rust std statistical primitives (sharpe_ratio, skewness, raw_kurtosis, normal_cdf, normal_ppf, psr, dsr, min_trl, min_btl, pbo) in lab/src/math/ (PR #36 ba6b308d, PR #40 ab9de729) plus Python qualification orchestration in agents/qualification.py (PR #42 b1cd20e4).",
+      "missing_implementation": "Pure-Rust qualification orchestration, economic significance metrics (Sortino, Net PF), and real NSE dataset validation.",
       "module": "lab",
       "dependencies": [
         "V6-15"
@@ -84,8 +84,8 @@
       "mission": "V6-16",
       "resource_implications": "Low (CPU-only)",
       "decision": "ADOPT",
-      "implementation_status": "PARTIAL_V6_16_SLICES1_AND_2_PRIMITIVES_MERGED",
-      "evidence_ref": "PR #36 (ba6b308d) + PR #40 @ 118020f6 -> main ab9de729 (runs 51815916412, 51815922213; 85/85 unique tests; Goldfish 4b7458ef CLEAN); qualification gate integration pending in V6-18"
+      "implementation_status": "PARTIAL_V6_16_MIN_DEPS_AND_V6_18_GATES_MERGED",
+      "evidence_ref": "PR #36 (ba6b308d) + PR #40 (ab9de729, 10 pure-std primitives) + PR #42 @ acb4de04 -> main b1cd20e4 (runs 51828789948/51828795542; 98/98 unique tests; Goldfish 129918ac CLEAN); pure-Rust qualification gates & real NSE data remain open"
     },
     {
       "id": "DR05",
@@ -114,8 +114,8 @@
       "evidence_quality": "HIGH_ADVISORY",
       "verified_finding": "5-gate auto-rejection pipeline, Purged K-Fold/CPCV, single-touch Final Vault Holdout.",
       "proposed_capability": "Chronological anti-overfitting validation and locked holdout vault.",
-      "existing_implementation": "Leakage rejection in agents/test_evaluate.py (7/7 passing).",
-      "missing_implementation": "Purged K-Fold, CPCV, PBO, and durable holdout-access counter.",
+      "existing_implementation": "Leakage rejection in agents/test_evaluate.py plus Purged K-Fold, lazy bounded CPCV, PBO integration, feature/label/warmup/preprocessing/param-selection leakage guards, and registry-scan single-touch holdout protection (check_single_touch_holdout_registry) in agents/qualification.py (PR #42 b1cd20e4).",
+      "missing_implementation": "Standalone durable holdout-access counter file (currently derived by scanning registered manifests), Hansen Step-SPA, and Thresholdout.",
       "module": "lab",
       "dependencies": [
         "V6-16"
@@ -123,7 +123,9 @@
       "acceptance_criteria": "Overfitted synthetic strategies automatically rejected with reason codes.",
       "mission": "V6-18",
       "resource_implications": "Low-Medium (bounded compute)",
-      "decision": "ADOPT"
+      "decision": "ADOPT",
+      "implementation_status": "PARTIAL_V6_18_MERGED_STEP_SPA_THRESHOLDOUT_DEFERRED",
+      "evidence_ref": "PR #42 @ acb4de04 -> main b1cd20e4 (runs 51828789948/51828795542; 98/98 unique tests; Goldfish 129918ac CLEAN): Purged K-Fold, lazy bounded CPCV, PBO integration, leakage guards, and single-touch holdout protection merged in agents/qualification.py; Hansen Step-SPA & Thresholdout deferred"
     },
     {
       "id": "DR07",
@@ -840,7 +842,9 @@
       "known_risks": "Hidden trial leakage if manual runs bypass registry; slow convergence under strict budgets",
       "unresolved_questions": "Calibrate optimal quarterly trial budget per strategy family empirically.",
       "mission": "V6-44",
-      "decision": "ADAPT"
+      "decision": "ADAPT",
+      "implementation_status": "PARTIAL_V6_17_V6_18_CONTROLS_MERGED",
+      "evidence_ref": "PR #38 (0235887a) + PR #42 (b1cd20e4): immutable registry, leakage checks, single-touch holdout & fail-closed qualification merged; BARL/DSL/quarterly budgets/V6-19/V6-44 open"
     },
     {
       "id": "DR46",
@@ -1081,7 +1085,9 @@
       "known_risks": "No model guarantees future profitability; regime shifts & crowding erode historical edges",
       "unresolved_questions": "Validate actual realized slippage vs modeled slippage in Indian mid-cap equities.",
       "mission": "V6-44, V6-45",
-      "decision": "ADAPT"
+      "decision": "ADAPT",
+      "implementation_status": "PARTIAL_V6_14_V6_18_COST_SENSITIVITY_MERGED",
+      "evidence_ref": "PR #32 (9b5051fc) + PR #42 (b1cd20e4): BASELINE/CONSERVATIVE/STRESSED cost sensitivity & 2x shock merged in agents/qualification.py; Gate 0 Feasibility Pre-Screen (<2.5x post-Apr 2026 cost floor / <5m retail REST holding horizon rejection), empirical NSE mid-cap slippage calibration & V6-44/V6-45 open"
     },
     {
       "id": "DR56",
@@ -2063,8 +2069,8 @@
       "mission": "V6-16, V6-17, V6-18, V6-44",
       "resource_implications": "Free-tier \u20b90 baseline; 8 GB Windows RAM ceiling.",
       "decision": "ADAPT_INTO_EXISTING_BASELINE",
-      "implementation_status": "PARTIAL_V6_16_MIN_DEPS_AND_V6_17_MERGED",
-      "evidence_ref": "PR #36 (ba6b308d) + PR #38 (0235887a) + PR #40 (ab9de729); V6-18 and V6-44 remain open"
+      "implementation_status": "PARTIAL_V6_16_MIN_DEPS_V6_17_V6_18_MERGED",
+      "evidence_ref": "PR #36 (ba6b308d) + PR #38 (0235887a) + PR #40 (ab9de729) + PR #42 (b1cd20e4); V6-44, DuckDB/Polars, PIT ISIN universe, drift monitoring, and eligible real NSE dataset remain open"
     },
     {
       "id": "DR102",
