@@ -1,8 +1,8 @@
 {
   "mission": "TIDE_MASTER_V6",
   "updated": "2026-12-25",
-  "revision": "ba6b308d9f40c267016a0c997b440d08341eeb0e",
-  "working_tree": "V6_16_SLICE1_MERGED_SYNCED (PR #36 merged at ba6b308d; 54/54 unique tests: tide-lab 45 + agents Python 9 + builds green; Goldfish 910f7e75 CLEAN; Slice 2 deferred; next: V6-17 Experiment Registry)",
+  "revision": "0235887aa802f10015a7fd4048e082eb91706373",
+  "working_tree": "V6_17_MERGED_SYNCED (PR #38 merged at 0235887a; 77/77 unique tests: tide-lab 45 + agents Python 32; Goldfish d61aba46 CLEAN; next: V6-16 Slice 2 minimum statistical dependencies for V6-18)",
   "commander_model": "Antigravity Commander (Gemini Neon High)",
   "worker_receipts": [
     {
@@ -425,8 +425,8 @@
       "owner": "Commander; strategy_review read-only completed",
       "resources": "cloud Windows GNU + Python 3.11; eligible real data still absent",
       "acceptance": "Frozen strategies, four policies, stresses, complete metrics and mean daily net interval",
-      "verification": "PR #36 runs 51802142462 (tide-lab 45/45 + builds) & 51802158197 (Python agents 9/9; 54/54 unique tests on 0731c41e -> main ba6b308d); PR #34 runs 51551735707/51552630867 (45/45 on 782d77b1 -> main 18403f31); prior cloud run 51020231964",
-      "evidence": "CLOUD_VERIFIED_INFRA (PR #36 Slice 1 @ 0731c41e -> main ba6b308d, runs 51802142462/51802158197, TDD RED 51797963516, Goldfish 910f7e75 CLEAN; PR #34 @ 782d77b1 -> main 18403f31, Goldfish a60eaa06 CLEAN): pure-std math Slice 1 + StrategyPort/Catalog contract tests, determinism, SIMULATION_ONLY, UNQUALIFIED, fee-aware -2533 paise oracle, single sealed holdout, unresolved failure retention, and overlap/leakage rejection all PASSED. V6-16 Slice 2 deferred; market strategy qualification remains UNQUALIFIED (no eligible real NSE data).",
+      "verification": "PR #38 run 51811270811 (tide-lab 45/45 + Python agents 32/32 incl. 23 test_experiments_v2 = 77/77 unique tests on 16442b77 -> main 0235887a); PR #36 runs 51802142462/51802158197 (54/54 on 0731c41e -> main ba6b308d); PR #34 runs 51551735707/51552630867 (45/45 on 782d77b1 -> main 18403f31)",
+      "evidence": "CLOUD_VERIFIED_INFRA (PR #38 V6-17 @ 16442b77 -> main 0235887a, run 51811270811, Goldfish d61aba46 CLEAN; PR #36 V6-16 Slice 1 @ 0731c41e -> main ba6b308d, Goldfish 910f7e75 CLEAN; PR #34 V6-15 @ 782d77b1 -> main 18403f31, Goldfish a60eaa06 CLEAN): schema v2 experiment registry, pure-std math Slice 1, and StrategyPort/Catalog contract tests all PASSED. V6-16 Slice 2 and V6-18 remain open; market strategy qualification remains UNQUALIFIED (no eligible real NSE data).",
       "next": "Retain UNQUALIFIED until eligible real NSE dataset is supplied."
     },
     {
@@ -781,7 +781,7 @@
     ],
     "verification": "scripts/release/operator-guide.md created; scripts/Test-TideReleasePackage.ps1 7/7 passed; W11 reviewed feed_supervisor.rs (unregistered in lib.rs). Cargo builds blocked at 0.997 GiB free physical RAM (<1.0 GiB guard)."
   },
-  "next_actionable": "Implement V6-17 Experiment Registry on feat/v6-17-experiment-registry (V6-16 Slice 1 merged via PR #36 at ba6b308d; V6-16 Slice 2 deferred; V6-33 native Windows acceptance NOT_RUN; NIST NumAcc2-4 REQUIRES_PRIMARY_SOURCE_VERIFICATION).",
+  "next_actionable": "Implement authorized minimum V6-16 Slice 2 statistical dependencies (10 named functions: sharpe_ratio, skewness, raw_kurtosis, normal_cdf, normal_ppf, psr, dsr, min_trl, min_btl, pbo) on feat/v6-16-slice2-statistical-deps, then V6-18 Statistical Qualification (V6-33 NOT_RUN; NIST NumAcc2-4 REQUIRES_PRIMARY_SOURCE_VERIFICATION).",
   "v6_14_simulator_calibration": {
     "status": "CLOUD_VERIFIED_STANDALONE",
     "pr_number": 32,
@@ -850,6 +850,29 @@
     "branch_protection_status": "UNVERIFIED_HTTP_403",
     "integration_boundary": "lab/src/math/{mod,returns,drawdown,dispersion,correlation,rolling}.rs + lab/src/bin/agents.rs (--math-eval) + lab/tests/v6_16_quantitative_math.rs + agents/test_math_reference.py",
     "slice2_status": "DEFERRED_MINIMUM_V6_18_DEPS_CONDITIONALLY_AUTHORIZED",
+    "nist_numacc_status": "REQUIRES_PRIMARY_SOURCE_VERIFICATION",
+    "native_windows_v6_33": "NOT_RUN"
+  },
+  "v6_17_experiment_registry": {
+    "status": "CLOUD_VERIFIED_MERGED",
+    "pr_number": 38,
+    "verified_head_sha": "16442b776622918fac1947d1b9c72f2fd7b38782",
+    "merge_commit_sha": "0235887aa802f10015a7fd4048e082eb91706373",
+    "cloud_run_ids": {
+      "python_and_lab": 51811270811,
+      "intermediate": 51810765526
+    },
+    "unique_tests_passed": 77,
+    "by_suite": {
+      "tide-lab": 45,
+      "agents-python": 32
+    },
+    "run_audit": false,
+    "goldfish_review": "d61aba46-a0e0-4da6-9a9b-b1b229b05e61 (CLEAN on 16442b77; R1 9 findings resolved, 2 non-blocking NITs)",
+    "lab_cargo_lock_sha256": "ada778668e43f171a587408e10ec20e7f4918105734bf76e43f4123ee91b2012",
+    "desktop_cargo_lock_sha256": "03109acacdff569111fda805fbf79fedc15c8c0e7f72a76823f7886235471319",
+    "branch_protection_status": "UNVERIFIED_HTTP_403",
+    "integration_boundary": "agents/experiments.py (schema v2 + v1 compat) + agents/test_experiments_v2.py",
     "nist_numacc_status": "REQUIRES_PRIMARY_SOURCE_VERIFICATION",
     "native_windows_v6_33": "NOT_RUN"
   }
