@@ -791,7 +791,7 @@
       "mission": "V6-43, V6-45",
       "decision": "ADAPT",
       "implementation_status": "PARTIAL_V6_15_STRATEGY_INTERFACE",
-      "evidence_ref": "PR #34 @ 782d77b1 -> main 18403f31 (runs 51551735707, 51552630867; Goldfish a60eaa06 CLEAN) delivers StrategyPort/Catalog contract in lab/src/strategy.rs; Gate 0 L3/manipulation rejection, 2x cost shock, and leakage linter remain PLANNED under V6-43/V6-45."
+      "evidence_ref": "PR #34 @ 782d77b1 -> main 18403f31 (runs 51551735707, 51552630867; Goldfish a60eaa06 CLEAN) delivers StrategyPort/Catalog contract in lab/src/strategy.rs; Gate 0 L3/manipulation rejection, 2x cost shock, and leakage linter remain PLANNED under V6-43/V6-44."
     },
     {
       "id": "DR44",

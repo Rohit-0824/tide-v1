@@ -332,7 +332,7 @@
         "DR20"
       ],
       "owner_zone": "F",
-      "notes": "PR #34 merged at 18403f31 (head 782d77b1, runs 51551735707/51552630867: 45/45 unique tests, tide-lab 38/38 incl. 16 V6-15 contract tests + Python agents 7/7, builds pass, run_audit=false, lab/Cargo.lock ada77866..., desktop/Cargo.lock 03109aca...; Goldfish a60eaa06 CLEAN; branch protection HTTP 403 UNVERIFIED). Implements StrategyPort trait, versioned StrategyDescriptor, ValidatedParams, immutable StrategyObservation, SignalDecision/AbstainReason, and StrategyCatalog in lab/src/strategy.rs. Downstream backtester/qualification wiring deferred to V6-17/V6-18/V6-43.",
+      "notes": "PR #34 merged at 18403f31 (head 782d77b1, runs 51551735707/51552630867: 45/45 unique tests, tide-lab 38/38 incl. 16 V6-15 contract tests + Python agents 7/7, builds pass, run_audit=false, lab/Cargo.lock ada77866..., desktop/Cargo.lock 03109aca...; Goldfish a60eaa06 CLEAN; branch protection HTTP 403 UNVERIFIED). Implements StrategyPort trait, versioned StrategyDescriptor, ValidatedParams, immutable StrategyObservation, StrategyDecision/AbstainReason, and StrategyCatalog in lab/src/strategy.rs. Downstream backtester/qualification wiring deferred to V6-17/V6-18/V6-43.",
       "implementation_status": "MERGED_TO_MAIN",
       "cloud_verification": "PASS (runs 51551735707 Rust tide-lab 38/38 + builds, 51552630867 Python agents 7/7; 45/45 unique tests on 782d77b1 -> main 18403f31; Goldfish a60eaa06 CLEAN)"
     },
