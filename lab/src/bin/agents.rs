@@ -46,6 +46,7 @@ fn fmt_err(e: &MathError) -> String {
         MathError::InvalidCompoundedReturn { index } => {
             format!("ERR InvalidCompoundedReturn:{index}")
         }
+        MathError::InvalidParameter { name } => format!("ERR InvalidParameter:{name}"),
         MathError::NumericalOverflow => "ERR NumericalOverflow".to_string(),
     }
 }
@@ -57,6 +58,8 @@ fn fmt_unavail(r: &UnavailableReason) -> String {
             format!("InsufficientObservations:{required}:{actual}")
         }
         UnavailableReason::ZeroVariance { series } => format!("ZeroVariance:{series}"),
+        UnavailableReason::MissingTrialDistribution => "MissingTrialDistribution".to_string(),
+        UnavailableReason::NonPositiveEdge => "NonPositiveEdge".to_string(),
     }
 }
 

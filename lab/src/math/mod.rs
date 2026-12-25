@@ -1,26 +1,32 @@
-//! Pure-`std`, zero-dependency quantitative mathematics primitives (V6-16 Slice 1).
+//! Pure-`std`, zero-dependency quantitative mathematics primitives (V6-16 Slices 1 & 2).
 //!
 //! `SIMULATION_ONLY`: read-only numerical helpers with zero OMS, ledger, broker,
 //! network, filesystem, or clock access. Floating-point research metrics must
 //! never enter authoritative integer-paise financial state.
 //!
-//! Slice 2 metrics (Sharpe, Sortino, Net Profit Factor, skewness/kurtosis,
-//! Normal CDF/PPF, PSR/DSR, MinTRL/MinBTL) remain deferred.
+//! Unrelated V6-44 estimators (Sortino, Net Profit Factor, ADF/KPSS, SPRT, VaR/ES, FDR)
+//! remain deferred.
 
 use std::error::Error;
 use std::fmt;
 
 pub mod correlation;
 pub mod dispersion;
+pub mod distribution;
 pub mod drawdown;
+pub mod moments;
+pub mod overfitting;
 pub mod returns;
 pub mod rolling;
 
 pub use correlation::{covariance, pearson_correlation};
 pub use dispersion::{mean, std_dev, variance};
+pub use distribution::{normal_cdf, normal_ppf};
 pub use drawdown::{
     drawdown_from_returns, drawdown_series_paise, drawdown_summary_f64, drawdown_summary_paise,
 };
+pub use moments::{raw_kurtosis, sharpe_ratio, skewness};
+pub use overfitting::{dsr, min_btl, min_trl, pbo, psr, EULER_MASCHERONI};
 pub use returns::{
     arithmetic_returns, arithmetic_returns_paise, compounded_return, cumulative_log_return,
     log_returns, log_returns_paise,
@@ -45,8 +51,12 @@ pub enum UnavailableReason {
     Warmup { index: usize, window: usize },
     /// Sample size is below the minimum required for the estimator.
     InsufficientObservations { required: usize, actual: usize },
-    /// Centered scale is exactly zero, leaving correlation undefined.
+    /// Centered scale is exactly zero, leaving correlation/moments/Sharpe undefined.
     ZeroVariance { series: &'static str },
+    /// Multiple-testing deflation requires cross-trial Sharpe variance for `N >= 2`.
+    MissingTrialDistribution,
+    /// Minimum track record length requires `sr_hat > sr_benchmark`.
+    NonPositiveEdge,
 }
 
 /// Result wrapper separating available values from expected unavailability.
@@ -65,6 +75,7 @@ pub enum MathError {
     NonFiniteInput { index: usize },
     NonPositivePriceOrEquity { index: usize },
     InvalidCompoundedReturn { index: usize },
+    InvalidParameter { name: &'static str },
     NumericalOverflow,
 }
 
@@ -87,9 +98,21 @@ impl fmt::Display for MathError {
             MathError::InvalidCompoundedReturn { index } => {
                 write!(f, "invalid compounded return (< -1.0) at index {index}")
             }
+            MathError::InvalidParameter { name } => {
+                write!(f, "invalid parameter: {name}")
+            }
             MathError::NumericalOverflow => write!(f, "numerical overflow"),
         }
     }
+}
+
+/// Summary of Combinatorially Symmetric Cross-Validation (CSCV) Probability of Backtest Overfitting.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PboSummary {
+    pub pbo: f64,
+    pub prob_oos_loss: f64,
+    pub logit_mean: f64,
+    pub num_splits: usize,
 }
 
 impl Error for MathError {}
