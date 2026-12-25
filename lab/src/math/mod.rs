@@ -26,7 +26,7 @@ pub use returns::{
     log_returns, log_returns_paise,
 };
 pub use rolling::{
-    rolling_covariance, rolling_correlation, rolling_std_dev, rolling_variance,
+    rolling_correlation, rolling_covariance, rolling_std_dev, rolling_variance,
 };
 
 /// Explicit variance / covariance denominator selection (no hidden default).
@@ -115,7 +115,6 @@ pub struct DrawdownSummary<A> {
 }
 
 /// Canonicalize IEEE-754 negative zero (`-0.0`) to positive zero (`+0.0`).
-#[allow(dead_code)]
 #[inline]
 pub(crate) fn canonical_zero(v: f64) -> f64 {
     if v == 0.0 {
@@ -123,4 +122,57 @@ pub(crate) fn canonical_zero(v: f64) -> f64 {
     } else {
         v
     }
+}
+
+/// Neumaier compensated summation for bounded rounding error across arbitrary magnitudes.
+#[inline]
+pub(crate) fn neumaier_sum(iter: impl IntoIterator<Item = f64>) -> f64 {
+    let mut sum = 0.0_f64;
+    let mut comp = 0.0_f64;
+    for x in iter {
+        let t = sum + x;
+        if sum.abs() >= x.abs() {
+            comp += (sum - t) + x;
+        } else {
+            comp += (x - t) + sum;
+        }
+        sum = t;
+    }
+    sum + comp
+}
+
+/// Reject any `NaN`, `+Inf`, or `-Inf` element with its exact index.
+#[inline]
+pub(crate) fn validate_all_finite(xs: &[f64]) -> Result<(), MathError> {
+    for (i, &x) in xs.iter().enumerate() {
+        if !x.is_finite() {
+            return Err(MathError::NonFiniteInput { index: i });
+        }
+    }
+    Ok(())
+}
+
+/// Reject non-finite values and non-positive (`<= 0.0`, including `-0.0`) prices or equity.
+#[inline]
+pub(crate) fn validate_positive_f64(xs: &[f64]) -> Result<(), MathError> {
+    for (i, &x) in xs.iter().enumerate() {
+        if !x.is_finite() {
+            return Err(MathError::NonFiniteInput { index: i });
+        }
+        if x <= 0.0 {
+            return Err(MathError::NonPositivePriceOrEquity { index: i });
+        }
+    }
+    Ok(())
+}
+
+/// Reject non-positive (`<= 0`) integer-paise prices or equity.
+#[inline]
+pub(crate) fn validate_positive_i64(xs: &[i64]) -> Result<(), MathError> {
+    for (i, &x) in xs.iter().enumerate() {
+        if x <= 0 {
+            return Err(MathError::NonPositivePriceOrEquity { index: i });
+        }
+    }
+    Ok(())
 }
