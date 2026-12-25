@@ -2,7 +2,7 @@
   "schema": 2,
   "program": "TIDE_V6",
   "updated": "2026-12-25",
-  "baseline_main": "18403f31b7ef801b3c25ee982ee8b7e9481f6284",
+  "baseline_main": "ba6b308d9f40c267016a0c997b440d08341eeb0e",
   "active_branch": "main",
   "missions": [
     {
@@ -340,7 +340,7 @@
       "id": "V6-16",
       "wave": "D",
       "title": "Quantitative mathematics",
-      "stage": "NEXT_UNBLOCKED",
+      "stage": "PARTIAL",
       "depends_on": [
         "V6-15"
       ],
@@ -351,13 +351,15 @@
         "DR04"
       ],
       "owner_zone": "F",
-      "notes": "Pure-Rust DSR, MinBTL, Sharpe/Sortino/drawdown vs reference calculations."
+      "notes": "Slice 1 merged via PR #36 at ba6b308d (head 0731c41e, TDD RED 51797963516, Rust 51802142462, Python 51802158197: 54/54 unique tests, 0 tide-lab warnings, hft-app/desktop-ui builds pass, run_audit=false, Goldfish 910f7e75 CLEAN, pure std zero new deps). Modules: lab/src/math/{mod,returns,drawdown,dispersion,correlation,rolling}.rs, lab/src/bin/agents.rs (--math-eval), lab/tests/v6_16_quantitative_math.rs, agents/test_math_reference.py. Slice 2 (Sharpe/skewness/kurtosis/normal_cdf/normal_ppf/PSR/DSR/MinTRL/MinBTL/PBO; NIST NumAcc2-4 primary-source check) remains deferred pending V6-18 minimum dependency slice.",
+      "implementation_status": "SLICE1_MERGED_SLICE2_DEFERRED",
+      "cloud_verification": "PASS (Slice 1: runs 51802142462 Rust tide-lab 45/45 + builds, 51802158197 Python agents 9/9; 54/54 unique tests on 0731c41e -> main ba6b308d; Goldfish 910f7e75 CLEAN; Slice 2 deferred)"
     },
     {
       "id": "V6-17",
       "wave": "D",
       "title": "Research laboratory",
-      "stage": "PARTIAL",
+      "stage": "NEXT_UNBLOCKED",
       "depends_on": [
         "V6-14",
         "V6-16"
@@ -372,7 +374,11 @@
         "DR29"
       ],
       "owner_zone": "F",
-      "notes": "T10 lab 22/22 + agents 7/7 verified; add versioned ExperimentManifest storage."
+      "notes": "V6-16 Slice 1 merged via PR #36; next unblocked mission. T10 lab 22/22 + agents 7/7 verified; add schema v2 ExperimentManifest preregistration, canonical experiment_id, logical trial vs execution attempt separation, durable history-derived trial counters, explicit lifecycle state machine with stale RUNNING recovery, and verify_manifest_integrity().",
+      "depends_on_satisfied_by": [
+        "V6-14",
+        "V6-16 (Slice 1 merged via PR #36; Slice 2 deferred)"
+      ]
     },
     {
       "id": "V6-18",
@@ -1171,5 +1177,5 @@
       ]
     }
   },
-  "baseline_revision": "18403f31b7ef801b3c25ee982ee8b7e9481f6284"
+  "baseline_revision": "ba6b308d9f40c267016a0c997b440d08341eeb0e"
 }
