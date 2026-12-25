@@ -84,8 +84,8 @@
       "mission": "V6-16",
       "resource_implications": "Low (CPU-only)",
       "decision": "ADOPT",
-      "implementation_status": "PARTIAL_V6_16_SLICE1_MERGED",
-      "evidence_ref": "PR #36 @ 0731c41e -> main ba6b308d (runs 51802142462, 51802158197; Goldfish 910f7e75 CLEAN); Slice 2 DSR/MinBTL/PSR/PBO deferred"
+      "implementation_status": "PARTIAL_V6_16_SLICES1_AND_2_PRIMITIVES_MERGED",
+      "evidence_ref": "PR #36 (ba6b308d) + PR #40 @ 118020f6 -> main ab9de729 (runs 51815916412, 51815922213; 85/85 unique tests; Goldfish 4b7458ef CLEAN); qualification gate integration pending in V6-18"
     },
     {
       "id": "DR05",
@@ -1238,7 +1238,9 @@
       "known_risks": "Misusing excess kurtosis inside DSR or setting rf=0 in India overstates strategy quality",
       "unresolved_questions": "Source daily Indian 91-day T-Bill yield feed (RBI DBIE) automatically for Sharpe rf.",
       "mission": "V6-44",
-      "decision": "ADAPT"
+      "decision": "ADAPT",
+      "implementation_status": "PARTIAL_V6_16_SLICES1_AND_2_PRIMITIVES_MERGED",
+      "evidence_ref": "PR #40 @ 118020f6 -> main ab9de729 (raw kurtosis=3 guarded, B&LdP 2012/2014 DSR/PSR verified vs Python stdlib oracle); scipy/statsmodels cross-check and V6-44 remain deferred"
     },
     {
       "id": "DR63",
@@ -2061,8 +2063,8 @@
       "mission": "V6-16, V6-17, V6-18, V6-44",
       "resource_implications": "Free-tier \u20b90 baseline; 8 GB Windows RAM ceiling.",
       "decision": "ADAPT_INTO_EXISTING_BASELINE",
-      "implementation_status": "PARTIAL_V6_16_SLICE1_AND_V6_17_MERGED",
-      "evidence_ref": "PR #36 @ 0731c41e -> main ba6b308d + PR #38 @ 16442b77 -> main 0235887a (runs 51802142462, 51802158197, 51811270811); V6-16 Slice 2, V6-18, and V6-44 remain open"
+      "implementation_status": "PARTIAL_V6_16_MIN_DEPS_AND_V6_17_MERGED",
+      "evidence_ref": "PR #36 (ba6b308d) + PR #38 (0235887a) + PR #40 (ab9de729); V6-18 and V6-44 remain open"
     },
     {
       "id": "DR102",
