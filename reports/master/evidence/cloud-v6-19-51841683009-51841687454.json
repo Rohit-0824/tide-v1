@@ -101,7 +101,7 @@
       ]
     }
   ],
-  "integration_boundary": "agents/supervisor.py + agents/test_supervisor.py + minimal kwargs in agents/qualification.py (pure Python stdlib). Desktop UI integration is NOT claimed and remains deferred.",
+  "integration_boundary": "agents/supervisor.py + agents/test_supervisor.py + minimal kwargs in agents/qualification.py (pure Python stdlib). Desktop UI integration is NOT claimed and remains deferred; market strategy qualification remains UNQUALIFIED (no eligible real NSE dataset).",
   "deferred_items": [
     "Pure-Rust 10-stage lab, Hansen Step-SPA, Thresholdout, Sortino, Net PF, ADF/KPSS, SPRT, VaR/ES, FDR, skfolio, DuckDB/Polars, V6-43, V6-44",
     "NIST StRD NumAcc2-4 (REQUIRES_PRIMARY_SOURCE_VERIFICATION)"

@@ -2,7 +2,7 @@
   "schema": 2,
   "program": "TIDE_V6",
   "updated": "2026-12-26",
-  "baseline_main": "016cca8120ac70fd6c471be267fe74f508a315fc",
+  "baseline_main": "8ea8e321d96abbe8683b0dd69c4b36149d7ebe06",
   "active_branch": "main",
   "missions": [
     {
@@ -425,7 +425,7 @@
         "DR29"
       ],
       "owner_zone": "F",
-      "notes": "PR #44 merged at 016cca81 (head f4b4ac8a, TDD RED 9/9 behavioral NotImplementedError, Python 51841683009 58/58 + Rust 51841687454 52/52 + desktop builds PASSED = 110/110 unique tests, ruff clean, check-arch-dag PASSED, gitleaks 0 leaks, Goldfish 8fece03e R1-R3 CLEAN_WITH_NITS w/ 0 blocking & 3 NITs). Implements hash-chained PreRegistrationLedger/RejectionLog, bounded DR81 roles, strategy_id->family binding, duplicate-trial prevention, PROVIDERS_OFF, dual supervisor locks, tamper-verified EmergencyControlLatch, deadlock-free temp-file subprocess I/O with owned tree cleanup, pre-commit V6-18 qualification, resumable checkpoints, cumulative wall-clock budgets, linked retry lineage, and validation->holdout promotion controls. Pure Python supervisor; desktop UI wiring deferred.",
+      "notes": "PR #44 merged at 016cca81 (head f4b4ac8a, TDD RED 9/9 behavioral NotImplementedError, Python 51841683009 58/58 + Rust 51841687454 52/52 + desktop builds PASSED = 110/110 unique tests, ruff clean, check-arch-dag PASSED, gitleaks 0 leaks, Goldfish 8fece03e R1-R3 CLEAN_WITH_NITS w/ 0 blocking & 3 NITs). Implements hash-chained PreRegistrationLedger/RejectionLog, bounded DR81 roles, strategy_id->family binding, duplicate-trial prevention, PROVIDERS_OFF, dual supervisor locks, tamper-verified EmergencyControlLatch, deadlock-free temp-file subprocess I/O with owned tree cleanup, pre-commit V6-18 qualification, resumable checkpoints, cumulative wall-clock budgets, linked retry lineage, and validation->holdout promotion controls. Pure Python supervisor; desktop UI wiring deferred. Market strategy qualification remains UNQUALIFIED (no eligible real NSE dataset).",
       "depends_on_satisfied_by": [
         "V6-18 (PR #42 merged at b1cd20e43b9ce34cb4e68b564e1631ce2e99a11e)"
       ],
@@ -436,26 +436,30 @@
       "id": "V6-20",
       "wave": "D",
       "title": "AI provider module",
-      "stage": "NEXT_UNBLOCKED",
+      "stage": "CLOUD_VERIFIED_MERGED",
       "depends_on": [
         "V6-03"
       ],
       "maps_to": [
         "DR08",
         "DR20",
-        "DR30"
+        "DR30",
+        "DR90",
+        "DR100"
       ],
       "owner_zone": "D/F",
-      "notes": "LlmProviderPort: Tier 0 templates (0 MB) default + optional Tier 1 <=1.7B Q4_K_M + optional BYO cloud.",
+      "notes": "PR #46 merged at 8ea8e321 (head b67b82f0, TDD RED 6/6 behavioral NotImplementedError, 0 import errors, exit 1; Python 51846288413 tide-lab 52/52 + agents 64/64 + Rust 51846292945 hft-app 66/66 + desktop builds PASSED 9m 16s = 182/182 unique tests; ruff clean; check-arch-dag PASSED; gitleaks dir 0 leaks on HEAD, 1 historical synthetic fixture literal in initial commit 9e5b7f4 replaced in 5559ba4; git history not rewritten; Goldfish 57acc910 R1-R3 CLEAN_WITH_NITS w/ 0 blocking & 4 NITs). Implements LlmProviderPort, Tier 0 offline templates (0 MB), Tier 1 <=1.7B loopback adapter (dwMemoryLoad < 82%), Tier 2 BYO cloud adapter (disabled by default, atomic accumulating paise cap), ProviderRouter (PROVIDERS_OFF default, MAX_EXPLANATION_BYTES=65536, MAX_IN_FLIGHT_CALLS=2, NonSimulationRejected propagation, fallback redaction), and Python counterpart. V6-21/V6-27/V6-42 deferred. Market strategy qualification remains UNQUALIFIED (no eligible real NSE dataset).",
       "depends_on_satisfied_by": [
         "V6-03 (PR #16 merged)"
-      ]
+      ],
+      "implementation_status": "MERGED_TO_MAIN",
+      "cloud_verification": "PASS (Python 51846288413 tide-lab 52 + agents 64 + Rust 51846292945 hft-app 66 + builds PASSED 9m 16s = 182/182 unique tests on b67b82f0 -> main 8ea8e321; Goldfish 57acc910 R3 CLEAN_WITH_NITS)"
     },
     {
       "id": "V6-21",
       "wave": "D",
       "title": "AI research assistant",
-      "stage": "PLANNED",
+      "stage": "NEXT_UNBLOCKED",
       "depends_on": [
         "V6-17",
         "V6-20"
@@ -466,7 +470,11 @@
         "DR34"
       ],
       "owner_zone": "D/F",
-      "notes": "FTS5/sqlite-vec Hybrid RAG, NumericFidelityGuard, TideBench-6."
+      "notes": "FTS5/sqlite-vec Hybrid RAG, NumericFidelityGuard, TideBench-6.",
+      "depends_on_satisfied_by": [
+        "V6-17 (PR #38 merged at 0235887a)",
+        "V6-20 (PR #46 merged at 8ea8e321d96abbe8683b0dd69c4b36149d7ebe06)"
+      ]
     },
     {
       "id": "V6-22",
@@ -1193,5 +1201,5 @@
       ]
     }
   },
-  "baseline_revision": "016cca8120ac70fd6c471be267fe74f508a315fc"
+  "baseline_revision": "8ea8e321d96abbe8683b0dd69c4b36149d7ebe06"
 }

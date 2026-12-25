@@ -1,8 +1,8 @@
 {
   "mission": "TIDE_MASTER_V6",
   "updated": "2026-12-26",
-  "revision": "016cca8120ac70fd6c471be267fe74f508a315fc",
-  "working_tree": "V6_19_MERGED_SYNCED (PR #44 merged at 016cca81; 110/110 unique tests: tide-lab 52 + agents Python 58 + builds green; Goldfish 8fece03e R3 CLEAN_WITH_NITS w/ 0 blocking & 3 NITs; V6-16 stays PARTIAL; next: V6-20 AI provider module)",
+  "revision": "8ea8e321d96abbe8683b0dd69c4b36149d7ebe06",
+  "working_tree": "V6_20_MERGED_SYNCED (PR #46 merged at 8ea8e321; 182/182 unique tests: tide-lab 52 + hft-app 66 + agents Python 64; builds PASSED 9m 16s; Goldfish 57acc910 R3 CLEAN_WITH_NITS; PROVIDERS_OFF default; market strategy qualification remains UNQUALIFIED)",
   "commander_model": "Antigravity Commander (Gemini Neon High)",
   "worker_receipts": [
     {
@@ -442,7 +442,7 @@
       "acceptance": "Approved strategy automation reproducible, no external paid service, fail-closed if unqualified",
       "verification": "PR #44 runs 51841683009 (Python agents 58/58 incl. 12 test_supervisor.py & real agents.exe E2E) & 51841687454 (tide-lab 52/52 + hft-app/desktop-ui builds PASSED on f4b4ac8a -> main 016cca81); 110/110 unique tests; Goldfish 8fece03e R3 CLEAN_WITH_NITS (0 blocking, 3 NITs); prior PR #42 V6-18 (b1cd20e4, 98/98)",
       "evidence": "PARTIAL_CLOUD_VERIFIED_INFRA (V6-18 PR #42 @ b1cd20e4 + V6-19 Python research supervisor PR #44 @ 016cca81; hash-chained ledgers, bounded DR81 roles, PROVIDERS_OFF, emergency latch, owned process-tree cleanup, pre-commit qualification, resumable checkpoints, linked retry lineage). Desktop UI wiring deferred; no eligible real NSE dataset; market strategy qualification remains UNQUALIFIED.",
-      "next": "Advance to V6-20 AI provider module (LlmProviderPort, Tier 0 default, PROVIDERS_OFF parity); keep market strategy qualification UNQUALIFIED until real NSE data is provided."
+      "next": "Advance to V6-21 AI research assistant (SQLite FTS5 read-only retrieval, NumericFidelityGuard, prompt-injection/redaction hardening, TideBench-6); market strategy qualification remains UNQUALIFIED (no eligible real NSE dataset)."
     },
     {
       "id": "R13",
@@ -781,7 +781,7 @@
     ],
     "verification": "scripts/release/operator-guide.md created; scripts/Test-TideReleasePackage.ps1 7/7 passed; W11 reviewed feed_supervisor.rs (unregistered in lib.rs). Cargo builds blocked at 0.997 GiB free physical RAM (<1.0 GiB guard)."
   },
-  "next_actionable": "Implement V6-20 AI provider module on feat/v6-20-ai-provider-module (LlmProviderPort in hft-app + Python mirror in agents/ai_provider.py, Tier 0 templates 0 MB default, optional Tier 1 <=1.7B Q4_K_M gated by dwMemoryLoad < 82%, optional BYO cloud disabled by default, PROVIDERS_OFF deterministic parity; V6-16 stays PARTIAL; V6-33 NOT_RUN; NIST NumAcc2-4 REQUIRES_PRIMARY_SOURCE_VERIFICATION).",
+  "next_actionable": "Implement V6-21 AI research assistant on feat/v6-21-ai-research-assistant (SQLite FTS5 read-only retrieval, NumericFidelityGuard, prompt-injection/redaction hardening, TideBench-6)",
   "v6_14_simulator_calibration": {
     "status": "CLOUD_VERIFIED_STANDALONE",
     "pr_number": 32,
@@ -960,6 +960,33 @@
     "desktop_cargo_lock_sha256": "03109acacdff569111fda805fbf79fedc15c8c0e7f72a76823f7886235471319",
     "branch_protection_status": "UNVERIFIED_HTTP_403",
     "integration_boundary": "agents/supervisor.py + agents/test_supervisor.py + minimal backward-compatible kwargs in agents/qualification.py; desktop UI wiring not claimed",
+    "nist_numacc_status": "REQUIRES_PRIMARY_SOURCE_VERIFICATION",
+    "native_windows_v6_33": "NOT_RUN"
+  },
+  "v6_20_ai_provider_module": {
+    "status": "CLOUD_VERIFIED_MERGED",
+    "pr_number": 46,
+    "verified_head_sha": "b67b82f072a6ff12b91dca748817663ac2395cdd",
+    "merge_commit_sha": "8ea8e321d96abbe8683b0dd69c4b36149d7ebe06",
+    "tdd_red": "local_behavioral_stub (6/6 NotImplementedError('V6-20 unimplemented'), 0 import errors, exit 1)",
+    "cloud_run_ids": {
+      "python": 51846288413,
+      "rust": 51846292945
+    },
+    "unique_tests_passed": 182,
+    "by_suite": {
+      "tide-lab": 52,
+      "hft-app": 66,
+      "agents-python": 64
+    },
+    "build_status": "PASSED",
+    "run_audit": false,
+    "goldfish_review": "57acc910-c71b-4ea1-9c55-23ba18b2451d (R3 CLEAN_WITH_NITS on b67b82f0; 0 BLOCKER/MAJOR/MINOR, 4 non-blocking NITs)",
+    "lab_cargo_lock_sha256": "ada778668e43f171a587408e10ec20e7f4918105734bf76e43f4123ee91b2012",
+    "desktop_cargo_lock_sha256": "03109acacdff569111fda805fbf79fedc15c8c0e7f72a76823f7886235471319",
+    "branch_protection_status": "UNVERIFIED_HTTP_403",
+    "gitleaks_disclosure": "HEAD dir 0 leaks; full commit range bd1a9eae..HEAD has 1 synthetic test fixture literal (generic-api-key rule; non-credential placeholder) in initial commit 9e5b7f4:agents/test_ai_provider.py:113 (replaced in 5559ba4; git history not rewritten)",
+    "integration_boundary": "hft-app ai_provider.rs + lib.rs (+1 line) + v6_20_ai_provider.rs + agents/ai_provider.py + agents/test_ai_provider.py; PROVIDERS_OFF default; MAX_EXPLANATION_BYTES=65536; MAX_IN_FLIGHT_CALLS=2; V6-21/V6-27/V6-42 deferred; market strategy qualification remains UNQUALIFIED (no eligible real NSE dataset)",
     "nist_numacc_status": "REQUIRES_PRIMARY_SOURCE_VERIFICATION",
     "native_windows_v6_33": "NOT_RUN"
   }
