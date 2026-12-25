@@ -95,6 +95,10 @@ impl fmt::Display for MathError {
 impl Error for MathError {}
 
 /// Peak, trough, recovery, and underwater observation counts for a single drawdown episode.
+///
+/// `peak_index` is the earliest index attaining the running peak value; `underwater_periods`
+/// counts the contiguous observations strictly below `equity[peak_index]` in the spell
+/// containing `trough_index` (consistent with `DrawdownSummary::max_underwater_periods`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DrawdownEpisode {
     pub peak_index: usize,

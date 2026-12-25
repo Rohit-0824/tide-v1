@@ -1,7 +1,6 @@
 //! V6-16 Slice 1 contract tests (pure-`std`, zero external dependencies).
 //!
-//! Written before production implementation (TDD RED). Covers all 21+ mandatory
-//! adversarial categories and all Section 11 numerical corrections.
+//! Covers all 21+ mandatory adversarial categories and Section 11 numerical corrections.
 
 use tide_lab::math::{
     arithmetic_returns, arithmetic_returns_paise, compounded_return, covariance,
@@ -146,7 +145,7 @@ fn drawdown_anchor_divergent_flat_recovery_and_total_loss() {
             peak_index: 0,
             trough_index: 1,
             recovery_index: Some(2),
-            underwater_periods: 2,
+            underwater_periods: 1,
         }
     );
     assert_eq!(dd_div.max_drawdown_abs, 50_000);
@@ -169,8 +168,28 @@ fn drawdown_anchor_divergent_flat_recovery_and_total_loss() {
     assert_eq!(s2a.abs_episode.peak_index, 1);
     assert_eq!(s2a.abs_episode.trough_index, 4);
     assert_eq!(s2a.abs_episode.recovery_index, None);
+    assert_eq!(s2a.abs_episode.underwater_periods, 2);
     assert_eq!(s2a.max_underwater_periods, 2);
     assert!(!s2a.recovered_at_end);
+
+    // Equal-peak underwater spell alignment regressions (Goldfish MAJOR-1)
+    let eq_dip_end = drawdown_summary_paise(&[100, 100, 100, 80]).expect("eq_dip_end");
+    assert_eq!(eq_dip_end.abs_episode.underwater_periods, 1);
+    assert_eq!(eq_dip_end.max_underwater_periods, 1);
+    let eq_dip_rec = drawdown_summary_paise(&[100, 80, 100]).expect("eq_dip_rec");
+    assert_eq!(eq_dip_rec.abs_episode.underwater_periods, 1);
+    assert_eq!(eq_dip_rec.max_underwater_periods, 1);
+
+    // Log-wealth drawdown regressions (Goldfish MAJOR-2)
+    let tiny_dd = drawdown_from_returns(&vec![-1e-16_f64; 1_000_000]).expect("tiny_dd");
+    assert_rel_close(tiny_dd.max_drawdown_ratio, 1.0e-10, 1e-9, "1M -1e-16 dd");
+    assert!(!tiny_dd.recovered_at_end);
+    let deep_dd = drawdown_from_returns(&[-0.9999_f64; 82]).expect("deep_dd");
+    assert_rel_close(deep_dd.max_drawdown_ratio, 1.0, 1e-12, "deep -0.9999x82 dd");
+    assert_eq!(
+        drawdown_from_returns(&[1e200, 1e200, -1.0]),
+        Err(MathError::NonPositivePriceOrEquity { index: 3 })
+    );
 
     let series = drawdown_series_paise(&f2a).expect("F2a series");
     assert_eq!(series.len(), 6);
@@ -335,6 +354,31 @@ fn covariance_correlation_mixed_scale_near_constant_and_boundaries() {
     let nx = [1.0, 1.0 + eps, 1.0 + 2.0 * eps];
     let ny = [1.0, 1.0 + eps, 1.0 + 3.0 * eps];
     assert_rel_close(unwrap_available(pearson_correlation(&nx, &ny), "9_NEAR_CONST"), 0.9819805060619657, 1e-12, "9_NEAR_CONST");
+
+    // Mixed-scale small-q_xy & orthogonal extreme-scale covariance (Goldfish MINOR-1)
+    let mut mx_big = vec![0.0_f64; 200];
+    let mut my_sm = vec![0.0_f64; 200];
+    mx_big[0] = -1e308;
+    mx_big[199] = 1e308;
+    my_sm[0] = -1e2;
+    my_sm[199] = 1e2;
+    assert_rel_close(
+        unwrap_available(covariance(&mx_big, &my_sm, VarianceKind::Sample), "mixed small q"),
+        2.0e310 / 199.0,
+        1e-12,
+        "mixed small q",
+    );
+    let mut my_orth = vec![0.0_f64; 200];
+    my_orth[1] = -1e2;
+    my_orth[198] = 1e2;
+    assert_eq!(
+        unwrap_available(covariance(&mx_big, &my_orth, VarianceKind::Sample), "orth extreme").to_bits(),
+        0.0_f64.to_bits()
+    );
+
+    // Exact r == 0.5 log return avoids cancellation at boundary (Goldfish MINOR-2)
+    let lr_half = unwrap_available(log_returns(&[1e300, 1.5e300]), "r==0.5 log");
+    assert_rel_close(lr_half[0], 0.5_f64.ln_1p(), 1e-14, "r==0.5 log");
 
     // Genuinely representable correlation boundary check: result stays strictly inside [-1.0, 1.0]
     let big_aff_y: Vec<f64> = (1..=100).map(|k| (k as f64) * 3.0 + 1e7).collect();

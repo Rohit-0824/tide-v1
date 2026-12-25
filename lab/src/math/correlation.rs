@@ -53,10 +53,18 @@ pub fn covariance(
         return Ok(MetricOutcome::Available(0.0));
     }
     let q_xy = neumaier_sum(ux.iter().zip(&uy).map(|(&a, &b)| a * b)) / denom;
+    if q_xy == 0.0 {
+        return Ok(MetricOutcome::Available(0.0));
+    }
 
     let inv_prod = inv_x * inv_y;
     let cov = if inv_x != inv_y && inv_prod.is_finite() && inv_prod != 0.0 {
-        ((sx * sy) * inv_prod) * q_xy
+        let prod_q = (sx * q_xy) * sy;
+        if prod_q.is_finite() {
+            prod_q * inv_prod
+        } else {
+            ((sx * inv_prod) * q_xy) * sy
+        }
     } else {
         ((sx * q_xy) * inv_x) * (sy * inv_y)
     };

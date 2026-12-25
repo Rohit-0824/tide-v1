@@ -50,12 +50,7 @@ pub fn arithmetic_returns(prices: &[f64]) -> Result<MetricOutcome<Vec<f64>>, Mat
     for w in prices.windows(2) {
         let prev = w[0];
         let curr = w[1];
-        let diff = curr - prev;
-        let r = if diff.is_finite() {
-            diff / prev
-        } else {
-            (curr / prev) - 1.0
-        };
+        let r = (curr - prev) / prev;
         if !r.is_finite() {
             return Err(MathError::NumericalOverflow);
         }
@@ -83,7 +78,7 @@ pub fn log_returns_paise(prices_p: &[i64]) -> Result<MetricOutcome<Vec<f64>>, Ma
         let prev = w[0] as i128;
         let curr = w[1] as i128;
         let r = ((curr - prev) as f64) / (prev as f64);
-        let lr = if r.is_finite() && r > -0.5 && r < 0.5 {
+        let lr = if r.is_finite() && r >= -0.5 && r <= 0.5 {
             r.ln_1p()
         } else {
             (curr as f64).ln() - (prev as f64).ln()
@@ -115,7 +110,7 @@ pub fn log_returns(prices: &[f64]) -> Result<MetricOutcome<Vec<f64>>, MathError>
         let prev = w[0];
         let curr = w[1];
         let r = (curr - prev) / prev;
-        let lr = if r.is_finite() && r > -0.5 && r < 0.5 {
+        let lr = if r.is_finite() && r >= -0.5 && r <= 0.5 {
             r.ln_1p()
         } else {
             curr.ln() - prev.ln()

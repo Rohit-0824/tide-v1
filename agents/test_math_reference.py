@@ -1,7 +1,7 @@
 """Independent Python stdlib reference oracle suite for V6-16 Slice 1.
 
 Uses ONLY Python standard library (`fractions.Fraction`, `decimal.Decimal` at
-80-digit precision, `math.ulp`, `subprocess`) and invokes the compiled Rust
+80-digit precision, `struct`, `subprocess`) and invokes the compiled Rust
 `agents.exe --math-eval` binary so real Rust outputs are checked against
 independently derived binary64-exact mathematical references.
 
@@ -48,8 +48,8 @@ def _ulp_distance(a: float, b: float) -> int:
     def _ordered(v: float) -> int:
         bits = struct.unpack(">Q", struct.pack(">d", 0.0 if v == 0.0 else v))[0]
         if bits & (1 << 63):
-            return ~bits & 0xFFFFFFFFFFFFFFFF
-        return bits ^ (1 << 63)
+            return 0x10000000000000000 - bits
+        return bits | (1 << 63)
 
     return abs(_ordered(a) - _ordered(b))
 
@@ -155,7 +155,7 @@ class TestV616RustVsStdlibOracle(unittest.TestCase):
         parts5 = outs[5].split()
         self.assertEqual(parts5[0], "OK_DD")
         self._assert_rel(_parse_f64_token(parts5[1]), 0.20, 1e-14, "div_ratio")
-        self.assertEqual(parts5[2:6], ["0", "1", "2", "2"])
+        self.assertEqual(parts5[2:6], ["0", "1", "2", "1"])
         self.assertEqual(parts5[6:11], ["50000", "2", "3", "NONE", "1"])
 
         # 6-7: Return-anchored drawdown & total loss fail-closed

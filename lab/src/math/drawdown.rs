@@ -15,10 +15,14 @@ fn build_episode_i64(eq: &[i64], peak_index: usize, trough_index: usize) -> Draw
         };
     }
     let peak_val = eq[peak_index];
+    let mut start_uw = trough_index;
+    while start_uw > peak_index + 1 && eq[start_uw - 1] < peak_val {
+        start_uw -= 1;
+    }
     let recovery_index = ((trough_index + 1)..eq.len()).find(|&j| eq[j] >= peak_val);
     let underwater_periods = match recovery_index {
-        Some(r) => r - peak_index,
-        None => eq.len() - 1 - peak_index,
+        Some(r) => r - start_uw,
+        None => eq.len() - start_uw,
     };
     DrawdownEpisode {
         peak_index,
@@ -38,10 +42,14 @@ fn build_episode_f64(eq: &[f64], peak_index: usize, trough_index: usize) -> Draw
         };
     }
     let peak_val = eq[peak_index];
+    let mut start_uw = trough_index;
+    while start_uw > peak_index + 1 && eq[start_uw - 1] < peak_val {
+        start_uw -= 1;
+    }
     let recovery_index = ((trough_index + 1)..eq.len()).find(|&j| eq[j] >= peak_val);
     let underwater_periods = match recovery_index {
-        Some(r) => r - peak_index,
-        None => eq.len() - 1 - peak_index,
+        Some(r) => r - start_uw,
+        None => eq.len() - start_uw,
     };
     DrawdownEpisode {
         peak_index,
@@ -199,12 +207,18 @@ pub fn drawdown_summary_f64(equity: &[f64]) -> Result<DrawdownSummary<f64>, Math
 
 /// Drawdown summary from simple returns anchored at explicit initial wealth `1.0`.
 ///
-/// Fails closed with `MathError::NonPositivePriceOrEquity` if compounded wealth reaches `<= 0.0`,
-/// while still validating all remaining elements.
+/// Accumulates cumulative log-wealth via Neumaier-compensated `ln_1p(r)` so tiny returns
+/// (`1e-16`) do not vanish and deep multi-step decays remain representable without premature
+/// underflow or overflow.
+///
+/// Error index convention:
+/// - `NonFiniteInput` / `InvalidCompoundedReturn`: 0-based index into `simple_returns`.
+/// - `NonPositivePriceOrEquity`: 1-based index into the anchored wealth curve `[1.0, W_1, ...]`.
 pub fn drawdown_from_returns(simple_returns: &[f64]) -> Result<DrawdownSummary<f64>, MathError> {
     if simple_returns.is_empty() {
         return Err(MathError::EmptyInput);
     }
+    let mut first_zero_eq_idx: Option<usize> = None;
     for (i, &r) in simple_returns.iter().enumerate() {
         if !r.is_finite() {
             return Err(MathError::NonFiniteInput { index: i });
@@ -212,19 +226,92 @@ pub fn drawdown_from_returns(simple_returns: &[f64]) -> Result<DrawdownSummary<f
         if r < -1.0 {
             return Err(MathError::InvalidCompoundedReturn { index: i });
         }
+        if r == -1.0 && first_zero_eq_idx.is_none() {
+            first_zero_eq_idx = Some(i + 1);
+        }
     }
-    let mut equity = Vec::with_capacity(simple_returns.len() + 1);
-    let mut w = 1.0_f64;
-    equity.push(w);
-    for (i, &r) in simple_returns.iter().enumerate() {
-        w *= 1.0 + r;
-        if !w.is_finite() {
+    if let Some(idx) = first_zero_eq_idx {
+        return Err(MathError::NonPositivePriceOrEquity { index: idx });
+    }
+
+    let mut log_eq = Vec::with_capacity(simple_returns.len() + 1);
+    log_eq.push(0.0_f64);
+    let mut sum = 0.0_f64;
+    let mut comp = 0.0_f64;
+    for &r in simple_returns {
+        let lr = r.ln_1p();
+        if !lr.is_finite() {
             return Err(MathError::NumericalOverflow);
         }
-        if w <= 0.0 {
-            return Err(MathError::NonPositivePriceOrEquity { index: i + 1 });
+        let t = sum + lr;
+        if sum.abs() >= lr.abs() {
+            comp += (sum - t) + lr;
+        } else {
+            comp += (lr - t) + sum;
         }
-        equity.push(w);
+        sum = t;
+        let lw = sum + comp;
+        if !lw.is_finite() {
+            return Err(MathError::NumericalOverflow);
+        }
+        log_eq.push(lw);
     }
-    drawdown_summary_f64(&equity)
+
+    let mut peak_log = log_eq[0];
+    let mut peak_idx = 0usize;
+
+    let mut max_dd_abs: f64 = 0.0;
+    let mut abs_peak_idx = 0usize;
+    let mut abs_trough_idx = 0usize;
+
+    let mut max_dd_ratio: f64 = 0.0;
+    let mut ratio_peak_idx = 0usize;
+    let mut ratio_trough_idx = 0usize;
+
+    let mut cur_underwater = 0usize;
+    let mut max_underwater = 0usize;
+
+    for (i, &lw) in log_eq.iter().enumerate() {
+        if lw > peak_log {
+            peak_log = lw;
+            peak_idx = i;
+            cur_underwater = 0;
+        } else if lw == peak_log {
+            cur_underwater = 0;
+        } else {
+            cur_underwater += 1;
+            if cur_underwater > max_underwater {
+                max_underwater = cur_underwater;
+            }
+            let dd_ratio = -((lw - peak_log).exp_m1());
+            let peak_w = peak_log.exp();
+            if !dd_ratio.is_finite() || !peak_w.is_finite() {
+                return Err(MathError::NumericalOverflow);
+            }
+            let dd_abs = peak_w * dd_ratio;
+            if !dd_abs.is_finite() {
+                return Err(MathError::NumericalOverflow);
+            }
+            if dd_abs > max_dd_abs {
+                max_dd_abs = dd_abs;
+                abs_peak_idx = peak_idx;
+                abs_trough_idx = i;
+            }
+            if dd_ratio > max_dd_ratio {
+                max_dd_ratio = dd_ratio;
+                ratio_peak_idx = peak_idx;
+                ratio_trough_idx = i;
+            }
+        }
+    }
+
+    let recovered_at_end = log_eq[log_eq.len() - 1] >= peak_log;
+    Ok(DrawdownSummary {
+        max_drawdown_ratio: canonical_zero(max_dd_ratio),
+        ratio_episode: build_episode_f64(&log_eq, ratio_peak_idx, ratio_trough_idx),
+        max_drawdown_abs: canonical_zero(max_dd_abs),
+        abs_episode: build_episode_f64(&log_eq, abs_peak_idx, abs_trough_idx),
+        max_underwater_periods: max_underwater,
+        recovered_at_end,
+    })
 }
