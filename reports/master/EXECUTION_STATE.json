@@ -442,7 +442,7 @@
       "acceptance": "Approved strategy automation reproducible, no external paid service, fail-closed if unqualified",
       "verification": "PR #44 runs 51841683009 (Python agents 58/58 incl. 12 test_supervisor.py & real agents.exe E2E) & 51841687454 (tide-lab 52/52 + hft-app/desktop-ui builds PASSED on f4b4ac8a -> main 016cca81); 110/110 unique tests; Goldfish 8fece03e R3 CLEAN_WITH_NITS (0 blocking, 3 NITs); prior PR #42 V6-18 (b1cd20e4, 98/98)",
       "evidence": "PARTIAL_CLOUD_VERIFIED_INFRA (V6-18 PR #42 @ b1cd20e4 + V6-19 Python research supervisor PR #44 @ 016cca81; hash-chained ledgers, bounded DR81 roles, PROVIDERS_OFF, emergency latch, owned process-tree cleanup, pre-commit qualification, resumable checkpoints, linked retry lineage). Desktop UI wiring deferred; no eligible real NSE dataset; market strategy qualification remains UNQUALIFIED.",
-      "next": "Advance to V6-20 AI provider module (LlmProviderPort, Tier 0 default, PROVIDERS_OFF parity); keep market strategy qualification UNQUALIFIED until real NSE data is provided."
+      "next": "Advance to V6-21 AI research assistant (SQLite FTS5 read-only retrieval, NumericFidelityGuard, prompt-injection/redaction hardening, TideBench-6); market strategy qualification remains UNQUALIFIED (no eligible real NSE dataset)."
     },
     {
       "id": "R13",
@@ -985,7 +985,7 @@
     "lab_cargo_lock_sha256": "ada778668e43f171a587408e10ec20e7f4918105734bf76e43f4123ee91b2012",
     "desktop_cargo_lock_sha256": "03109acacdff569111fda805fbf79fedc15c8c0e7f72a76823f7886235471319",
     "branch_protection_status": "UNVERIFIED_HTTP_403",
-    "gitleaks_disclosure": "HEAD dir 0 leaks; full commit range bd1a9eae..HEAD has 1 synthetic test literal synthetic test fixture literal (generic-api-key rule; non-credential placeholder) in initial commit 9e5b7f4:agents/test_ai_provider.py:113 (replaced in 5559ba4; git history unchanged)",
+    "gitleaks_disclosure": "HEAD dir 0 leaks; full commit range bd1a9eae..HEAD has 1 synthetic test fixture literal (generic-api-key rule; non-credential placeholder) in initial commit 9e5b7f4:agents/test_ai_provider.py:113 (replaced in 5559ba4; git history not rewritten)",
     "integration_boundary": "hft-app ai_provider.rs + lib.rs (+1 line) + v6_20_ai_provider.rs + agents/ai_provider.py + agents/test_ai_provider.py; PROVIDERS_OFF default; MAX_EXPLANATION_BYTES=65536; MAX_IN_FLIGHT_CALLS=2; V6-21/V6-27/V6-42 deferred; market strategy qualification remains UNQUALIFIED (no eligible real NSE dataset)",
     "nist_numacc_status": "REQUIRES_PRIMARY_SOURCE_VERIFICATION",
     "native_windows_v6_33": "NOT_RUN"
