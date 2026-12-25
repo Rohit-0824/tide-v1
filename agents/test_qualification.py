@@ -118,22 +118,27 @@ def make_sessions(net_values: list[int], fees_p: int = 500, turnover_p: int = 10
     ]
 
 
-def register_completed_v2(root: Path, spec=None, net_p: int = 20_000):
+def register_completed_v2(root: Path, spec=None, net_p: int = 20_000, sessions=None):
     dev, val, hold, reg, engine, code_files = make_env(root)
     sp = make_spec_v2() if spec is None else spec
     attempt = experiments.register_experiment(
         sp, dev, val, hold, reg, "validation", engine_path=engine, code_files=code_files
     )
+    logged_rows = (
+        [{"date": s["date"], "sha256": "1" * 64, "status": "COMPLETE", "net_p": s["net_p"]} for s in sessions]
+        if sessions is not None
+        else [{"date": "2025-12-31", "sha256": "1" * 64, "status": "COMPLETE", "net_p": net_p}]
+    )
 
     def _eval(history, target, tick, on_session=None):
-        row = {"date": "2025-12-31", "sha256": "1" * 64, "status": "COMPLETE", "net_p": net_p}
         if on_session is not None:
-            on_session(row)
+            for row in logged_rows:
+                on_session(row)
         return {
             "mode": "SIMULATION_ONLY",
             "strategy_qualification": "UNQUALIFIED",
-            "totals": {"agents": {"net_p": net_p}, "baseline": {"net_p": 0}},
-            "sessions": [row],
+            "totals": {"agents": {"net_p": sum(r["net_p"] for r in logged_rows)}, "baseline": {"net_p": 0}},
+            "sessions": logged_rows,
             "engine_sha256": experiments.file_sha256(engine),
         }
 
@@ -390,6 +395,11 @@ class TestV618SimulationRobustness(unittest.TestCase):
         base = qual.evaluate_cost_sensitivity(sessions, "BASELINE", fidelity="TOP_OF_BOOK", cost_basis="NET")
         cons = qual.evaluate_cost_sensitivity(sessions, "CONSERVATIVE", fidelity="TOP_OF_BOOK", cost_basis="NET")
         strs = qual.evaluate_cost_sensitivity(sessions, "STRESSED", fidelity="TOP_OF_BOOK", cost_basis="NET")
+        # SYNTHETIC and L2_DEPTH (from experiments.SCHEMA_V2_DATA_FIDELITY) are accepted with no OHLCV fallback.
+        for fid in ("SYNTHETIC", "L2_DEPTH"):
+            fid_res = qual.evaluate_cost_sensitivity(sessions, "BASELINE", fidelity=fid, cost_basis="NET")
+            self.assertEqual(fid_res["fidelity"], fid)
+            self.assertEqual(fid_res["modeled_spread_fallback_p"], 0)
         self.assertEqual(base["calibration_status"], "UNCALIBRATED")
         self.assertEqual(base["observation_kind"], "ESTIMATED")
         # NET basis: baseline_net = sum(net_p) = 39000; 2x cost shock deducts 1x extra fees = 2000 -> 37000
@@ -423,8 +433,8 @@ class TestV618SimulationRobustness(unittest.TestCase):
 class TestV618QualificationOutcomes(unittest.TestCase):
     def test_38_43_controlled_synthetic_qualified_simulation_only(self):
         with tempfile.TemporaryDirectory() as tmp:
-            dev, val, hold, reg, engine, code_files, attempt = register_completed_v2(Path(tmp))
             sessions = make_sessions([12_000, 15_000, 9_000, 18_000, 11_000, 16_000, 13_000, 14_000], fees_p=400)
+            dev, val, hold, reg, engine, code_files, attempt = register_completed_v2(Path(tmp), sessions=sessions)
             # Clear non-overfit performance matrix (strategy 1 consistently best)
             mat = [
                 [-0.01, 0.05, 0.00],
@@ -467,8 +477,8 @@ class TestV618QualificationOutcomes(unittest.TestCase):
     def test_15_16_17_18_19_20_21_integrity_and_retry_contamination(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            dev, val, hold, reg, engine, code_files, attempt = register_completed_v2(root)
             sessions = make_sessions([10_000, 11_000, 9_000, 12_000])
+            dev, val, hold, reg, engine, code_files, attempt = register_completed_v2(root, sessions=sessions)
 
             # 18: Dataset drift -> INVALID_EXPERIMENT
             orig_v = (val / "v.csv").read_bytes()
@@ -512,8 +522,8 @@ class TestV618QualificationOutcomes(unittest.TestCase):
                 parent_attempt_id=m1["attempt_id"], engine_path=e2, code_files=c2,
             )
             def _ok(h, t, tk, on_session=None):
-                row = {"date": "2026-01-01", "sha256": "1" * 64, "status": "COMPLETE", "net_p": 10000}
-                on_session(row)
+                for s in sessions:
+                    on_session({"date": s["date"], "sha256": "1" * 64, "status": "COMPLETE", "net_p": s["net_p"]})
                 return {"mode": "SIMULATION_ONLY", "strategy_qualification": "UNQUALIFIED", "engine_sha256": experiments.file_sha256(e2)}
             experiments.execute_attempt(a2, d2, v2, h2, evaluator=_ok, engine_path=e2, code_files=c2)
             res_retry = qual.qualify_experiment(
@@ -543,17 +553,20 @@ class TestV618QualificationOutcomes(unittest.TestCase):
 
     def test_22_23_24_25_39_40_42_rejected_and_insufficient_evidence(self):
         with tempfile.TemporaryDirectory() as tmp:
-            _dev, _val, _hold, reg, _engine, _code_files, attempt = register_completed_v2(Path(tmp))
             # 22 & 40: Insufficient sessions -> INSUFFICIENT_EVIDENCE
+            few_s = make_sessions([10_000, 12_000])
+            _, _, _, reg_f, _, _, att_f = register_completed_v2(Path(tmp) / "few", sessions=few_s)
             few = qual.qualify_experiment(
-                attempt, reg, sessions=make_sessions([10_000, 12_000]),
+                att_f, reg_f, sessions=few_s,
                 trial_sharpes=[2.0], effective_independent_trials=1, math_runner=stdlib_math_runner,
             )
             self.assertEqual(few["outcome"], qual.OUTCOME_INSUFFICIENT_EVIDENCE)
 
             # 23 & 25: Constant zero-variance returns -> INSUFFICIENT_EVIDENCE (undefined Sharpe)
+            const_s = make_sessions([5_000, 5_000, 5_000, 5_000])
+            _, _, _, reg_c, _, _, att_c = register_completed_v2(Path(tmp) / "const", sessions=const_s)
             const = qual.qualify_experiment(
-                attempt, reg, sessions=make_sessions([5_000, 5_000, 5_000, 5_000]),
+                att_c, reg_c, sessions=const_s,
                 trial_sharpes=[2.0], effective_independent_trials=1, math_runner=stdlib_math_runner,
             )
             self.assertEqual(const["outcome"], qual.OUTCOME_INSUFFICIENT_EVIDENCE)
@@ -569,12 +582,17 @@ class TestV618QualificationOutcomes(unittest.TestCase):
                 [0.00, 0.04, 0.01],
                 [-0.01, 0.05, -0.01],
             ]
+            neg_s = make_sessions([-5_000, -8_000, -2_000, -4_000])
+            _, _, _, reg_n, _, _, att_n = register_completed_v2(Path(tmp) / "neg", sessions=neg_s)
             neg = qual.qualify_experiment(
-                attempt, reg, sessions=make_sessions([-5_000, -8_000, -2_000, -4_000]),
+                att_n, reg_n, sessions=neg_s,
                 performance_matrix=neg_mat,
                 trial_sharpes=[-1.0], effective_independent_trials=1, math_runner=stdlib_math_runner,
             )
             self.assertEqual(neg["outcome"], qual.OUTCOME_REJECTED)
+
+            pos_s = make_sessions([12_000, 15_000, 9_000, 18_000])
+            _, _, _, reg, _, _, attempt = register_completed_v2(Path(tmp) / "pos", sessions=pos_s)
 
             # 27 & 30 & 42: Multiple logical trials with identical sharpes (var=0 -> MissingTrialDistribution) -> INSUFFICIENT_EVIDENCE
             mt_var0_dir = Path(tempfile.mkdtemp())
@@ -585,12 +603,13 @@ class TestV618QualificationOutcomes(unittest.TestCase):
                     sp0 = make_spec_v2(candidate_id=f"v0-{idx}", validated_params={"lookback": 5 + idx})
                     a0 = experiments.register_experiment(sp0, md0, mv0, mh0, mreg0, "validation", engine_path=me0, code_files=mc0)
                     def _ok0(h, t, tk, on_session=None):
-                        on_session({"date": "2025-12-31", "sha256": "1" * 64, "status": "COMPLETE", "net_p": 12000})
+                        for s in pos_s:
+                            on_session({"date": s["date"], "sha256": "1" * 64, "status": "COMPLETE", "net_p": s["net_p"]})
                         return {"mode": "SIMULATION_ONLY", "strategy_qualification": "UNQUALIFIED", "engine_sha256": experiments.file_sha256(me0)}
                     experiments.execute_attempt(a0, md0, mv0, mh0, evaluator=_ok0, engine_path=me0, code_files=mc0)
                     atts0.append(a0)
                 r_var0 = qual.qualify_experiment(
-                    atts0[-1], mreg0, sessions=make_sessions([12_000, 15_000, 9_000, 18_000]),
+                    atts0[-1], mreg0, sessions=pos_s,
                     performance_matrix=neg_mat,
                     trial_sharpes=[2.0, 2.0], effective_independent_trials=2, math_runner=stdlib_math_runner,
                 )
@@ -601,7 +620,7 @@ class TestV618QualificationOutcomes(unittest.TestCase):
 
             # Missing required metric (max_pbo set without performance_matrix) -> INSUFFICIENT_EVIDENCE
             no_pbo = qual.qualify_experiment(
-                attempt, reg, sessions=make_sessions([12_000, 15_000, 9_000, 18_000]),
+                attempt, reg, sessions=pos_s,
                 trial_sharpes=[2.0], effective_independent_trials=1, math_runner=stdlib_math_runner,
             )
             self.assertEqual(no_pbo["outcome"], qual.OUTCOME_INSUFFICIENT_EVIDENCE)
@@ -637,9 +656,16 @@ class TestV618QualificationOutcomes(unittest.TestCase):
                 import shutil
                 shutil.rmtree(bad_crit_dir, ignore_errors=True)
 
+            # Session count mismatch (1 logged vs 8 supplied) -> INVALID_EXPERIMENT
+            count_mismatch = qual.qualify_experiment(
+                attempt, reg, sessions=make_sessions([12_000] * 8),
+                performance_matrix=neg_mat, trial_sharpes=[2.0], effective_independent_trials=1,
+                math_runner=stdlib_math_runner,
+            )
+            self.assertEqual(count_mismatch["outcome"], qual.OUTCOME_INVALID_EXPERIMENT)
             # Session net_p mismatch against durable attempt sessions.jsonl -> INVALID_EXPERIMENT
             mismatch = qual.qualify_experiment(
-                attempt, reg, sessions=[{"date": "2025-12-31", "flat": True, "closed": 2, "wins": 2, "net_p": 999_999, "locked": False}],
+                attempt, reg, sessions=[{"date": "2026-01-01", "flat": True, "closed": 2, "wins": 2, "net_p": 999_999, "locked": False}] + pos_s[1:],
                 performance_matrix=neg_mat, trial_sharpes=[2.0], effective_independent_trials=1,
                 math_runner=stdlib_math_runner,
             )
@@ -661,8 +687,8 @@ class TestV618QualificationOutcomes(unittest.TestCase):
     def test_19_24_26_27_28_29_30_extra_contract_cases(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            _dev, _val, _hold, reg, _engine, _code_files, attempt = register_completed_v2(root)
             sessions = make_sessions([12_000, 15_000, 9_000, 18_000, 11_000, 16_000, 13_000, 14_000], fees_p=400)
+            _dev, _val, _hold, reg, _engine, _code_files, attempt = register_completed_v2(root, sessions=sessions)
             good_mat = [
                 [-0.01, 0.05, 0.00],
                 [-0.02, 0.06, 0.01],
@@ -726,8 +752,8 @@ class TestV618QualificationOutcomes(unittest.TestCase):
                 },
             )
             noisy_dir = root / "noisy_reg"
-            _, _, _, nreg, _, _, natt = register_completed_v2(noisy_dir, spec=noisy_spec)
             noisy_sessions = make_sessions([5_000, -4_800, 5_100, -4_700], fees_p=100)
+            _, _, _, nreg, _, _, natt = register_completed_v2(noisy_dir, spec=noisy_spec, sessions=noisy_sessions)
             low_trl = qual.qualify_experiment(
                 natt, nreg, sessions=noisy_sessions, performance_matrix=good_mat,
                 num_pbo_partitions=4, trial_sharpes=[0.1], effective_independent_trials=1,
@@ -752,8 +778,8 @@ class TestV618QualificationOutcomes(unittest.TestCase):
                 )
                 att = experiments.register_experiment(sp, md, mv, mh, mreg, "validation", engine_path=me, code_files=mc)
                 def _ok(h, t, tk, on_session=None):
-                    row = {"date": "2025-12-31", "sha256": "1" * 64, "status": "COMPLETE", "net_p": 10000}
-                    on_session(row)
+                    for s in sessions:
+                        on_session({"date": s["date"], "sha256": "1" * 64, "status": "COMPLETE", "net_p": s["net_p"]})
                     return {"mode": "SIMULATION_ONLY", "strategy_qualification": "UNQUALIFIED", "engine_sha256": experiments.file_sha256(me)}
                 experiments.execute_attempt(att, md, mv, mh, evaluator=_ok, engine_path=me, code_files=mc)
                 attempts.append(att)

@@ -444,7 +444,7 @@ def _bps_paise_half_up(turnover_p: int, bps: int) -> int:
     return (turnover_p * bps + 5_000) // 10_000
 
 
-VALID_FIDELITIES = ("OHLCV", "TOP_OF_BOOK", "L1", "L2", "L3")
+VALID_FIDELITIES = ("OHLCV", "SYNTHETIC", "TOP_OF_BOOK", "L1", "L2", "L2_DEPTH", "L3")
 REQUIRED_CRITERIA_KEYS = (
     "min_sessions",
     "min_trades",
@@ -504,30 +504,26 @@ def _reconcile_sessions_with_log(
         return ["EMPTY_ATTEMPT_SESSIONS_LOG"]
     if not sessions:
         return []
-    # Require exact date+net_p agreement for any overlapping date recorded with integer net_p
-    # (either top-level row['net_p'] or real evaluate.py row['agents']['net_p']).
-    log_by_date: dict[str, int] = {}
-    for row in log_rows:
-        if not isinstance(row, dict) or not isinstance(row.get("date"), str):
-            continue
-        agents_obj = row.get("agents")
-        if _is_strict_int(row.get("net_p")):
-            log_by_date[row["date"]] = row["net_p"]
+    # Strict reconciliation: exact session count, exact date sequence, and exact integer net_p
+    # parity between caller-supplied sessions and durable attempt_path/sessions.jsonl.
+    if len(sessions) != len(log_rows):
+        return [f"SESSION_COUNT_MISMATCH:{len(sessions)}!={len(log_rows)}"]
+    for idx, (lr, sr) in enumerate(zip(log_rows, sessions)):
+        if not isinstance(lr, dict) or not isinstance(sr, dict):
+            return [f"INVALID_SESSION_ROW:{idx}"]
+        ld, sd = lr.get("date"), sr.get("date")
+        if not isinstance(ld, str) or not isinstance(sd, str) or ld != sd:
+            return [f"SESSION_DATE_MISMATCH:{sd}!={ld}"]
+        agents_obj = lr.get("agents")
+        if _is_strict_int(lr.get("net_p")):
+            ln = lr["net_p"]
         elif isinstance(agents_obj, dict) and _is_strict_int(agents_obj.get("net_p")):
-            log_by_date[row["date"]] = agents_obj["net_p"]
-    if len(log_rows) == len(sessions):
-        for lr, sr in zip(log_rows, sessions):
-            if not isinstance(sr, dict):
-                return ["INVALID_SESSION_ROW"]
-            if isinstance(lr, dict) and lr.get("date") != sr.get("date"):
-                return [f"SESSION_DATE_MISMATCH:{sr.get('date')}"]
-    for sr in sessions:
-        if not isinstance(sr, dict):
-            return ["INVALID_SESSION_ROW"]
-        d = sr.get("date")
-        n = sr.get("net_p")
-        if isinstance(d, str) and d in log_by_date and _is_strict_int(n) and log_by_date[d] != n:
-            return [f"SESSION_NET_MISMATCH:{d}"]
+            ln = agents_obj["net_p"]
+        else:
+            return [f"MISSING_LOG_NET_P:{ld}"]
+        sn = sr.get("net_p")
+        if not _is_strict_int(sn) or ln != sn:
+            return [f"SESSION_NET_MISMATCH:{sd}"]
     return []
 
 
