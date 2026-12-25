@@ -1846,7 +1846,7 @@
       "verified_finding": "Provider quality and privacy (mapped from Tide-V6-GitHub-Kit Research-map.md; requires primary implementation verification when scheduled).",
       "proposed_capability": "Provider quality and privacy",
       "existing_implementation": "V6-20 PR #46 (8ea8e321) enforces secret/private-path sanitization, PROVIDERS_OFF default, loopback-only Tier 1, dwMemoryLoad < 82% eviction, atomic spend cap, and NonSimulationRejected propagation.",
-      "missing_implementation": "Redaction hardening (authorization/single-quoted KV/Unicode whitespace) scheduled in V6-21.",
+      "missing_implementation": "Broader redaction hardening (authorization quoted/spaced variants, single-quoted KV, Unicode whitespace in Rust is_loopback_endpoint) scheduled in V6-21.",
       "module": "ai-provider",
       "dependencies": [
         "V6-20"
