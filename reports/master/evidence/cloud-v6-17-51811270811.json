@@ -1,0 +1,78 @@
+{
+  "receipt_id": "cloud-v6-17-51811270811",
+  "mission": "V6-17",
+  "pr_number": 38,
+  "branch": "feat/v6-17-experiment-registry",
+  "base_main_sha": "d8dc45d080c932d7af0793c546472e8e54cb9100",
+  "verified_head_sha": "16442b776622918fac1947d1b9c72f2fd7b38782",
+  "merge_commit_sha": "0235887aa802f10015a7fd4048e082eb91706373",
+  "merged_at_utc": "2026-12-25T16:28:08Z",
+  "tdd_red": {
+    "runner": "local pure-Python unittest (zero Cargo)",
+    "errors": 18,
+    "total": 18,
+    "reason": "missing V6-17 schema v2 experiment registry APIs on unmodified agents/experiments.py"
+  },
+  "intermediate_runs": [
+    {
+      "workflow": "tide-python-tests",
+      "run_id": 51810765526,
+      "head_sha": "5734fb6c3478feefb23465a9f43a3799c20c0811",
+      "conclusion": "success"
+    }
+  ],
+  "runs": {
+    "python_and_lab": {
+      "workflow": "tide-python-tests",
+      "suite": "agents",
+      "run_id": 51811270811,
+      "run_url": "https://github.com/Rohit-0824/tide-v1/actions/runs/51811270811",
+      "exit_code": 0,
+      "rust_tide_lab_passed": 45,
+      "rust_breakdown": "12 lib + 10 replay + 16 v6_15 + 7 v6_16",
+      "python_agents_passed": 32,
+      "python_breakdown": "9 existing (3 test_experiments + 4 test_evaluate + 2 test_math_reference) + 23 test_experiments_v2"
+    }
+  },
+  "unique_tests_passed": 77,
+  "failed": 0,
+  "ignored": 0,
+  "run_audit": false,
+  "local_checks": {
+    "ruff": "All checks passed",
+    "check_arch_dag": "PASSED (9 crates, 0 cycles, 0 disallowed unsafe)",
+    "gitleaks": "0 leaks (2 commits scanned)"
+  },
+  "lab_cargo_lock_sha256": "ada778668e43f171a587408e10ec20e7f4918105734bf76e43f4123ee91b2012",
+  "desktop_cargo_lock_sha256": "03109acacdff569111fda805fbf79fedc15c8c0e7f72a76823f7886235471319",
+  "branch_protection_status": "UNVERIFIED_HTTP_403",
+  "independent_reviews": [
+    {
+      "agent_id": "d61aba46-a0e0-4da6-9a9b-b1b229b05e61",
+      "type": "egm-codebase-details",
+      "model": "pro",
+      "round": "R1",
+      "verdict": "FINDINGS_REMEDIATED",
+      "head_sha": "5734fb6c3478feefb23465a9f43a3799c20c0811",
+      "notes": "4 MAJOR + 4 MINOR + 1 NIT resolved in 16442b77"
+    },
+    {
+      "agent_id": "d61aba46-a0e0-4da6-9a9b-b1b229b05e61",
+      "type": "egm-codebase-details",
+      "model": "pro",
+      "round": "R2",
+      "verdict": "CLEAN",
+      "head_sha": "16442b776622918fac1947d1b9c72f2fd7b38782",
+      "open_findings": 0,
+      "non_blocking_nits": 2
+    }
+  ],
+  "integration_boundary": "agents/experiments.py (schema v2 preregistration, canonical experiment_id, deterministic derive_seed, logical trial vs attempt separation, non-branching retry lineage, durable history-derived summarize_registry, hash-chained lifecycle.jsonl, TOCTOU-safe recover_stale_attempts, verify_manifest_integrity/require_valid_attempt, schema v1 compat) + agents/test_experiments_v2.py",
+  "known_limitations": [
+    "2 non-blocking Goldfish R2 NITs: default engine/code drift check runs post-execution when args omitted; recover_stale_attempts creates .running.lock on non-RUNNING attempts",
+    "V6-16 Slice 2 statistical dependencies remain deferred pending next PR",
+    "Downstream V6-18 statistical qualification and V6-43 production wiring remain open"
+  ],
+  "nist_numacc_status": "REQUIRES_PRIMARY_SOURCE_VERIFICATION",
+  "native_windows_v6_33": "NOT_RUN"
+}

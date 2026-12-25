@@ -1732,7 +1732,9 @@
       "acceptance_criteria": "Verified against V6-17 acceptance tests without weakening SIMULATION_ONLY or 8 GB RAM limits.",
       "mission": "V6-17",
       "resource_implications": "Must preserve 8 GB RAM budget and free-tier CI.",
-      "decision": "PROPOSED_EXTENSION"
+      "decision": "PROPOSED_EXTENSION",
+      "implementation_status": "MERGED_TO_MAIN",
+      "evidence_ref": "PR #38 @ 16442b77 -> main 0235887a (run 51811270811, 77/77 unique tests; Goldfish d61aba46 CLEAN)"
     },
     {
       "id": "DR85",
@@ -2059,8 +2061,8 @@
       "mission": "V6-16, V6-17, V6-18, V6-44",
       "resource_implications": "Free-tier \u20b90 baseline; 8 GB Windows RAM ceiling.",
       "decision": "ADAPT_INTO_EXISTING_BASELINE",
-      "implementation_status": "PARTIAL_V6_16_SLICE1_MERGED",
-      "evidence_ref": "PR #36 @ 0731c41e -> main ba6b308d (runs 51802142462, 51802158197; Goldfish 910f7e75 CLEAN); V6-17/V6-18/V6-44 remain open"
+      "implementation_status": "PARTIAL_V6_16_SLICE1_AND_V6_17_MERGED",
+      "evidence_ref": "PR #36 @ 0731c41e -> main ba6b308d + PR #38 @ 16442b77 -> main 0235887a (runs 51802142462, 51802158197, 51811270811); V6-16 Slice 2, V6-18, and V6-44 remain open"
     },
     {
       "id": "DR102",

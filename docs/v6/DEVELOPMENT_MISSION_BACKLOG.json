@@ -2,7 +2,7 @@
   "schema": 2,
   "program": "TIDE_V6",
   "updated": "2026-12-25",
-  "baseline_main": "ba6b308d9f40c267016a0c997b440d08341eeb0e",
+  "baseline_main": "0235887aa802f10015a7fd4048e082eb91706373",
   "active_branch": "main",
   "missions": [
     {
@@ -351,7 +351,7 @@
         "DR04"
       ],
       "owner_zone": "F",
-      "notes": "Slice 1 merged via PR #36 at ba6b308d (head 0731c41e, TDD RED 51797963516, Rust 51802142462, Python 51802158197: 54/54 unique tests, 0 tide-lab warnings, hft-app/desktop-ui builds pass, run_audit=false, Goldfish 910f7e75 CLEAN, pure std zero new deps). Modules: lab/src/math/{mod,returns,drawdown,dispersion,correlation,rolling}.rs, lab/src/bin/agents.rs (--math-eval), lab/tests/v6_16_quantitative_math.rs, agents/test_math_reference.py. Slice 2 (Sharpe/skewness/kurtosis/normal_cdf/normal_ppf/PSR/DSR/MinTRL/MinBTL/PBO; NIST NumAcc2-4 primary-source check) remains deferred pending V6-18 minimum dependency slice.",
+      "notes": "Slice 1 merged via PR #36 at ba6b308d (54/54 unique tests, Goldfish 910f7e75 CLEAN). Minimum authorized Slice 2 statistical dependencies (10 named functions: sharpe_ratio, skewness, raw_kurtosis, normal_cdf, normal_ppf, psr, dsr, min_trl, min_btl, pbo) are next on feat/v6-16-slice2-statistical-deps to unblock V6-18. NIST NumAcc2-4 remain REQUIRES_PRIMARY_SOURCE_VERIFICATION.",
       "implementation_status": "SLICE1_MERGED_SLICE2_DEFERRED",
       "cloud_verification": "PASS (Slice 1: runs 51802142462 Rust tide-lab 45/45 + builds, 51802158197 Python agents 9/9; 54/54 unique tests on 0731c41e -> main ba6b308d; Goldfish 910f7e75 CLEAN; Slice 2 deferred)"
     },
@@ -359,7 +359,7 @@
       "id": "V6-17",
       "wave": "D",
       "title": "Research laboratory",
-      "stage": "NEXT_UNBLOCKED",
+      "stage": "CLOUD_VERIFIED_MERGED",
       "depends_on": [
         "V6-14",
         "V6-16"
@@ -374,11 +374,13 @@
         "DR29"
       ],
       "owner_zone": "F",
-      "notes": "V6-16 Slice 1 merged via PR #36; next unblocked mission. T10 lab 22/22 + agents 7/7 verified; add schema v2 ExperimentManifest preregistration, canonical experiment_id, logical trial vs execution attempt separation, durable history-derived trial counters, explicit lifecycle state machine with stale RUNNING recovery, and verify_manifest_integrity().",
+      "notes": "PR #38 merged at 0235887a (head 16442b77, TDD RED 18/18 errors, run 51811270811: 77/77 unique tests, ruff clean, check-arch-dag PASSED, gitleaks 0 leaks, Goldfish d61aba46 CLEAN, 2 non-blocking NITs). Implements schema v2 preregistration, canonical experiment_id, deterministic derive_seed(), logical trial vs attempt separation, non-branching retry lineage, durable history-derived summarize_registry(), hash-chained lifecycle.jsonl, TOCTOU-safe recover_stale_attempts(), verify_manifest_integrity()/require_valid_attempt(), and full schema v1 compatibility.",
       "depends_on_satisfied_by": [
         "V6-14",
         "V6-16 (Slice 1 merged via PR #36; Slice 2 deferred)"
-      ]
+      ],
+      "implementation_status": "MERGED_TO_MAIN",
+      "cloud_verification": "PASS (run 51811270811: tide-lab 45/45 + Python agents 32/32 incl. 23 test_experiments_v2.py = 77/77 unique tests on 16442b77 -> main 0235887a; Goldfish d61aba46 CLEAN)"
     },
     {
       "id": "V6-18",
@@ -398,7 +400,7 @@
         "DR29"
       ],
       "owner_zone": "F",
-      "notes": "Add Purged K-Fold/CPCV, PBO, Hansen Step-SPA, Thresholdout, single-touch Holdout Vault."
+      "notes": "V6-17 merged via PR #38; awaiting V6-16 Slice 2 minimum statistical dependencies before extending agents/evaluate.py with rolling/expanding walk-forward, Purged K-Fold/CPCV, leakage prevention, V6-14 calibration/2x cost-shock sensitivity, multiple-testing gates, and fail-closed QUALIFIED/REJECTED/INSUFFICIENT_EVIDENCE/INVALID_EXPERIMENT outcomes."
     },
     {
       "id": "V6-19",
@@ -1177,5 +1179,5 @@
       ]
     }
   },
-  "baseline_revision": "ba6b308d9f40c267016a0c997b440d08341eeb0e"
+  "baseline_revision": "0235887aa802f10015a7fd4048e082eb91706373"
 }
