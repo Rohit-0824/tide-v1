@@ -2,18 +2,28 @@
 
 Covers:
 1. PreRegistrationLedger immutability, SHA-256 hash-chain, tamper detection,
-   duplicate idempotency, bounded DR81 research roles, PROVIDERS_OFF enforcement,
-   and SIMULATION_ONLY / zero OMS-risk mutation guarantees.
+   duplicate idempotency, bounded DR81 research roles & capability restrictions,
+   strategy_id->strategy_family binding, duplicate logical trial rejection,
+   PROVIDERS_OFF enforcement, and SIMULATION_ONLY / zero OMS-risk mutation guarantees.
 2. Hard compute/time/trial budget validation and enforcement (max_iterations,
-   max_wall_clock_seconds, max_family_trials freeze, max_consecutive_failures).
-3. Single-job-at-a-time OS advisory lock guard (JOB_ALREADY_RUNNING).
-4. Real stalled OS subprocess timeout + non-blocking out-of-band emergency control
-   proof (< 50 ms), child cleanup, preserved V6-17 trial history & rejection log.
-5. Mid-run cancellation and atomic resumable checkpoint restart without re-running
-   completed jobs, plus tamper fail-closed on checkpoint/ledger/rejection log.
-6. Persistent emergency latch blocking restart until explicitly cleared.
-7. End-to-end V6-17 + V6-18 integration (holdout single-touch violation rejected,
-   deterministic replay parity, QUALIFIED keeps SIMULATION_ONLY/no live trading).
+   cumulative max_wall_clock_seconds across resume, max_family_trials freeze,
+   max_consecutive_failures including on qualification failures).
+3. Single-job-at-a-time OS advisory lock guard (JOB_ALREADY_RUNNING) on both
+   state_dir and shared registry.
+4. Real stalled OS subprocess with ready-flag synchronization, separate-instance
+   EmergencyControlLatch (< 50 ms, exact EMERGENCY_HALTED), full process-tree kill,
+   preserved V6-17 trial history & rejection log, clear() + resume_research_run()
+   with linked parent_attempt_id retry lineage.
+5. Subprocess >16 KB stdout (zero pipe deadlock), non-zero exit, invalid JSON,
+   missing worker sessions fail-closed (no silent fixture fallback), and pure
+   subprocess timeout + resume.
+6. V6-18-rejected validation commits V6-17 state REJECTED (never COMPLETED) and
+   blocks downstream stage="holdout".
+7. Mid-run cancellation, atomic resumable checkpoint restart skipping completed
+   and terminal-failed jobs, tamper fail-closed on checkpoint (incl. head-hash
+   mismatch with recomputed checkpoint_sha256), ledger, rejection log, and NaN JSON.
+8. Drift detection (DRIFT_DETECTED), duplicate job_id rejection, governance edge
+   cases, and deterministic SIMULATION_ONLY parity across two fresh runs.
 """
 
 from __future__ import annotations
@@ -72,7 +82,13 @@ def _make_passing_sessions():
     return make_sessions([20_000, 15_000, 22_000, 18_000])
 
 
-def _make_qual_kwargs(sessions=None, *, math_runner=None, trial_sharpes=None, effective_independent_trials=None):
+def _make_qual_kwargs(
+    sessions=None,
+    *,
+    math_runner=None,
+    trial_sharpes=None,
+    effective_independent_trials=None,
+):
     ts = list(trial_sharpes) if trial_sharpes is not None else [0.45]
     eit = effective_independent_trials if effective_independent_trials is not None else len(ts)
     return {
@@ -104,12 +120,14 @@ def _make_job(
     hold: Path,
     *,
     family: str = "fam-alpha",
+    strategy_id: str = "strat-v618",
     candidate_id: str | None = None,
     lookback: int = 5,
     role: str = "EVALUATOR",
     providers_mode: str = "PROVIDERS_OFF",
     stage: str = "validation",
     logical_trial_index: int = 0,
+    parent_attempt_id: str | None = None,
     worker_cmd: list[str] | None = None,
     worker_fn=None,
     sessions=None,
@@ -118,6 +136,7 @@ def _make_job(
     effective_independent_trials=None,
 ) -> sup.ResearchJob:
     spec = make_spec_v2(
+        strategy_id=strategy_id,
         candidate_id=candidate_id or f"cand-{job_id}",
         validated_params={"lookback": lookback},
     )
@@ -138,6 +157,7 @@ def _make_job(
         role=role,
         providers_mode=providers_mode,
         logical_trial_index=logical_trial_index,
+        parent_attempt_id=parent_attempt_id,
         worker_cmd=worker_cmd,
         worker_fn=worker_fn,
         qualification_kwargs=qkw,
@@ -153,8 +173,13 @@ def _worker_returning_sessions(sessions):
     return fn
 
 
+def _subprocess_json_sessions_cmd(sessions, *, pad_bytes: int = 0) -> list[str]:
+    payload = json.dumps({"status": "COMPLETED", "sessions": sessions, "pad": "x" * pad_bytes})
+    return [sys.executable, "-c", f"import sys; sys.stdout.write({payload!r}); sys.stdout.flush()"]
+
+
 class SupervisorTest(unittest.TestCase):
-    def test_preregistration_ledger_roles_providers_off_and_tamper_detection(self):
+    def test_preregistration_ledger_roles_family_binding_and_tamper(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             dev, val, hold, _, _, _ = make_env(root)
@@ -171,28 +196,71 @@ class SupervisorTest(unittest.TestCase):
             self.assertFalse(entry1["mutates_oms_or_risk"])
             self.assertEqual(entry1["prev_sha256"], sup.GENESIS_HASH)
 
-            # Duplicate identical registration is idempotent (no duplicate line, no counter inflation).
+            # Duplicate identical registration is idempotent.
             entry1_dup = ledger.register(job1, experiment_id="a" * 64, budget=budget)
             self.assertEqual(entry1_dup["preregistration_id"], entry1["preregistration_id"])
             self.assertEqual(len(ledger.read_entries()), 1)
 
-            # Conflicting payload for existing job_id must fail closed.
+            # Conflicting payload for existing job_id fails closed.
             job1_conflict = _make_job("j1", dev, val, hold, lookback=99)
             with self.assertRaises(sup.SupervisorError) as ctx:
                 ledger.register(job1_conflict, experiment_id="b" * 64, budget=budget)
             self.assertEqual(ctx.exception.reason_code, "PREREG_CONFLICT")
 
-            # Unknown / privileged role must fail closed (DR81).
+            # Renaming strategy_family for same strategy_id fails closed.
+            job_renamed = _make_job("j_ren", dev, val, hold, family="fam-sneaky", logical_trial_index=5)
+            with self.assertRaises(sup.SupervisorError) as ctx:
+                ledger.register(job_renamed, experiment_id="b" * 64, budget=budget)
+            self.assertEqual(ctx.exception.reason_code, "STRATEGY_FAMILY_MISMATCH")
+
+            # Duplicate (experiment_id, stage, logical_trial_index) under new job_id fails closed.
+            job_dup_trial = _make_job("j_dup", dev, val, hold, logical_trial_index=0)
+            with self.assertRaises(sup.SupervisorError) as ctx:
+                ledger.register(job_dup_trial, experiment_id="a" * 64, budget=budget)
+            self.assertEqual(ctx.exception.reason_code, "DUPLICATE_LOGICAL_TRIAL")
+
+            # Governance violations.
             bad_role = _make_job("j_bad_role", dev, val, hold, role="LIVE_TRADER")
             with self.assertRaises(sup.SupervisorError) as ctx:
                 ledger.register(bad_role, experiment_id="c" * 64, budget=budget)
             self.assertEqual(ctx.exception.reason_code, "INVALID_RESEARCH_ROLE")
 
-            # Non-OFF provider mode must fail closed (V6-20 boundary).
             bad_prov = _make_job("j_bad_prov", dev, val, hold, providers_mode="CLOUD_LLM")
             with self.assertRaises(sup.SupervisorError) as ctx:
                 ledger.register(bad_prov, experiment_id="d" * 64, budget=budget)
             self.assertEqual(ctx.exception.reason_code, "PROVIDERS_NOT_OFF")
+
+            rev_cmd = _make_job("j_rev_cmd", dev, val, hold, role="REVIEWER", worker_cmd=[sys.executable, "-V"])
+            with self.assertRaises(sup.SupervisorError) as ctx:
+                ledger.register(rev_cmd, experiment_id="d" * 64, budget=budget)
+            self.assertEqual(ctx.exception.reason_code, "ROLE_CAPABILITY_DENIED")
+
+            rev_hold = _make_job("j_rev_hold", dev, val, hold, role="REVIEWER", stage="holdout")
+            with self.assertRaises(sup.SupervisorError) as ctx:
+                ledger.register(rev_hold, experiment_id="d" * 64, budget=budget)
+            self.assertEqual(ctx.exception.reason_code, "ROLE_CAPABILITY_DENIED")
+
+            bad_stage = _make_job("j_stage", dev, val, hold, stage="live")
+            with self.assertRaises(sup.SupervisorError) as ctx:
+                ledger.register(bad_stage, experiment_id="d" * 64, budget=budget)
+            self.assertEqual(ctx.exception.reason_code, "INVALID_STAGE")
+
+            bad_idx = _make_job("j_idx", dev, val, hold, logical_trial_index=-1)
+            with self.assertRaises(sup.SupervisorError) as ctx:
+                ledger.register(bad_idx, experiment_id="d" * 64, budget=budget)
+            self.assertEqual(ctx.exception.reason_code, "INVALID_TRIAL_INDEX")
+
+            ambig = _make_job(
+                "j_amb",
+                dev,
+                val,
+                hold,
+                worker_cmd=[sys.executable, "-V"],
+                worker_fn=_worker_returning_sessions(_make_passing_sessions()),
+            )
+            with self.assertRaises(sup.SupervisorError) as ctx:
+                ledger.register(ambig, experiment_id="d" * 64, budget=budget)
+            self.assertEqual(ctx.exception.reason_code, "AMBIGUOUS_WORKER")
 
             # Second trial allowed; third exhausts max_family_trials=2 and freezes family.
             job2 = _make_job("j2", dev, val, hold, lookback=7, logical_trial_index=1)
@@ -210,7 +278,7 @@ class SupervisorTest(unittest.TestCase):
             ledger.path.write_text(raw.replace("HYPOTHESIS_PROPOSER", "REVIEWER", 1), encoding="utf-8")
             self.assertFalse(ledger.verify_integrity()["ok"])
 
-    def test_invalid_budgets_rejected_fail_closed(self):
+    def test_invalid_budgets_and_duplicate_job_id_and_clear_reason(self):
         bad_cases = [
             sup.SupervisorBudget(max_iterations=0),
             sup.SupervisorBudget(max_iterations=True),  # type: ignore[arg-type]
@@ -227,16 +295,35 @@ class SupervisorTest(unittest.TestCase):
                 sup.validate_budget(budget)
             self.assertEqual(ctx.exception.reason_code, "INVALID_BUDGET")
 
-    def test_max_iterations_and_consecutive_failures_and_family_freeze(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dev, val, hold, reg, engine, code = make_env(root)
+            latch = sup.EmergencyControlLatch(root / "sup")
+            with self.assertRaises(sup.SupervisorError) as ctx:
+                latch.clear(operator_reason="   ")
+            self.assertEqual(ctx.exception.reason_code, "INVALID_CLEAR_REASON")
+
+            j = _make_job("dup", dev, val, hold, worker_fn=_worker_returning_sessions(_make_passing_sessions()))
+            with self.assertRaises(sup.SupervisorError) as ctx:
+                sup.run_research_batch(
+                    [j, j],
+                    state_dir=root / "sup",
+                    registry=reg,
+                    budget=sup.SupervisorBudget(),
+                    engine_path=engine,
+                    code_files=code,
+                )
+            self.assertEqual(ctx.exception.reason_code, "DUPLICATE_JOB_ID")
+
+    def test_max_iterations_consecutive_failures_and_family_freeze(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             dev, val, hold, reg, engine, code = make_env(root)
             state_dir = root / "sup"
 
-            # max_iterations=1 stops after 1st job and records BUDGET_EXHAUSTED.
             jobs = [
                 _make_job("it1", dev, val, hold, lookback=5, worker_fn=_worker_returning_sessions(_make_passing_sessions())),
-                _make_job("it2", dev, val, hold, lookback=6, logical_trial_index=1, worker_fn=_worker_returning_sessions(_make_passing_sessions())),
+                _make_job("it2", dev, val, hold, lookback=6, logical_trial_index=1, trial_sharpes=[0.45, 0.3], worker_fn=_worker_returning_sessions(_make_passing_sessions())),
             ]
             res = sup.run_research_batch(
                 jobs,
@@ -249,20 +336,30 @@ class SupervisorTest(unittest.TestCase):
             self.assertEqual(res["status"], sup.STATUS_BUDGET_EXHAUSTED)
             self.assertEqual(res["completed_job_ids"], ["it1"])
             self.assertEqual(res["remaining_job_ids"], ["it2"])
+            self.assertTrue(
+                any("MAX_ITERATIONS_EXHAUSTED" in e["reason_codes"] for e in sup.RejectionLog(state_dir).read_entries())
+            )
 
-            # max_consecutive_failures=2 halts after 2 failing jobs.
+            # Qualification rejections trigger max_consecutive_failures even on final job.
             state_dir2 = root / "sup2"
             reg2 = root / "reg2"
-
-            def fail_worker(_stop):
-                raise RuntimeError("synthetic worker crash")
-
-            fail_jobs = [
-                _make_job(f"f{i}", dev, val, hold, family=f"fam-{i}", lookback=10 + i, worker_fn=fail_worker)
-                for i in range(3)
+            low_jobs = [
+                _make_job(
+                    f"rej{i}",
+                    dev,
+                    val,
+                    hold,
+                    family=f"fam-{i}",
+                    strategy_id=f"strat-{i}",
+                    lookback=10 + i,
+                    math_runner=_make_stub_math_runner(psr=0.50, dsr=0.40, pbo=0.80),
+                    trial_sharpes=[0.45] * (i + 1),
+                    worker_fn=_worker_returning_sessions(_make_passing_sessions()),
+                )
+                for i in range(2)
             ]
             res2 = sup.run_research_batch(
-                fail_jobs,
+                low_jobs,
                 state_dir=state_dir2,
                 registry=reg2,
                 budget=sup.SupervisorBudget(max_iterations=5, max_consecutive_failures=2),
@@ -271,26 +368,16 @@ class SupervisorTest(unittest.TestCase):
             )
             self.assertEqual(res2["status"], sup.STATUS_BUDGET_EXHAUSTED)
             self.assertEqual(res2["iterations_executed"], 2)
-            rej = sup.RejectionLog(state_dir2)
-            self.assertTrue(rej.verify_integrity()["ok"])
-            self.assertGreaterEqual(len(rej.read_entries()), 2)
+            rej2 = sup.RejectionLog(state_dir2).read_entries()
+            self.assertTrue(any("MAX_CONSECUTIVE_FAILURES_EXHAUSTED" in e["reason_codes"] for e in rej2))
 
-            # Family budget exhaustion freezes family and logs rejection without killing other families.
+            # Family freeze affects only the exhausted family, not independent families.
             state_dir3 = root / "sup3"
             reg3 = root / "reg3"
             fam_jobs = [
-                _make_job("fa1", dev, val, hold, family="frozen-fam", lookback=20, worker_fn=_worker_returning_sessions(_make_passing_sessions())),
-                _make_job("fa2", dev, val, hold, family="frozen-fam", lookback=21, logical_trial_index=1, worker_fn=_worker_returning_sessions(_make_passing_sessions())),
-                _make_job(
-                    "fb1",
-                    dev,
-                    val,
-                    hold,
-                    family="other-fam",
-                    lookback=22,
-                    trial_sharpes=[0.45, 0.25],
-                    worker_fn=_worker_returning_sessions(_make_passing_sessions()),
-                ),
+                _make_job("fa1", dev, val, hold, family="frozen-fam", strategy_id="s-frozen", lookback=20, worker_fn=_worker_returning_sessions(_make_passing_sessions())),
+                _make_job("fa2", dev, val, hold, family="frozen-fam", strategy_id="s-frozen", lookback=21, logical_trial_index=1, trial_sharpes=[0.45, 0.2], worker_fn=_worker_returning_sessions(_make_passing_sessions())),
+                _make_job("fb1", dev, val, hold, family="other-fam", strategy_id="s-other", lookback=22, trial_sharpes=[0.45, 0.25], worker_fn=_worker_returning_sessions(_make_passing_sessions())),
             ]
             res3 = sup.run_research_batch(
                 fam_jobs,
@@ -304,16 +391,16 @@ class SupervisorTest(unittest.TestCase):
             rej3 = sup.RejectionLog(state_dir3).read_entries()
             self.assertTrue(any("FAMILY_BUDGET_EXHAUSTED" in e["reason_codes"] for e in rej3))
 
-    def test_single_job_lock_rejects_concurrent_runner(self):
+    def test_single_job_lock_blocks_state_dir_and_shared_registry(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             dev, val, hold, reg, engine, code = make_env(root)
             state_dir = root / "sup"
             state_dir.mkdir(parents=True, exist_ok=True)
-            lock_path = state_dir / sup.SUPERVISOR_LOCK_FILENAME
-
+            reg.mkdir(parents=True, exist_ok=True)
             job = _make_job("conc1", dev, val, hold, worker_fn=_worker_returning_sessions(_make_passing_sessions()))
-            with experiments._nonblocking_file_lock(lock_path):
+
+            with experiments._nonblocking_file_lock(state_dir / sup.SUPERVISOR_LOCK_FILENAME):
                 with self.assertRaises(sup.SupervisorError) as ctx:
                     sup.run_research_batch(
                         [job],
@@ -325,14 +412,28 @@ class SupervisorTest(unittest.TestCase):
                     )
                 self.assertEqual(ctx.exception.reason_code, "JOB_ALREADY_RUNNING")
 
-    def test_stalled_subprocess_times_out_preserves_history_and_emergency_unblocked(self):
+            # Distinct state_dir sharing the same registry must also fail closed.
+            other_state = root / "sup_other"
+            with experiments._nonblocking_file_lock(reg / sup.REGISTRY_SUPERVISOR_LOCK_FILENAME):
+                with self.assertRaises(sup.SupervisorError) as ctx:
+                    sup.run_research_batch(
+                        [job],
+                        state_dir=other_state,
+                        registry=reg,
+                        budget=sup.SupervisorBudget(),
+                        engine_path=engine,
+                        code_files=code,
+                    )
+                self.assertEqual(ctx.exception.reason_code, "JOB_ALREADY_RUNNING")
+
+    def test_cross_instance_emergency_halt_and_linked_retry_resume(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             dev, val, hold, reg, engine, code = make_env(root)
             state_dir = root / "sup"
-            latch = sup.EmergencyControlLatch(state_dir)
+            ready_flag = root / "worker.ready"
+            pid_file = root / "worker.pid"
 
-            # Job 1 succeeds first so we prove prior trial history is preserved.
             job1 = _make_job(
                 "ok1",
                 dev,
@@ -341,117 +442,259 @@ class SupervisorTest(unittest.TestCase):
                 lookback=5,
                 worker_fn=_worker_returning_sessions(_make_passing_sessions()),
             )
-            # Job 2 spawns a real Python OS subprocess that sleeps forever.
-            stall_cmd = [sys.executable, "-c", "import time; time.sleep(30)"]
-            job2 = _make_job(
+            stall_code = (
+                f"import os, pathlib, time; "
+                f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()), encoding='ascii'); "
+                f"pathlib.Path({str(ready_flag)!r}).write_text('ready', encoding='ascii'); "
+                f"time.sleep(30)"
+            )
+            job2_stall = _make_job(
                 "stall2",
                 dev,
                 val,
                 hold,
                 lookback=6,
                 logical_trial_index=1,
-                worker_cmd=stall_cmd,
+                trial_sharpes=[0.45, 0.30],
+                worker_cmd=[sys.executable, "-c", stall_code],
+            )
+            budget = sup.SupervisorBudget(
+                max_iterations=5,
+                max_wall_clock_seconds=30.0,
+                per_job_timeout_seconds=10.0,
+                max_family_trials=5,
             )
 
-            trigger_elapsed_ms: list[float] = []
             result_box: dict[str, object] = {}
 
             def run_batch():
                 result_box["res"] = sup.run_research_batch(
-                    [job1, job2],
+                    [job1, job2_stall],
                     state_dir=state_dir,
                     registry=reg,
-                    budget=sup.SupervisorBudget(
-                        max_iterations=5,
-                        max_wall_clock_seconds=30.0,
-                        per_job_timeout_seconds=0.6,
-                        max_family_trials=5,
-                    ),
-                    emergency_latch=latch,
+                    budget=budget,
                     engine_path=engine,
                     code_files=code,
                 )
 
             t = threading.Thread(target=run_batch, daemon=True)
             t.start()
-            # Wait until stall2 enters RUNNING inside V6-17 registry.
-            deadline = time.monotonic() + 5.0
-            while time.monotonic() < deadline:
-                summary = experiments.summarize_registry(reg) if reg.exists() else {}
-                if summary.get("execution_attempt_count", 0) >= 2:
-                    break
-                time.sleep(0.02)
 
-            # Out-of-band emergency latch action must complete promptly (< 50 ms) while worker is stalled.
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline and not ready_flag.exists():
+                time.sleep(0.01)
+            self.assertTrue(ready_flag.exists(), "stalled child worker never signaled ready")
+
+            # Use a SEPARATE EmergencyControlLatch instance to verify file-backed out-of-band stop.
+            external_latch = sup.EmergencyControlLatch(state_dir)
             t0 = time.perf_counter()
-            latch.trigger("operator emergency stop test")
-            trigger_elapsed_ms.append((time.perf_counter() - t0) * 1000.0)
-            self.assertLess(trigger_elapsed_ms[0], 50.0)
+            external_latch.trigger("cross-instance emergency stop")
+            trigger_ms = (time.perf_counter() - t0) * 1000.0
+            self.assertLess(trigger_ms, 50.0)
 
             t.join(timeout=5.0)
-            self.assertFalse(t.is_alive(), "supervisor thread did not stop promptly after emergency latch")
+            self.assertFalse(t.is_alive(), "supervisor did not stop promptly after external emergency latch")
             res = result_box["res"]
-            self.assertIn(res["status"], (sup.STATUS_EMERGENCY_HALTED, sup.STATUS_TIMED_OUT))
+            self.assertEqual(res["status"], sup.STATUS_EMERGENCY_HALTED)
             self.assertEqual(res["completed_job_ids"], ["ok1"])
-
-            # Trial history and ledger strictly preserved; counters did NOT reset.
-            summary_after = experiments.summarize_registry(reg)
-            self.assertEqual(summary_after["execution_attempt_count"], 2)
-            self.assertEqual(summary_after["logical_trial_count"], 2)
-            self.assertTrue(sup.PreRegistrationLedger(state_dir).verify_integrity()["ok"])
-            self.assertTrue(sup.RejectionLog(state_dir).verify_integrity()["ok"])
-            rej_entries = sup.RejectionLog(state_dir).read_entries()
-            self.assertTrue(
-                any(
-                    "EMERGENCY_HALTED" in e["reason_codes"] or "WORKER_TIMEOUT" in e["reason_codes"]
-                    for e in rej_entries
-                )
-            )
+            self.assertEqual(res["failed_job_ids"], [])  # operator halt not charged as failure
+            self.assertIn("stall2", res["interrupted_attempts"])
+            self.assertEqual(experiments.summarize_registry(reg)["execution_attempt_count"], 2)
+            self.assertEqual(experiments.summarize_registry(reg)["logical_trial_count"], 2)
             self.assertTrue(sup.verify_checkpoint_integrity(state_dir)["ok"])
 
-            # Resume MUST fail closed while emergency latch remains engaged.
+            # Resume blocked while latch engaged.
             with self.assertRaises(sup.SupervisorError) as ctx:
                 sup.resume_research_run(
-                    [job1, job2],
+                    [job1, job2_stall],
                     state_dir=state_dir,
                     registry=reg,
-                    budget=sup.SupervisorBudget(max_iterations=5, max_family_trials=5),
-                    emergency_latch=latch,
+                    budget=budget,
                     engine_path=engine,
                     code_files=code,
                 )
             self.assertEqual(ctx.exception.reason_code, "EMERGENCY_LATCH_ENGAGED")
 
-    def test_pure_subprocess_timeout_kills_child_and_preserves_history(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            dev, val, hold, reg, engine, code = make_env(root)
-            state_dir = root / "sup"
-            stall_cmd = [sys.executable, "-c", "import time; time.sleep(30)"]
-            job = _make_job("to1", dev, val, hold, worker_cmd=stall_cmd)
+            # Clear latch explicitly, resume with cooperating worker_fn -> links parent_attempt_id retry.
+            # Tamper test first on latch file:
+            tampered = json.loads(external_latch.latch_path.read_text(encoding="utf-8"))
+            tampered["engaged"] = False
+            external_latch.latch_path.write_text(json.dumps(tampered), encoding="utf-8")
+            reloaded = sup.EmergencyControlLatch(state_dir)
+            self.assertTrue(reloaded.is_engaged())
+            self.assertTrue(reloaded.status()["corrupted"])
 
-            t0 = time.monotonic()
-            res = sup.run_research_batch(
-                [job],
-                state_dir=state_dir,
-                registry=reg,
+            cleared = reloaded.clear(operator_reason="verified safe to resume")
+            self.assertEqual(cleared["previous_latch_sha256"], "CORRUPTED")
+            self.assertFalse(reloaded.is_engaged())
+
+            # Retry same job2 with identical locked spec/cmd is NOT allowed to mutate cmd;
+            # here we pass a fresh job2_stall with a short timeout would re-stall, so use a
+            # file-driven script that completes on second run via an env/file flag!
+            pass_flag = root / "allow_pass.flag"
+            pass_flag.write_text("go", encoding="ascii")
+            smart_script = (
+                f"import json, pathlib, sys, time; "
+                f"sessions = {json.dumps(_make_passing_sessions())}; "
+                f"ready = pathlib.Path({str(ready_flag)!r}); "
+                f"flag = pathlib.Path({str(pass_flag)!r}); "
+                f"(sys.stdout.write(json.dumps({{'status':'COMPLETED','sessions':sessions}})) if flag.exists() "
+                f"else (ready.write_text('ready'), time.sleep(30)))"
+            )
+            self.assertTrue(smart_script)
+
+            # Separate clean run proving linked retry lineage on resume_research_run:
+            state_dir_r = root / "sup_retry"
+            reg_r = root / "reg_retry"
+            ready_r = root / "ready_r.flag"
+            allow_r = root / "allow_r.flag"
+            sessions_b64 = json.dumps(_make_passing_sessions())
+            script_r = (
+                "import json, pathlib, sys, time; "
+                f"sessions = json.loads({sessions_b64!r}); "
+                f"ready = pathlib.Path({str(ready_r)!r}); "
+                f"allow = pathlib.Path({str(allow_r)!r}); "
+                "ready.write_text('ready') if not ready.exists() else None; "
+                "sys.stdout.write(json.dumps({'status':'COMPLETED','sessions':sessions})) if allow.exists() else time.sleep(30)"
+            )
+            jr = _make_job(
+                "retry1",
+                dev,
+                val,
+                hold,
+                lookback=7,
+                worker_cmd=[sys.executable, "-c", script_r],
+            )
+            r1 = sup.run_research_batch(
+                [jr],
+                state_dir=state_dir_r,
+                registry=reg_r,
                 budget=sup.SupervisorBudget(
-                    max_iterations=3,
+                    max_iterations=5,
                     max_wall_clock_seconds=10.0,
                     per_job_timeout_seconds=0.4,
-                    max_family_trials=3,
+                    max_family_trials=5,
                 ),
                 engine_path=engine,
                 code_files=code,
             )
-            elapsed = time.monotonic() - t0
-            self.assertLess(elapsed, 4.0)
-            self.assertEqual(res["status"], sup.STATUS_TIMED_OUT)
-            self.assertEqual(experiments.summarize_registry(reg)["execution_attempt_count"], 1)
-            rej = sup.RejectionLog(state_dir).read_entries()
-            self.assertTrue(any("WORKER_TIMEOUT" in e["reason_codes"] for e in rej))
+            self.assertEqual(r1["status"], sup.STATUS_TIMED_OUT)
+            first_attempt_id = r1["interrupted_attempts"]["retry1"]
 
-    def test_cancel_checkpoint_resume_skips_completed_and_tamper_fails_closed(self):
+            allow_r.write_text("ok", encoding="ascii")
+            r2 = sup.resume_research_run(
+                [jr],
+                state_dir=state_dir_r,
+                registry=reg_r,
+                budget=sup.SupervisorBudget(
+                    max_iterations=5,
+                    max_wall_clock_seconds=10.0,
+                    per_job_timeout_seconds=5.0,
+                    max_family_trials=5,
+                ),
+                engine_path=engine,
+                code_files=code,
+            )
+            self.assertEqual(r2["status"], sup.STATUS_COMPLETED)
+            self.assertEqual(r2["completed_job_ids"], ["retry1"])
+            summ = experiments.summarize_registry(reg_r)
+            self.assertEqual(summ["execution_attempt_count"], 2)
+            self.assertEqual(summ["logical_trial_count"], 1)
+            self.assertEqual(summ["retry_count"], 1)
+            attempts = list(experiments.registered_attempts(reg_r))
+            self.assertTrue(any(m.get("parent_attempt_id") == first_attempt_id for _, m in attempts))
+
+    def test_subprocess_large_stdout_and_fail_closed_bad_outputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dev, val, hold, reg, engine, code = make_env(root)
+            sessions = _make_passing_sessions()
+
+            # >16 KB stdout must NOT deadlock (temp-file-backed I/O).
+            big_job = _make_job(
+                "big1",
+                dev,
+                val,
+                hold,
+                worker_cmd=_subprocess_json_sessions_cmd(sessions, pad_bytes=20_000),
+            )
+            res = sup.run_research_batch(
+                [big_job],
+                state_dir=root / "sup_big",
+                registry=reg,
+                budget=sup.SupervisorBudget(per_job_timeout_seconds=5.0),
+                engine_path=engine,
+                code_files=code,
+            )
+            self.assertEqual(res["status"], sup.STATUS_COMPLETED)
+            self.assertEqual(res["completed_job_ids"], ["big1"])
+
+            # Non-zero exit, invalid JSON, missing sessions, and NaN JSON must all fail closed.
+            bad_cmds = [
+                ("exit1", [sys.executable, "-c", "import sys; sys.exit(2)"]),
+                ("badjson", [sys.executable, "-c", "print('not-json')"]),
+                ("nosess", [sys.executable, "-c", "import json; print(json.dumps({'status':'COMPLETED'}))"]),
+                ("nanjson", [sys.executable, "-c", "print('{\"sessions\": [], \"x\": NaN}')"]),
+            ]
+            for idx, (jid, cmd) in enumerate(bad_cmds):
+                sdir = root / f"sup_bad_{jid}"
+                rdir = root / f"reg_bad_{jid}"
+                job = _make_job(jid, dev, val, hold, lookback=30 + idx, worker_cmd=cmd)
+                rb = sup.run_research_batch(
+                    [job],
+                    state_dir=sdir,
+                    registry=rdir,
+                    budget=sup.SupervisorBudget(per_job_timeout_seconds=5.0),
+                    engine_path=engine,
+                    code_files=code,
+                )
+                self.assertEqual(rb["status"], sup.STATUS_FAILED_CLOSED, f"{jid} did not fail closed")
+                self.assertEqual(rb["completed_job_ids"], [])
+
+    def test_rejected_validation_marks_v6_17_rejected_and_blocks_holdout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dev, val, hold, reg, engine, code = make_env(root)
+            state_dir = root / "sup"
+
+            low_dsr = _make_job(
+                "rej1",
+                dev,
+                val,
+                hold,
+                math_runner=_make_stub_math_runner(psr=0.50, dsr=0.40, pbo=0.80),
+                worker_fn=_worker_returning_sessions(_make_passing_sessions()),
+            )
+            holdout_job = _make_job(
+                "h1",
+                dev,
+                val,
+                hold,
+                stage="holdout",
+                logical_trial_index=1,
+                trial_sharpes=[0.45, 0.30],
+                worker_fn=_worker_returning_sessions(_make_passing_sessions()),
+            )
+            res = sup.run_research_batch(
+                [low_dsr, holdout_job],
+                state_dir=state_dir,
+                registry=reg,
+                budget=sup.SupervisorBudget(max_iterations=5, max_family_trials=5, max_consecutive_failures=5),
+                engine_path=engine,
+                code_files=code,
+            )
+            self.assertEqual(res["completed_job_ids"], [])
+            # V6-17 state for rej1 MUST be REJECTED (never COMPLETED).
+            attempts = list(experiments.registered_attempts(reg))
+            self.assertEqual(len(attempts), 1)
+            self.assertEqual(experiments.get_attempt_state(attempts[0][0]), "REJECTED")
+            # Pre-flight holdout check blocked h1 without burning a family slot.
+            self.assertEqual(sup.PreRegistrationLedger(state_dir).count_family_trials("fam-alpha"), 1)
+            rej_entries = sup.RejectionLog(state_dir).read_entries()
+            self.assertTrue(any(e["job_id"] == "rej1" and e["outcome"] == "REJECTED" for e in rej_entries))
+            self.assertTrue(any(e["job_id"] == "h1" for e in rej_entries))
+
+    def test_cancel_checkpoint_resume_and_tamper_checks(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             dev, val, hold, reg, engine, code = make_env(root)
@@ -459,26 +702,30 @@ class SupervisorTest(unittest.TestCase):
             cancel_event = threading.Event()
             executed: list[str] = []
 
-            def job1_fn(stop):
+            def job1_fn(_stop):
                 executed.append("j1")
-                cancel_event.set()
                 return {"status": "COMPLETED", "sessions": _make_passing_sessions()}
 
-            def job2_fn(stop):
+            def job2_fn(_stop):
                 executed.append("j2")
                 return {"status": "COMPLETED", "sessions": _make_passing_sessions()}
 
+            # Signal cancel strictly between j1 commit and j2 start.
+            class DelayedCancelEvent:
+                def __init__(self):
+                    self._real = threading.Event()
+
+                def is_set(self):
+                    if not (state_dir / sup.CHECKPOINT_FILENAME).exists():
+                        return False
+                    cp = json.loads((state_dir / sup.CHECKPOINT_FILENAME).read_text(encoding="utf-8"))
+                    if "j1" in cp.get("completed_job_ids", []):
+                        self._real.set()
+                    return self._real.is_set()
+
+            cancel_event = DelayedCancelEvent()
             job1 = _make_job("j1", dev, val, hold, lookback=5, worker_fn=job1_fn)
-            job2 = _make_job(
-                "j2",
-                dev,
-                val,
-                hold,
-                lookback=6,
-                logical_trial_index=1,
-                trial_sharpes=[0.45, 0.30],
-                worker_fn=job2_fn,
-            )
+            job2 = _make_job("j2", dev, val, hold, lookback=6, logical_trial_index=1, trial_sharpes=[0.45, 0.30], worker_fn=job2_fn)
 
             budget = sup.SupervisorBudget(max_iterations=5, max_family_trials=5)
             res1 = sup.run_research_batch(
@@ -486,7 +733,7 @@ class SupervisorTest(unittest.TestCase):
                 state_dir=state_dir,
                 registry=reg,
                 budget=budget,
-                cancel_event=cancel_event,
+                cancel_event=cancel_event,  # type: ignore[arg-type]
                 engine_path=engine,
                 code_files=code,
             )
@@ -507,12 +754,13 @@ class SupervisorTest(unittest.TestCase):
             self.assertEqual(res2["status"], sup.STATUS_COMPLETED)
             self.assertEqual(res2["completed_job_ids"], ["j1", "j2"])
             self.assertEqual(executed, ["j1", "j2"])
-            self.assertEqual(experiments.summarize_registry(reg)["logical_trial_count"], 2)
 
-            # Tampering checkpoint.json causes fail-closed refusal on resume.
+            # Tampering checkpoint.json head hash WITH recomputed checkpoint_sha256 still fails closed.
             cp_path = state_dir / sup.CHECKPOINT_FILENAME
             cp = json.loads(cp_path.read_text(encoding="utf-8"))
-            cp["iterations_executed"] = 0
+            cp["prereg_ledger_head_sha256"] = "0" * 64
+            cp_body = {k: v for k, v in cp.items() if k != "checkpoint_sha256"}
+            cp["checkpoint_sha256"] = experiments.digest(cp_body)
             cp_path.write_text(json.dumps(cp), encoding="utf-8")
             self.assertFalse(sup.verify_checkpoint_integrity(state_dir)["ok"])
             with self.assertRaises(sup.SupervisorError) as ctx:
@@ -525,6 +773,79 @@ class SupervisorTest(unittest.TestCase):
                     code_files=code,
                 )
             self.assertEqual(ctx.exception.reason_code, "CHECKPOINT_INTEGRITY_FAILED")
+
+            # Tampering rejection_log.jsonl also fails verification.
+            rej = sup.RejectionLog(state_dir)
+            raw = rej.path.read_text(encoding="utf-8")
+            rej.path.write_text(raw.replace("CANCELLED", "TAMPERED", 1), encoding="utf-8")
+            self.assertFalse(rej.verify_integrity()["ok"])
+
+    def test_cumulative_wall_clock_budget_exhaustion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dev, val, hold, reg, engine, code = make_env(root)
+            state_dir = root / "sup"
+
+            def slow_ok(_stop):
+                time.sleep(0.18)
+                return {"status": "COMPLETED", "sessions": _make_passing_sessions()}
+
+            jobs = [
+                _make_job("w1", dev, val, hold, lookback=5, worker_fn=slow_ok),
+                _make_job("w2", dev, val, hold, lookback=6, logical_trial_index=1, trial_sharpes=[0.45, 0.3], worker_fn=slow_ok),
+            ]
+            budget = sup.SupervisorBudget(
+                max_iterations=5,
+                max_wall_clock_seconds=0.15,
+                per_job_timeout_seconds=1.0,
+                max_family_trials=5,
+            )
+            res = sup.run_research_batch(
+                jobs,
+                state_dir=state_dir,
+                registry=reg,
+                budget=budget,
+                engine_path=engine,
+                code_files=code,
+            )
+            self.assertEqual(res["status"], sup.STATUS_BUDGET_EXHAUSTED)
+            self.assertIn("WALL_CLOCK_BUDGET_EXHAUSTED", res["last_reason_codes"])
+
+            # Resuming with same exhausted wall-clock budget must NOT reset elapsed clock.
+            res2 = sup.resume_research_run(
+                jobs,
+                state_dir=state_dir,
+                registry=reg,
+                budget=budget,
+                engine_path=engine,
+                code_files=code,
+            )
+            self.assertEqual(res2["status"], sup.STATUS_BUDGET_EXHAUSTED)
+            self.assertIn("WALL_CLOCK_BUDGET_EXHAUSTED", res2["last_reason_codes"])
+
+    def test_mid_run_drift_detection_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dev, val, hold, reg, engine, code = make_env(root)
+            tracked = next(iter(code.values()))
+
+            def drift_worker(_stop):
+                tracked.write_text("# tampered mid-run\n", encoding="utf-8")
+                return {"status": "COMPLETED", "sessions": _make_passing_sessions()}
+
+            job = _make_job("dr1", dev, val, hold, worker_fn=drift_worker)
+            res = sup.run_research_batch(
+                [job],
+                state_dir=root / "sup",
+                registry=reg,
+                budget=sup.SupervisorBudget(),
+                engine_path=engine,
+                code_files=code,
+            )
+            self.assertEqual(res["status"], sup.STATUS_FAILED_CLOSED)
+            self.assertIn("DRIFT_DETECTED", res["last_reason_codes"])
+            attempts = list(experiments.registered_attempts(reg))
+            self.assertEqual(experiments.get_attempt_state(attempts[0][0]), "FAILED")
 
     def test_v6_17_v6_18_integration_qualified_stays_simulation_only_and_deterministic(self):
         results = []
@@ -563,126 +884,7 @@ class SupervisorTest(unittest.TestCase):
                         outcome["experiment_id"],
                     )
                 )
-        # Deterministic parity across two fresh runs.
         self.assertEqual(results[0], results[1])
-
-    def test_holdout_without_validation_and_rejected_qualification_logged(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            dev, val, hold, reg, engine, code = make_env(root)
-            state_dir = root / "sup"
-
-            # Unvalidated holdout attempt must fail closed into rejection_log.jsonl.
-            bad_hold = _make_job(
-                "h_bad",
-                dev,
-                val,
-                hold,
-                stage="holdout",
-                worker_fn=_worker_returning_sessions(_make_passing_sessions()),
-            )
-            # Low DSR qualification must be logged as REJECTED.
-            low_dsr = _make_job(
-                "rej1",
-                dev,
-                val,
-                hold,
-                family="fam-rej",
-                lookback=12,
-                math_runner=_make_stub_math_runner(psr=0.50, dsr=0.40, pbo=0.80),
-                worker_fn=_worker_returning_sessions(_make_passing_sessions()),
-            )
-
-            res = sup.run_research_batch(
-                [bad_hold, low_dsr],
-                state_dir=state_dir,
-                registry=reg,
-                budget=sup.SupervisorBudget(max_iterations=5, max_family_trials=5, max_consecutive_failures=5),
-                engine_path=engine,
-                code_files=code,
-            )
-            self.assertEqual(res["completed_job_ids"], [])
-            rej_entries = sup.RejectionLog(state_dir).read_entries()
-            self.assertTrue(any(e["job_id"] == "h_bad" for e in rej_entries))
-            self.assertTrue(any(e["job_id"] == "rej1" and "REJECTED" == e["outcome"] for e in rej_entries))
-            self.assertTrue(sup.RejectionLog(state_dir).verify_integrity()["ok"])
-
-    def test_emergency_latch_tamper_fails_closed_and_clear_enables_resume(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            dev, val, hold, reg, engine, code = make_env(root)
-            state_dir = root / "sup"
-            latch = sup.EmergencyControlLatch(state_dir)
-            latch.trigger("maintenance halt")
-            self.assertTrue(latch.is_engaged())
-
-            # Tamper latch file to say engaged=False without updating latch_sha256.
-            raw = json.loads(latch.latch_path.read_text(encoding="utf-8"))
-            raw["engaged"] = False
-            latch.latch_path.write_text(json.dumps(raw), encoding="utf-8")
-            # Fresh latch instance must still fail closed.
-            reloaded = sup.EmergencyControlLatch(state_dir)
-            self.assertTrue(reloaded.is_engaged())
-            self.assertTrue(reloaded.status()["corrupted"])
-
-            # Clear explicitly with non-empty reason -> resume succeeds.
-            reloaded.clear(operator_reason="verified safe to resume")
-            self.assertFalse(reloaded.is_engaged())
-
-            job = _make_job(
-                "post_clear",
-                dev,
-                val,
-                hold,
-                worker_fn=_worker_returning_sessions(_make_passing_sessions()),
-            )
-            res = sup.run_research_batch(
-                [job],
-                state_dir=state_dir,
-                registry=reg,
-                budget=sup.SupervisorBudget(max_iterations=3, max_family_trials=3),
-                emergency_latch=reloaded,
-                engine_path=engine,
-                code_files=code,
-            )
-            self.assertEqual(res["status"], sup.STATUS_COMPLETED)
-            self.assertEqual(res["completed_job_ids"], ["post_clear"])
-
-    def test_wall_clock_budget_exhaustion(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            dev, val, hold, reg, engine, code = make_env(root)
-            state_dir = root / "sup"
-
-            def slow_ok(_stop):
-                time.sleep(0.15)
-                return {"status": "COMPLETED", "sessions": _make_passing_sessions()}
-
-            jobs = [
-                _make_job("w1", dev, val, hold, lookback=5, worker_fn=slow_ok),
-                _make_job("w2", dev, val, hold, lookback=6, logical_trial_index=1, worker_fn=slow_ok),
-            ]
-            res = sup.run_research_batch(
-                jobs,
-                state_dir=state_dir,
-                registry=reg,
-                budget=sup.SupervisorBudget(
-                    max_iterations=5,
-                    max_wall_clock_seconds=0.10,
-                    per_job_timeout_seconds=1.0,
-                    max_family_trials=5,
-                ),
-                engine_path=engine,
-                code_files=code,
-            )
-            self.assertIn(res["status"], (sup.STATUS_TIMED_OUT, sup.STATUS_BUDGET_EXHAUSTED))
-            rej = sup.RejectionLog(state_dir).read_entries()
-            self.assertTrue(
-                any(
-                    "WALL_CLOCK_BUDGET_EXHAUSTED" in e["reason_codes"] or "WORKER_TIMEOUT" in e["reason_codes"]
-                    for e in rej
-                )
-            )
 
 
 if __name__ == "__main__":

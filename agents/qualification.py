@@ -422,17 +422,25 @@ def run_math_eval_batch(
     commands: Sequence[str],
     *,
     executable: Path | None = None,
+    timeout_seconds: float | None = None,
 ) -> list[dict[str, object]]:
     """Invoke compiled Rust `agents.exe --math-eval` once for a batch of commands."""
     if not commands:
         return []
+    effective_timeout = float(MATH_EVAL_TIMEOUT_SECONDS)
+    if timeout_seconds is not None:
+        require(
+            _is_finite_number(timeout_seconds) and float(timeout_seconds) > 0.0,
+            f"invalid math-eval timeout_seconds: {timeout_seconds!r}",
+        )
+        effective_timeout = min(float(timeout_seconds), float(MATH_EVAL_TIMEOUT_SECONDS))
     binary = Path(executable) if executable is not None else prebuilt_agent()
     proc = subprocess.run(
         [str(binary), "--math-eval"],
         input="\n".join(commands) + "\n",
         text=True,
         capture_output=True,
-        timeout=MATH_EVAL_TIMEOUT_SECONDS,
+        timeout=effective_timeout,
         check=True,
     )
     lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
@@ -690,12 +698,16 @@ def qualify_experiment(
     engine_path: Path | None = None,
     code_files: dict[str, Path] | None = None,
     math_runner: Callable[[list[str]], list[dict[str, object]]] | None = None,
+    allow_precommit_running: bool = False,
+    math_timeout_seconds: float | None = None,
 ) -> dict[str, object]:
     """Evaluate a V6-17 schema v2 experiment against preregistered criteria (fail-closed)."""
     attempt_path = Path(attempt_path)
     registry = Path(registry).resolve()
     runner = math_runner if math_runner is not None else (
-        lambda cmds: run_math_eval_batch(cmds, executable=engine_path)
+        lambda cmds: run_math_eval_batch(
+            cmds, executable=engine_path, timeout_seconds=math_timeout_seconds
+        )
     )
 
     invalid_checks: list[str] = []
@@ -734,8 +746,10 @@ def qualify_experiment(
     )
     if not integrity["ok"] or integrity["status"] != "VALID":
         invalid_checks.append(f"INTEGRITY_{integrity['status']}:{','.join(integrity['issues'])}")
-    elif integrity.get("state") != "COMPLETED":
-        invalid_checks.append(f"ATTEMPT_NOT_COMPLETED:{integrity.get('state')}")
+    else:
+        allowed_states = ("COMPLETED", "RUNNING") if allow_precommit_running else ("COMPLETED",)
+        if integrity.get("state") not in allowed_states:
+            invalid_checks.append(f"ATTEMPT_NOT_COMPLETED:{integrity.get('state')}")
 
     if receipt is not None and not invalid_checks:
         invalid_checks.extend(_reconcile_sessions_with_log(attempt_path, sessions))
