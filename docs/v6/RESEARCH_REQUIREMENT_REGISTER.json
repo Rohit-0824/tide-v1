@@ -84,8 +84,8 @@
       "mission": "V6-16",
       "resource_implications": "Low (CPU-only)",
       "decision": "ADOPT",
-      "implementation_status": "PARTIAL_V6_16_SLICES1_AND_2_PRIMITIVES_MERGED",
-      "evidence_ref": "PR #36 (ba6b308d) + PR #40 @ 118020f6 -> main ab9de729 (runs 51815916412, 51815922213; 85/85 unique tests; Goldfish 4b7458ef CLEAN); qualification gate integration pending in V6-18"
+      "implementation_status": "PARTIAL_V6_16_MIN_DEPS_AND_V6_18_GATES_MERGED",
+      "evidence_ref": "PR #36 (ba6b308d) + PR #40 (ab9de729, 10 pure-std primitives) + PR #42 @ acb4de04 -> main b1cd20e4 (runs 51828789948/51828795542; 98/98 unique tests; Goldfish 129918ac CLEAN); pure-Rust qualification gates & real NSE data remain open"
     },
     {
       "id": "DR05",
@@ -123,7 +123,9 @@
       "acceptance_criteria": "Overfitted synthetic strategies automatically rejected with reason codes.",
       "mission": "V6-18",
       "resource_implications": "Low-Medium (bounded compute)",
-      "decision": "ADOPT"
+      "decision": "ADOPT",
+      "implementation_status": "PARTIAL_V6_18_MERGED_STEP_SPA_THRESHOLDOUT_DEFERRED",
+      "evidence_ref": "PR #42 @ acb4de04 -> main b1cd20e4 (runs 51828789948/51828795542; 98/98 unique tests; Goldfish 129918ac CLEAN): Purged K-Fold, lazy bounded CPCV, PBO integration, leakage guards, and single-touch holdout protection merged in agents/qualification.py; Hansen Step-SPA & Thresholdout deferred"
     },
     {
       "id": "DR07",
@@ -840,7 +842,9 @@
       "known_risks": "Hidden trial leakage if manual runs bypass registry; slow convergence under strict budgets",
       "unresolved_questions": "Calibrate optimal quarterly trial budget per strategy family empirically.",
       "mission": "V6-44",
-      "decision": "ADAPT"
+      "decision": "ADAPT",
+      "implementation_status": "PARTIAL_V6_17_V6_18_CONTROLS_MERGED",
+      "evidence_ref": "PR #38 (0235887a) + PR #42 (b1cd20e4): immutable registry, leakage checks, single-touch holdout & fail-closed qualification merged; BARL/DSL/quarterly budgets/V6-19/V6-44 open"
     },
     {
       "id": "DR46",
@@ -1081,7 +1085,9 @@
       "known_risks": "No model guarantees future profitability; regime shifts & crowding erode historical edges",
       "unresolved_questions": "Validate actual realized slippage vs modeled slippage in Indian mid-cap equities.",
       "mission": "V6-44, V6-45",
-      "decision": "ADAPT"
+      "decision": "ADAPT",
+      "implementation_status": "PARTIAL_V6_14_V6_18_COST_SENSITIVITY_MERGED",
+      "evidence_ref": "PR #32 (9b5051fc) + PR #42 (b1cd20e4): BASELINE/CONSERVATIVE/STRESSED cost sensitivity & 2x shock merged; empirical NSE mid-cap slippage calibration & V6-44/V6-45 open"
     },
     {
       "id": "DR56",
@@ -2063,8 +2069,8 @@
       "mission": "V6-16, V6-17, V6-18, V6-44",
       "resource_implications": "Free-tier \u20b90 baseline; 8 GB Windows RAM ceiling.",
       "decision": "ADAPT_INTO_EXISTING_BASELINE",
-      "implementation_status": "PARTIAL_V6_16_MIN_DEPS_AND_V6_17_MERGED",
-      "evidence_ref": "PR #36 (ba6b308d) + PR #38 (0235887a) + PR #40 (ab9de729); V6-18 and V6-44 remain open"
+      "implementation_status": "PARTIAL_V6_16_MIN_DEPS_V6_17_V6_18_MERGED",
+      "evidence_ref": "PR #36 (ba6b308d) + PR #38 (0235887a) + PR #40 (ab9de729) + PR #42 (b1cd20e4); V6-44, DuckDB/Polars, and PIT ISIN universe remain open"
     },
     {
       "id": "DR102",

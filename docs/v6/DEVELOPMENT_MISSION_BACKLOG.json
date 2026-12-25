@@ -1,8 +1,8 @@
 {
   "schema": 2,
   "program": "TIDE_V6",
-  "updated": "2026-12-25",
-  "baseline_main": "ab9de729ba5692b14c0c4e6b19720d6ace1e5e60",
+  "updated": "2026-12-26",
+  "baseline_main": "b1cd20e43b9ce34cb4e68b564e1631ce2e99a11e",
   "active_branch": "main",
   "missions": [
     {
@@ -386,7 +386,7 @@
       "id": "V6-18",
       "wave": "D",
       "title": "Statistical strategy validation",
-      "stage": "NEXT_UNBLOCKED",
+      "stage": "CLOUD_VERIFIED_MERGED",
       "depends_on": [
         "V6-17"
       ],
@@ -400,17 +400,19 @@
         "DR29"
       ],
       "owner_zone": "F",
-      "notes": "Next unblocked mission. Integrate V6-17 schema v2 registry, V6-16 Slice 2 statistical primitives via batched agents.exe --math-eval, and V6-14 calibration profiles/2x cost shock into agents/qualification.py + agents/evaluate.py with rolling/expanding walk-forward, Purged K-Fold, CPCV, leakage prevention, and fail-closed QUALIFIED/REJECTED/INSUFFICIENT_EVIDENCE/INVALID_EXPERIMENT outcomes.",
+      "notes": "PR #42 merged at b1cd20e4 (head acb4de04, TDD RED 11/12 behavioral NotImplementedError, Python 51828789948 46/46 + Rust 51828795542 52/52 + desktop builds PASSED = 98/98 unique tests, ruff clean, check-arch-dag PASSED, gitleaks 0 leaks, Goldfish 129918ac R1-R3 CLEAN w/ 1 non-blocking test NIT r_unflat). Implements rolling/expanding walk-forward, Purged K-Fold, lazy bounded CPCV, feature/label/warmup/preprocessing/param-selection leakage guards, single-touch holdout protection, V6-17 schema v2 integrity & session-log reconciliation, batched agents.exe --math-eval, V6-14 calibration/2x cost shock, fail-closed INVALID_EXPERIMENT/INSUFFICIENT_EVIDENCE/REJECTED/QUALIFIED outcomes, SIMULATION_ONLY isolation. Hansen Step-SPA, Thresholdout, and V6-44 remain deferred.",
       "depends_on_satisfied_by": [
         "V6-17 (PR #38 merged at 0235887a)",
         "V6-16 (Slices 1 & 2 minimum deps via PR #36 ba6b308d & PR #40 ab9de729)"
-      ]
+      ],
+      "implementation_status": "MERGED_TO_MAIN",
+      "cloud_verification": "PASS (Python 51828789948 46/46 + Rust 51828795542 52/52 + builds PASSED = 98/98 unique tests on acb4de04 -> main b1cd20e4; Goldfish 129918ac CLEAN)"
     },
     {
       "id": "V6-19",
       "wave": "D",
       "title": "Autonomous research supervisor",
-      "stage": "PLANNED",
+      "stage": "NEXT_UNBLOCKED",
       "depends_on": [
         "V6-18"
       ],
@@ -423,7 +425,10 @@
         "DR29"
       ],
       "owner_zone": "F",
-      "notes": "Bounded PreRegistrationLedger, iteration/time limits, fail-closed rejections."
+      "notes": "Bounded PreRegistrationLedger, iteration/time limits, fail-closed rejections.",
+      "depends_on_satisfied_by": [
+        "V6-18 (PR #42 merged at b1cd20e43b9ce34cb4e68b564e1631ce2e99a11e)"
+      ]
     },
     {
       "id": "V6-20",
@@ -1183,5 +1188,5 @@
       ]
     }
   },
-  "baseline_revision": "ab9de729ba5692b14c0c4e6b19720d6ace1e5e60"
+  "baseline_revision": "b1cd20e43b9ce34cb4e68b564e1631ce2e99a11e"
 }

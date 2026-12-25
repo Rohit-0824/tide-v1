@@ -1,8 +1,8 @@
 {
   "mission": "TIDE_MASTER_V6",
-  "updated": "2026-12-25",
-  "revision": "ab9de729ba5692b14c0c4e6b19720d6ace1e5e60",
-  "working_tree": "V6_16_SLICE2_MERGED_SYNCED (PR #40 merged at ab9de729; 85/85 unique tests: tide-lab 52 + agents Python 33 + builds green; Goldfish 4b7458ef CLEAN; V6-16 stays PARTIAL; next: V6-18 Statistical Qualification)",
+  "updated": "2026-12-26",
+  "revision": "b1cd20e43b9ce34cb4e68b564e1631ce2e99a11e",
+  "working_tree": "V6_18_MERGED_SYNCED (PR #42 merged at b1cd20e4; 98/98 unique tests: tide-lab 52 + agents Python 46 + builds green; Goldfish 129918ac CLEAN w/ 1 non-blocking test NIT; V6-16 stays PARTIAL; next: V6-19 Autonomous research supervisor)",
   "commander_model": "Antigravity Commander (Gemini Neon High)",
   "worker_receipts": [
     {
@@ -425,8 +425,8 @@
       "owner": "Commander; strategy_review read-only completed",
       "resources": "cloud Windows GNU + Python 3.11; eligible real data still absent",
       "acceptance": "Frozen strategies, four policies, stresses, complete metrics and mean daily net interval",
-      "verification": "PR #40 runs 51815916412 (tide-lab 52/52 + builds) & 51815922213 (Python agents 33/33; 85/85 unique tests on 118020f6 -> main ab9de729); PR #38 run 51811270811 (77/77 -> main 0235887a); PR #36 runs 51802142462/51802158197 (54/54 -> main ba6b308d); PR #34 runs 51551735707/51552630867 (45/45 -> main 18403f31)",
-      "evidence": "CLOUD_VERIFIED_INFRA (PR #40 V6-16 Slice 2 @ 118020f6 -> main ab9de729, runs 51815916412/51815922213, TDD RED 51815033605, Goldfish 4b7458ef CLEAN; PR #38 V6-17 @ 16442b77 -> main 0235887a; PR #36 V6-16 Slice 1 -> main ba6b308d; PR #34 V6-15 -> main 18403f31): 10 pure-std statistical primitives verified. V6-18 qualification orchestration remains next; market strategy qualification remains UNQUALIFIED.",
+      "verification": "PR #42 runs 51828789948 (Python agents 46/46) & 51828795542 (tide-lab 52/52 + builds; 98/98 unique tests on acb4de04 -> main b1cd20e4); PR #40 runs 51815916412/51815922213 (85/85 -> main ab9de729); PR #38 run 51811270811 (77/77 -> main 0235887a); PR #36 runs 51802142462/51802158197 (54/54 -> main ba6b308d); PR #34 runs 51551735707/51552630867 (45/45 -> main 18403f31)",
+      "evidence": "CLOUD_VERIFIED_INFRA (PR #42 V6-18 @ acb4de04 -> main b1cd20e4, Goldfish 129918ac CLEAN; PR #40 V6-16 Slice 2 -> main ab9de729; PR #38 V6-17 -> main 0235887a; PR #36 V6-16 Slice 1 -> main ba6b308d; PR #34 V6-15 -> main 18403f31): qualification orchestration + 10 pure-std statistical primitives verified. Market strategy qualification remains UNQUALIFIED (no eligible real NSE dataset).",
       "next": "Retain UNQUALIFIED until eligible real NSE dataset is supplied."
     },
     {
@@ -440,9 +440,9 @@
       "owner": "Commander",
       "resources": "guarded Rust/local Python; offline approved datasets",
       "acceptance": "Approved strategy automation reproducible, no external paid service, fail-closed if unqualified",
-      "verification": "guarded lab agents and strategy integration; frozen candidate/holdout tests",
-      "evidence": "historical agents evaluator and experiment receipts; no current production automation qualification",
-      "next": "Integrate only approved rules into the supervised risk and OMS path."
+      "verification": "PR #42 runs 51828789948 (Python agents 46/46 incl. real agents.exe E2E) & 51828795542 (tide-lab 52/52 + hft-app/desktop-ui builds PASSED on acb4de04 -> main b1cd20e4); 98/98 unique tests; Goldfish 129918ac CLEAN (1 non-blocking test NIT)",
+      "evidence": "PARTIAL_CLOUD_VERIFIED_INFRA (V6-18 qualification pipeline merged via PR #42 @ b1cd20e4; SIMULATION_ONLY, fail-closed INVALID_EXPERIMENT/INSUFFICIENT_EVIDENCE/REJECTED/QUALIFIED). V6-19 autonomous research supervisor and eligible real NSE dataset remain open; market strategy qualification remains UNQUALIFIED.",
+      "next": "Implement V6-19 bounded autonomous research supervisor (PreRegistrationLedger, single-job scheduler, cancellation/deadlines/checkpoints, fail-closed rejection log)."
     },
     {
       "id": "R13",
@@ -781,7 +781,7 @@
     ],
     "verification": "scripts/release/operator-guide.md created; scripts/Test-TideReleasePackage.ps1 7/7 passed; W11 reviewed feed_supervisor.rs (unregistered in lib.rs). Cargo builds blocked at 0.997 GiB free physical RAM (<1.0 GiB guard)."
   },
-  "next_actionable": "Implement V6-18 Statistical Qualification on feat/v6-18-statistical-qualification (consuming V6-17 schema v2 registry PR #38 + V6-16 Slices 1 & 2 primitives PRs #36 & #40 + V6-14 calibration assumptions; V6-33 NOT_RUN; NIST NumAcc2-4 REQUIRES_PRIMARY_SOURCE_VERIFICATION).",
+  "next_actionable": "Implement V6-19 Autonomous research supervisor on feat/v6-19-research-supervisor (bounded PreRegistrationLedger, single-job scheduler, cancellation/deadlines/resumable checkpoints, fail-closed rejection log, stalled-worker timeout without delaying emergency controls; V6-16 stays PARTIAL; V6-33 NOT_RUN; NIST NumAcc2-4 REQUIRES_PRIMARY_SOURCE_VERIFICATION).",
   "v6_14_simulator_calibration": {
     "status": "CLOUD_VERIFIED_STANDALONE",
     "pr_number": 32,
@@ -849,7 +849,7 @@
     "desktop_cargo_lock_sha256": "03109acacdff569111fda805fbf79fedc15c8c0e7f72a76823f7886235471319",
     "branch_protection_status": "UNVERIFIED_HTTP_403",
     "integration_boundary": "lab/src/math/{mod,returns,drawdown,dispersion,correlation,rolling}.rs + lab/src/bin/agents.rs (--math-eval) + lab/tests/v6_16_quantitative_math.rs + agents/test_math_reference.py",
-    "slice2_status": "DEFERRED_MINIMUM_V6_18_DEPS_CONDITIONALLY_AUTHORIZED",
+    "slice2_status": "MINIMUM_V6_18_DEPS_MERGED_PR40_REST_DEFERRED",
     "nist_numacc_status": "REQUIRES_PRIMARY_SOURCE_VERIFICATION",
     "native_windows_v6_33": "NOT_RUN"
   },
@@ -910,6 +910,31 @@
     "desktop_cargo_lock_sha256": "03109acacdff569111fda805fbf79fedc15c8c0e7f72a76823f7886235471319",
     "branch_protection_status": "UNVERIFIED_HTTP_403",
     "integration_boundary": "numerical primitives in lab/src/math/ + agents --math-eval; qualification orchestration in V6-18",
+    "nist_numacc_status": "REQUIRES_PRIMARY_SOURCE_VERIFICATION",
+    "native_windows_v6_33": "NOT_RUN"
+  },
+  "v6_18_statistical_qualification": {
+    "status": "CLOUD_VERIFIED_MERGED",
+    "pr_number": 42,
+    "verified_head_sha": "acb4de04a140fca6d7d44896cea77b75248f29c2",
+    "merge_commit_sha": "b1cd20e43b9ce34cb4e68b564e1631ce2e99a11e",
+    "tdd_red": "local_behavioral_stub (11/12 NotImplementedError('V6-18 unimplemented'), 0 import errors)",
+    "cloud_run_ids": {
+      "python": 51828789948,
+      "rust": 51828795542
+    },
+    "unique_tests_passed": 98,
+    "by_suite": {
+      "tide-lab": 52,
+      "agents-python": 46
+    },
+    "build_status": "PASSED",
+    "run_audit": false,
+    "goldfish_review": "129918ac-c392-4968-9d30-7fa1a307870f (CLEAN on acb4de04; R1-R2 findings resolved; 1 non-blocking test NIT: r_unflat hits SESSION_COUNT_MISMATCH before flat=False)",
+    "lab_cargo_lock_sha256": "ada778668e43f171a587408e10ec20e7f4918105734bf76e43f4123ee91b2012",
+    "desktop_cargo_lock_sha256": "03109acacdff569111fda805fbf79fedc15c8c0e7f72a76823f7886235471319",
+    "branch_protection_status": "UNVERIFIED_HTTP_403",
+    "integration_boundary": "agents/qualification.py + agents/test_qualification.py + agents/test_math_reference.py consuming agents/experiments.py schema v2, batched agents.exe --math-eval, and V6-14 calibration profiles; market strategy qualification remains UNQUALIFIED",
     "nist_numacc_status": "REQUIRES_PRIMARY_SOURCE_VERIFICATION",
     "native_windows_v6_33": "NOT_RUN"
   }
