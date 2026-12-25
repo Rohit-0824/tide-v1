@@ -2,7 +2,7 @@
   "schema": 2,
   "program": "TIDE_V6",
   "updated": "2026-12-25",
-  "baseline_main": "0235887aa802f10015a7fd4048e082eb91706373",
+  "baseline_main": "ab9de729ba5692b14c0c4e6b19720d6ace1e5e60",
   "active_branch": "main",
   "missions": [
     {
@@ -351,9 +351,9 @@
         "DR04"
       ],
       "owner_zone": "F",
-      "notes": "Slice 1 merged via PR #36 at ba6b308d (54/54 unique tests, Goldfish 910f7e75 CLEAN). Minimum authorized Slice 2 statistical dependencies (10 named functions: sharpe_ratio, skewness, raw_kurtosis, normal_cdf, normal_ppf, psr, dsr, min_trl, min_btl, pbo) are next on feat/v6-16-slice2-statistical-deps to unblock V6-18. NIST NumAcc2-4 remain REQUIRES_PRIMARY_SOURCE_VERIFICATION.",
-      "implementation_status": "SLICE1_MERGED_SLICE2_DEFERRED",
-      "cloud_verification": "PASS (Slice 1: runs 51802142462 Rust tide-lab 45/45 + builds, 51802158197 Python agents 9/9; 54/54 unique tests on 0731c41e -> main ba6b308d; Goldfish 910f7e75 CLEAN; Slice 2 deferred)"
+      "notes": "Slice 1 merged via PR #36 (ba6b308d, 54/54) and minimum Slice 2 (10 named functions: sharpe_ratio, skewness, raw_kurtosis, normal_cdf, normal_ppf, psr, dsr, min_trl, min_btl, pbo) merged via PR #40 (ab9de729, head 118020f6, TDD RED 51815033605, Rust 51815916412, Python 51815922213: 85/85 unique tests, 0 tide-lab warnings, builds PASSED, Goldfish 4b7458ef CLEAN, pure std zero deps). Remains PARTIAL because Sortino, Net PF, unrelated V6-44 estimators, and NIST NumAcc2-4 primary-source verification remain deferred.",
+      "implementation_status": "SLICES1_AND_2_MIN_DEPS_MERGED_SORTINO_NETPF_DEFERRED",
+      "cloud_verification": "PASS (Slices 1 & 2 min deps: PR #36 54/54 + PR #40 runs 51815916412/51815922213 85/85 unique tests on 118020f6 -> main ab9de729; Goldfish 4b7458ef CLEAN)"
     },
     {
       "id": "V6-17",
@@ -386,7 +386,7 @@
       "id": "V6-18",
       "wave": "D",
       "title": "Statistical strategy validation",
-      "stage": "PARTIAL",
+      "stage": "NEXT_UNBLOCKED",
       "depends_on": [
         "V6-17"
       ],
@@ -400,7 +400,11 @@
         "DR29"
       ],
       "owner_zone": "F",
-      "notes": "V6-17 merged via PR #38; awaiting V6-16 Slice 2 minimum statistical dependencies before extending agents/evaluate.py with rolling/expanding walk-forward, Purged K-Fold/CPCV, leakage prevention, V6-14 calibration/2x cost-shock sensitivity, multiple-testing gates, and fail-closed QUALIFIED/REJECTED/INSUFFICIENT_EVIDENCE/INVALID_EXPERIMENT outcomes."
+      "notes": "Next unblocked mission. Integrate V6-17 schema v2 registry, V6-16 Slice 2 statistical primitives via batched agents.exe --math-eval, and V6-14 calibration profiles/2x cost shock into agents/qualification.py + agents/evaluate.py with rolling/expanding walk-forward, Purged K-Fold, CPCV, leakage prevention, and fail-closed QUALIFIED/REJECTED/INSUFFICIENT_EVIDENCE/INVALID_EXPERIMENT outcomes.",
+      "depends_on_satisfied_by": [
+        "V6-17 (PR #38 merged at 0235887a)",
+        "V6-16 (Slices 1 & 2 minimum deps via PR #36 ba6b308d & PR #40 ab9de729)"
+      ]
     },
     {
       "id": "V6-19",
@@ -1179,5 +1183,5 @@
       ]
     }
   },
-  "baseline_revision": "0235887aa802f10015a7fd4048e082eb91706373"
+  "baseline_revision": "ab9de729ba5692b14c0c4e6b19720d6ace1e5e60"
 }

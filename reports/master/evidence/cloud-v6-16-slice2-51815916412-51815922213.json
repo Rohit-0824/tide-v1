@@ -1,0 +1,100 @@
+{
+  "receipt_id": "cloud-v6-16-slice2-51815916412-51815922213",
+  "mission": "V6-16",
+  "slice": "Slice 2 minimum statistical dependencies for V6-18 (numerical primitives only; qualification integration in V6-18)",
+  "pr_number": 40,
+  "branch": "feat/v6-16-slice2-statistical-deps",
+  "base_main_sha": "86cbf10ef95f065a9a47dc4fb3b22607d2eb376d",
+  "verified_head_sha": "118020f62be0ddac6cf23f164b9a406dee0c45bf",
+  "merge_commit_sha": "ab9de729ba5692b14c0c4e6b19720d6ace1e5e60",
+  "merged_at_utc": "2026-12-25T16:58:57Z",
+  "functions_implemented": [
+    "sharpe_ratio",
+    "skewness",
+    "raw_kurtosis",
+    "normal_cdf",
+    "normal_ppf",
+    "psr",
+    "dsr",
+    "min_trl",
+    "min_btl",
+    "pbo"
+  ],
+  "tdd_red": {
+    "workflow": "tide-rust-ci",
+    "run_id": 51815033605,
+    "commit": "a9624382a515169b3533534da71c9eb6e24550bd",
+    "compile_errors": 0,
+    "existing_passed": 45,
+    "new_v6_16_s2_passed": 0,
+    "new_v6_16_s2_total": 7
+  },
+  "runs": {
+    "rust": {
+      "workflow": "tide-rust-ci",
+      "run_id": 51815916412,
+      "run_url": "https://github.com/Rohit-0824/tide-v1/actions/runs/51815916412",
+      "exit_code": 0,
+      "unique_tests_passed": 52,
+      "breakdown": "12 lib + 10 replay + 16 v6_15 + 7 v6_16_s1 + 7 v6_16_s2",
+      "tide_lab_warnings": 0,
+      "build_status": "PASSED",
+      "builds": [
+        "hft-app",
+        "desktop-ui"
+      ],
+      "build_duration": "4m 34s"
+    },
+    "python": {
+      "workflow": "tide-python-tests",
+      "suite": "agents",
+      "run_id": 51815922213,
+      "run_url": "https://github.com/Rohit-0824/tide-v1/actions/runs/51815922213",
+      "exit_code": 0,
+      "unique_tests_passed": 33,
+      "includes": "test_slice2_statistical_dependencies_vs_stdlib_oracle invoking real agents.exe --math-eval"
+    }
+  },
+  "unique_tests_passed": 85,
+  "failed": 0,
+  "ignored": 0,
+  "run_audit": false,
+  "lab_cargo_lock_sha256": "ada778668e43f171a587408e10ec20e7f4918105734bf76e43f4123ee91b2012",
+  "desktop_cargo_lock_sha256": "03109acacdff569111fda805fbf79fedc15c8c0e7f72a76823f7886235471319",
+  "branch_protection_status": "UNVERIFIED_HTTP_403",
+  "independent_reviews": [
+    {
+      "agent_id": "4b7458ef-6f1f-41b9-a71b-426cb9b89c10",
+      "type": "egm-codebase-details",
+      "model": "pro",
+      "round": "R1",
+      "verdict": "FINDINGS_REMEDIATED",
+      "head_sha": "7a012546d0b7921f53ff46c66d8f11174a3ea199",
+      "notes": "1 MAJOR (dsr lower-tail symmetry) + 3 MINOR + 3 NIT resolved in 30d93dfc"
+    },
+    {
+      "agent_id": "4b7458ef-6f1f-41b9-a71b-426cb9b89c10",
+      "type": "egm-codebase-details",
+      "model": "pro",
+      "round": "R2",
+      "verdict": "FINDINGS_REMEDIATED",
+      "head_sha": "30d93dfc3dfd482fec0c8037faf972946ad3e1e6",
+      "notes": "1 BLOCKER (normal_cdf(-38.0) subnormal test assertion) resolved in 118020f6"
+    },
+    {
+      "agent_id": "4b7458ef-6f1f-41b9-a71b-426cb9b89c10",
+      "type": "egm-codebase-details",
+      "model": "pro",
+      "round": "R3",
+      "verdict": "CLEAN",
+      "head_sha": "118020f62be0ddac6cf23f164b9a406dee0c45bf",
+      "open_findings": 0
+    }
+  ],
+  "integration_boundary": "lab/src/math/{mod,distribution,moments,overfitting}.rs + lab/src/bin/agents.rs (--math-eval 10 commands) + lab/tests/v6_16_slice2_stats.rs + agents/test_math_reference.py; pure Rust std zero new deps. Statistical qualification orchestration remains in V6-18.",
+  "deferred_within_v6_16": [
+    "Sortino, Net Profit Factor, unrelated V6-44 estimators",
+    "NIST StRD NumAcc2-4 (REQUIRES_PRIMARY_SOURCE_VERIFICATION)"
+  ],
+  "native_windows_v6_33": "NOT_RUN"
+}
