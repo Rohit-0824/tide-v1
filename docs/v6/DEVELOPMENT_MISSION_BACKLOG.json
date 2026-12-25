@@ -1,8 +1,8 @@
 {
   "schema": 2,
   "program": "TIDE_V6",
-  "updated": "2026-12-24",
-  "baseline_main": "b0adc7a01bb1ef307c8bd3cf6acfb053da562532",
+  "updated": "2026-12-25",
+  "baseline_main": "18403f31b7ef801b3c25ee982ee8b7e9481f6284",
   "active_branch": "main",
   "missions": [
     {
@@ -320,7 +320,7 @@
       "id": "V6-15",
       "wave": "D",
       "title": "Strategy interface and registry",
-      "stage": "NEXT_UNBLOCKED",
+      "stage": "CLOUD_VERIFIED_MERGED",
       "depends_on": [
         "V6-03"
       ],
@@ -332,13 +332,15 @@
         "DR20"
       ],
       "owner_zone": "F",
-      "notes": "Formalize StrategyPort trait, versioned StrategyDescriptor, bounded parameter validation, immutable StrategyObservation, typed SignalDecision/AbstainReason, and minimal StrategyCatalog in tide-lab (DR05/DR43)."
+      "notes": "PR #34 merged at 18403f31 (head 782d77b1, runs 51551735707/51552630867: 45/45 unique tests, tide-lab 38/38 incl. 16 V6-15 contract tests + Python agents 7/7, builds pass, run_audit=false, lab/Cargo.lock ada77866..., desktop/Cargo.lock 03109aca...; Goldfish a60eaa06 CLEAN; branch protection HTTP 403 UNVERIFIED). Implements StrategyPort trait, versioned StrategyDescriptor, ValidatedParams, immutable StrategyObservation, SignalDecision/AbstainReason, and StrategyCatalog in lab/src/strategy.rs. Downstream backtester/qualification wiring deferred to V6-17/V6-18/V6-43.",
+      "implementation_status": "MERGED_TO_MAIN",
+      "cloud_verification": "PASS (runs 51551735707 Rust tide-lab 38/38 + builds, 51552630867 Python agents 7/7; 45/45 unique tests on 782d77b1 -> main 18403f31; Goldfish a60eaa06 CLEAN)"
     },
     {
       "id": "V6-16",
       "wave": "D",
       "title": "Quantitative mathematics",
-      "stage": "PLANNED",
+      "stage": "NEXT_UNBLOCKED",
       "depends_on": [
         "V6-15"
       ],
@@ -1169,5 +1171,5 @@
       ]
     }
   },
-  "baseline_revision": "9b5051fc80d48fefb71a4100399aaf0ab14e1863"
+  "baseline_revision": "18403f31b7ef801b3c25ee982ee8b7e9481f6284"
 }
