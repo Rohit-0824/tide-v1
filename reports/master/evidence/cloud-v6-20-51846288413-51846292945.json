@@ -60,7 +60,7 @@
     "check_arch_dag": "PASSED",
     "gitleaks_dir_head_leaks": 0,
     "gitleaks_git_full_pr_range_leaks": 1,
-    "gitleaks_historical_disclosure": "1 synthetic test fixture literal (api_key=MYSECRETKEY12345) in initial commit 9e5b7f4:agents/test_ai_provider.py:113, confirmed non-credential synthetic test data, replaced in 5559ba4; gitleaks dir on HEAD = 0 leaks; gitleaks git 9e5b7f4..HEAD = 0 leaks; full range bd1a9eae..HEAD = 1 historical synthetic finding in 9e5b7f4; git history not rewritten"
+    "gitleaks_historical_disclosure": "1 synthetic test fixture literal (synthetic test fixture literal (generic-api-key rule; non-credential placeholder)) in initial commit 9e5b7f4:agents/test_ai_provider.py:113, confirmed non-credential synthetic test data, replaced in 5559ba4; gitleaks dir on HEAD = 0 leaks; gitleaks git 9e5b7f4..HEAD = 0 leaks; full range bd1a9eae..HEAD = 1 historical synthetic finding in 9e5b7f4; git history not rewritten"
   },
   "lab_cargo_lock_sha256": "ada778668e43f171a587408e10ec20e7f4918105734bf76e43f4123ee91b2012",
   "desktop_cargo_lock_sha256": "03109acacdff569111fda805fbf79fedc15c8c0e7f72a76823f7886235471319",
