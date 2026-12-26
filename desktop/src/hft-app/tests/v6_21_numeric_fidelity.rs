@@ -77,6 +77,7 @@ fn numeric_fidelity_passes_exact_values_and_closes_goldfish_bypasses() {
         "Net result is INR 1e309.",
         "Double neg -INR -125.50.",
         "Contradictory -INR +125.50.",
+        "Contradictory plain - +12550.",
         "Spaced plain loss - 12550.",
         "Spaced plain trades - 4.",
         "Spaced plain sharpe - 0.42.",
@@ -88,6 +89,11 @@ fn numeric_fidelity_passes_exact_values_and_closes_goldfish_bypasses() {
     ] {
         let bad = Explanation {
             summary: bad_summary.to_string(),
+            cited_fields: vec![
+                "net_pnl_p".to_string(),
+                "trade_count".to_string(),
+                "sharpe_ratio".to_string(),
+            ],
             ..ok.clone()
         };
         let rep = verify_numeric_fidelity_with_citations(&bad, &ctx, &["src-alpha"], &["DR30"]);

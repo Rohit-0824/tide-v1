@@ -1266,12 +1266,16 @@ fn extract_numeric_claims(summary: &str, safe_spans: &[(usize, usize)]) -> Vec<E
                 }
             }
         } else if unit == NumUnit::Plain
-            && !has_explicit_sign
             && lookback > 0
             && bytes[lookback - 1] == b'-'
-            && (lookback == 1 || !(bytes[lookback - 2].is_ascii_alphanumeric() || bytes[lookback - 2] == b'_'))
+            && (lookback == 1
+                || !(bytes[lookback - 2].is_ascii_alphanumeric() || bytes[lookback - 2] == b'_'))
         {
-            neg = true;
+            if has_explicit_sign {
+                unit = NumUnit::Invalid;
+            } else {
+                neg = true;
+            }
         }
         if double_neg {
             unit = NumUnit::Invalid;
