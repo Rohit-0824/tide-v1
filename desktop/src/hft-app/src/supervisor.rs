@@ -356,35 +356,6 @@ impl ControlService {
             });
         }
 
-        let health = self.evaluate_runtime_health(now_ms, now_ms, intents.len());
-        if health != RuntimeHealthState::Healthy {
-            let pause_reason = match health {
-                RuntimeHealthState::SuspendReauthRequired { .. } => {
-                    "suspend/wake re-authorization required"
-                }
-                RuntimeHealthState::HeartbeatLost { .. } => "runtime heartbeat lost",
-                RuntimeHealthState::ClockDriftExceeded { .. } => "runtime clock drift exceeded",
-                RuntimeHealthState::QueueSaturated { .. } => "runtime intent queue saturated",
-                RuntimeHealthState::Healthy => unreachable!(),
-            };
-            if self.session.status == SessionStatus::Running {
-                let _ = self.supervisor_pause(now_ms, Some(pause_reason.into()))?;
-                auto_paused = true;
-            } else {
-                self.supervisor_pause_reason = Some(pause_reason.into());
-            }
-            return Ok(SupervisorTickOutcome {
-                session_status: self.session.status,
-                feed_status: self.feed.status(),
-                feed_action: FeedAction::None,
-                auto_paused,
-                pause_reason: self.supervisor_pause_reason.clone(),
-                orders_submitted: 0,
-                orders_canceled: 0,
-            });
-        }
-        self.last_heartbeat_ms = Some(now_ms);
-
         let active_before = self
             .oms
             .orders_sorted()
@@ -410,6 +381,35 @@ impl ControlService {
             auto_paused = true;
             self.supervisor_pause_reason = Some("feed disconnect/reset".into());
         }
+
+        let health = self.evaluate_runtime_health(now_ms, now_ms, intents.len());
+        if health != RuntimeHealthState::Healthy {
+            let pause_reason = match health {
+                RuntimeHealthState::SuspendReauthRequired { .. } => {
+                    "suspend/wake re-authorization required"
+                }
+                RuntimeHealthState::HeartbeatLost { .. } => "runtime heartbeat lost",
+                RuntimeHealthState::ClockDriftExceeded { .. } => "runtime clock drift exceeded",
+                RuntimeHealthState::QueueSaturated { .. } => "runtime intent queue saturated",
+                RuntimeHealthState::Healthy => unreachable!(),
+            };
+            if self.session.status == SessionStatus::Running {
+                let _ = self.supervisor_pause(now_ms, Some(pause_reason.into()))?;
+                auto_paused = true;
+            } else if !auto_paused {
+                self.supervisor_pause_reason = Some(pause_reason.into());
+            }
+            return Ok(SupervisorTickOutcome {
+                session_status: self.session.status,
+                feed_status: self.feed.status(),
+                feed_action,
+                auto_paused,
+                pause_reason: self.supervisor_pause_reason.clone(),
+                orders_submitted: 0,
+                orders_canceled,
+            });
+        }
+        self.last_heartbeat_ms = Some(now_ms);
 
         let feed_status = self.feed.status();
         if feed_status != FeedStatus::Stopped && !self.feed.book_ready_at(now_ms) {
@@ -549,7 +549,7 @@ impl RuntimeHealthGuard {
     ) -> RuntimeHealthState {
         let gap_ms = now_monotonic_ms.saturating_sub(last_monotonic_ms);
         let prev_wall = self.last_wall_ms.unwrap_or(wall_ms);
-        let wall_delta_ms = wall_ms.saturating_sub(prev_wall);
+        let wall_delta_ms = (wall_ms as i128) - (prev_wall as i128);
         self.last_wall_ms = Some(wall_ms);
         if gap_ms > self.config.suspend_gap_ms {
             self.reauth_required = true;
@@ -562,7 +562,7 @@ impl RuntimeHealthGuard {
         if silence_ms > self.config.heartbeat_timeout_ms {
             return RuntimeHealthState::HeartbeatLost { silence_ms };
         }
-        let drift_ms = wall_delta_ms.abs_diff(gap_ms);
+        let drift_ms = wall_delta_ms.abs_diff(gap_ms as i128).min(u64::MAX as u128) as u64;
         if drift_ms > self.config.max_clock_drift_ms {
             return RuntimeHealthState::ClockDriftExceeded { drift_ms };
         }
