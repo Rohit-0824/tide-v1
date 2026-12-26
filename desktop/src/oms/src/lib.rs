@@ -3835,7 +3835,11 @@ pub fn reconcile_intent_outcome(
     if !persisted_before_dispatch {
         return OrderIntentOutcome::UnknownNeedsReconciliation {
             idempotency_key: idempotency_key.to_string(),
-            reason: "pre-dispatch intent persistence missing".to_string(),
+            reason: if reason.is_empty() {
+                "pre-dispatch intent persistence missing".to_string()
+            } else {
+                reason.to_string()
+            },
         };
     }
     if let Some(existing) = existing_order_id {

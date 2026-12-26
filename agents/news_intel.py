@@ -180,12 +180,16 @@ class BiTemporalNewsStore:
         superseded_ids: set[str] = set()
         superseded_groups: set[str] = set()
         if resolve_corrections:
+            by_id = {r.record_id: r for r in eligible}
             for rec in eligible:
                 if not rec.quarantined and rec.supersedes_record_id:
-                    superseded_ids.add(rec.supersedes_record_id)
-            for rec in eligible:
-                if rec.record_id in superseded_ids:
-                    superseded_groups.add(rec.dedup_group_id)
+                    target_rec = by_id.get(rec.supersedes_record_id)
+                    if target_rec is not None and (
+                        rec.source == target_rec.source
+                        or set(rec.entities).intersection(target_rec.entities)
+                    ):
+                        superseded_ids.add(rec.supersedes_record_id)
+                        superseded_groups.add(target_rec.dedup_group_id)
 
         seen_groups: set[str] = set()
         out: list[BiTemporalRecord] = []
@@ -207,7 +211,7 @@ class BiTemporalNewsStore:
                     continue
                 seen_groups.add(rec.dedup_group_id)
             out.append(rec)
-        out.sort(key=lambda r: (r.observed_at_utc, r.record_id))
+        out.sort(key=lambda r: (_parse_utc(r.observed_at_utc), r.record_id))
         return out
 
     def save_jsonl(self, path: Path) -> int:

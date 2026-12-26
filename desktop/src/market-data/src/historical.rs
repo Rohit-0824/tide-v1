@@ -604,11 +604,36 @@ impl HistoricalStore {
         if sha256_hex(&dataset.canonical_csv) != dataset.manifest.canonical_sha256 {
             return Err(HistoricalError::CorruptStoredData);
         }
+        let timestamps_monotonic = std::str::from_utf8(&dataset.canonical_csv)
+            .ok()
+            .is_some_and(|text| {
+                let mut prev: Option<(u64, u64)> = None;
+                for raw_line in text.split('\n').skip(1) {
+                    let line = raw_line.trim_end_matches('\r');
+                    if line.is_empty() {
+                        continue;
+                    }
+                    let mut cols = line.split(',');
+                    let (Some(rcv), Some(src)) = (
+                        cols.next().and_then(|s| s.parse::<u64>().ok()),
+                        cols.next().and_then(|s| s.parse::<u64>().ok()),
+                    ) else {
+                        return false;
+                    };
+                    if let Some((pr, ps)) = prev {
+                        if rcv < pr || src < ps {
+                            return false;
+                        }
+                    }
+                    prev = Some((rcv, src));
+                }
+                true
+            });
         let publish_gate = ValidatedDatasetPublishGate {
             canonical_sha256: dataset.manifest.canonical_sha256.clone(),
             row_count: dataset.manifest.deduplicated_row_count,
             byte_size: dataset.canonical_csv.len() as u64,
-            timestamps_monotonic: true,
+            timestamps_monotonic,
             source_class: dataset.manifest.provenance.source_class(),
         };
         publish_gate

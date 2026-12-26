@@ -107,7 +107,7 @@ impl EventSemanticsParityContract {
                     });
                 }
             }
-            if ev.price_paise <= 0 || ev.qty <= 0 {
+            if ev.price_paise <= 0 || ev.qty <= 0 || ev.fee_bps > 10_000 {
                 return Err(ParityError::InvalidPriceOrQty {
                     sequence: ev.sequence,
                 });

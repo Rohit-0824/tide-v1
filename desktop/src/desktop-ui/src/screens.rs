@@ -644,9 +644,9 @@ pub fn render_pnl_waterfall(
         .realized_pnl
         .or_else(|| history.and_then(|h| h.realized_pnl));
     let unrealized = snapshot.unrealized_pnl;
-    let fees = history
-        .and_then(|h| h.cumulative_fees)
-        .or(snapshot.fees);
+    let fees = snapshot
+        .fees
+        .or_else(|| history.and_then(|h| h.cumulative_fees));
     let net = snapshot.net_pnl;
     let rows: [(&str, Option<Money>, bool); 5] = [
         ("Starting Capital", starting, false),
@@ -1312,11 +1312,13 @@ impl ExperimentRegistryCache {
         };
         self.error = None;
         let cap = max_rows.min(32);
-        for entry in entries.flatten().take(cap) {
-            let p = entry.path();
-            if p.extension().and_then(|s| s.to_str()) != Some("json") {
-                continue;
-            }
+        let json_paths: Vec<_> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
+            .take(cap)
+            .collect();
+        for p in json_paths {
             let Ok(meta) = p.metadata() else {
                 continue;
             };
@@ -1354,15 +1356,7 @@ impl ExperimentRegistryCache {
                         .and_then(|x| x.as_str())
                         .unwrap_or("UNVERIFIED")
                         .to_string();
-                    let rejected = matches!(
-                        verdict.to_ascii_uppercase().as_str(),
-                        "REJECTED"
-                            | "FAIL"
-                            | "FAILED"
-                            | "ABSTAIN"
-                            | "UNVERIFIED"
-                            | "INSUFFICIENT_EVIDENCE"
-                    );
+                    let rejected = verdict.to_ascii_uppercase() != "QUALIFIED";
                     self.rows.push(ExperimentSummaryRow {
                         experiment_id,
                         strategy_id,
@@ -2060,6 +2054,14 @@ impl FinancialNewsCache {
             }
             match serde_json::from_str::<serde_json::Value>(trimmed) {
                 Ok(v) => {
+                    let record_id = v.get("record_id").and_then(|x| x.as_str());
+                    let published = v.get("published_at_utc").and_then(|x| x.as_str());
+                    let observed = v.get("observed_at_utc").and_then(|x| x.as_str());
+                    let quarantined_opt = v.get("quarantined").and_then(|x| x.as_bool());
+                    let schema_valid = record_id.is_some()
+                        && published.is_some()
+                        && observed.is_some()
+                        && quarantined_opt.is_some();
                     let preview: String = v
                         .get("text")
                         .and_then(|x| x.as_str())
@@ -2067,39 +2069,31 @@ impl FinancialNewsCache {
                         .chars()
                         .take(120)
                         .collect();
+                    let (quarantined, quarantine_reason) = if schema_valid {
+                        (
+                            quarantined_opt.unwrap_or(true),
+                            v.get("quarantine_reason")
+                                .and_then(|x| x.as_str())
+                                .map(|s| s.to_string()),
+                        )
+                    } else {
+                        (true, Some("MALFORMED_SCHEMA".to_string()))
+                    };
                     self.records.push(NewsRecordView {
-                        record_id: v
-                            .get("record_id")
-                            .and_then(|x| x.as_str())
-                            .unwrap_or("unknown")
-                            .to_string(),
+                        record_id: record_id.unwrap_or("unknown").to_string(),
                         source: v
                             .get("source")
                             .and_then(|x| x.as_str())
                             .unwrap_or("unknown")
                             .to_string(),
-                        published_at_utc: v
-                            .get("published_at_utc")
-                            .and_then(|x| x.as_str())
-                            .unwrap_or("Unavailable")
-                            .to_string(),
-                        observed_at_utc: v
-                            .get("observed_at_utc")
-                            .and_then(|x| x.as_str())
-                            .unwrap_or("Unavailable")
-                            .to_string(),
+                        published_at_utc: published.unwrap_or("Unavailable").to_string(),
+                        observed_at_utc: observed.unwrap_or("Unavailable").to_string(),
                         supersedes_record_id: v
                             .get("supersedes_record_id")
                             .and_then(|x| x.as_str())
                             .map(|s| s.to_string()),
-                        quarantined: v
-                            .get("quarantined")
-                            .and_then(|x| x.as_bool())
-                            .unwrap_or(false),
-                        quarantine_reason: v
-                            .get("quarantine_reason")
-                            .and_then(|x| x.as_str())
-                            .map(|s| s.to_string()),
+                        quarantined,
+                        quarantine_reason,
                         text_preview: preview,
                     });
                 }
@@ -2664,7 +2658,7 @@ mod tests {
         let tmp = std::env::temp_dir().join("tide-ui-news-test.jsonl");
         std::fs::write(
             &tmp,
-            "{\"record_id\":\"n1\",\"source\":\"wire\",\"published_at_utc\":\"2026-04-01T09:00:00Z\",\"observed_at_utc\":\"2026-04-01T09:01:00Z\",\"text\":\"ok\"}\n{bad-json\n",
+            "{\"record_id\":\"n1\",\"source\":\"wire\",\"published_at_utc\":\"2026-04-01T09:00:00Z\",\"observed_at_utc\":\"2026-04-01T09:01:00Z\",\"quarantined\":false,\"text\":\"ok\"}\n{bad-json\n",
         )
         .unwrap();
         news.refresh(tmp.to_str().unwrap(), 10);

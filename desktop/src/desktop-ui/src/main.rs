@@ -931,7 +931,11 @@ impl eframe::App for DemoApp {
 
         let prev_selected = self.shell.selected_screen;
         let top_freshness = self.market.as_ref().map(|b| b.data_freshness);
-        let top_locked = self.risk.as_ref().is_some_and(|r| r.emergency_lock);
+        let top_locked = self.emergency_confirmed
+            || self.risk.as_ref().is_some_and(|r| r.emergency_lock)
+            || self.snapshot.as_ref().is_some_and(|s| s.emergency_lock);
+        let top_lock_pending = self.emergency_awaiting.is_some() || self.shell.emergency_requested;
+        let top_lock_unknown = self.risk.is_none() || self.snapshot.is_none();
         let emergency_requested = self.shell.emergency_requested || self.emergency_awaiting.is_some();
 
         application_shell(
@@ -941,6 +945,10 @@ impl eframe::App for DemoApp {
             |ui| {
                 let (lock_kind, lock_label) = if top_locked {
                     (StatusKind::Error, "Locked")
+                } else if top_lock_pending {
+                    (StatusKind::Warning, "Lock pending")
+                } else if top_lock_unknown {
+                    (StatusKind::Unknown, "Lock unknown")
                 } else {
                     (StatusKind::Ok, "Unlocked")
                 };
@@ -1395,20 +1403,21 @@ fn default_config_path() -> std::path::PathBuf {
 }
 
 fn csv_field(value: &str) -> String {
-    let escaped = if value.contains(',')
-        || value.contains('"')
-        || value.contains('\n')
-        || value.contains('\r')
-    {
-        format!("\"{}\"", value.replace('"', "\"\""))
+    // Prefix formula-injection guard BEFORE RFC 4180 double-quote escaping
+    // so e.g. `=foo,bar` becomes `"'=foo,bar"` rather than invalid `'"=foo,bar"`.
+    let guarded = if value.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("'{value}")
     } else {
         value.to_string()
     };
-    // Spreadsheet formula-injection guard for free-text fields.
-    if value.starts_with(['=', '+', '-', '@', '\t', '\r']) {
-        format!("'{escaped}")
+    if guarded.contains(',')
+        || guarded.contains('"')
+        || guarded.contains('\n')
+        || guarded.contains('\r')
+    {
+        format!("\"{}\"", guarded.replace('"', "\"\""))
     } else {
-        escaped
+        guarded
     }
 }
 

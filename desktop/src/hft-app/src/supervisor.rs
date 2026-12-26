@@ -208,6 +208,23 @@ impl ControlService {
         still_authorized: &dyn Fn() -> bool,
         require_feed_ready: bool,
     ) -> Result<SessionState, AppError> {
+        if self.session.status != SessionStatus::Paused {
+            return Err(AppError::InvalidTransition(format!(
+                "supervisor resume requires Paused (state: {:?})",
+                self.session.status
+            )));
+        }
+        if self.emergency_locked() {
+            return Err(AppError::EmergencyLock);
+        }
+        if self.oms.is_recovery_blocked() {
+            return Err(AppError::InvalidTransition(
+                self.oms
+                    .recovery_error()
+                    .unwrap_or("OMS recovery blocked")
+                    .to_string(),
+            ));
+        }
         if self.health_guard.reauth_required() {
             let market_ready = if require_feed_ready {
                 self.feed.book_ready_at(now_ms)
@@ -219,12 +236,6 @@ impl ControlService {
                 .map_err(|msg| AppError::InvalidTransition(msg.to_string()))?;
         }
         self.require_supervisor_readiness(now_ms, still_authorized, require_feed_ready)?;
-        if self.session.status != SessionStatus::Paused {
-            return Err(AppError::InvalidTransition(format!(
-                "supervisor resume requires Paused (state: {:?})",
-                self.session.status
-            )));
-        }
         self.resume_simulation(now_ms)?;
         self.supervisor_pause_reason = None;
         Ok(self.session.clone())
@@ -345,16 +356,22 @@ impl ControlService {
             });
         }
 
-        if matches!(
-            self.evaluate_runtime_health(now_ms, now_ms, intents.len()),
-            RuntimeHealthState::SuspendReauthRequired { .. }
-        ) {
+        let health = self.evaluate_runtime_health(now_ms, now_ms, intents.len());
+        if health != RuntimeHealthState::Healthy {
+            let pause_reason = match health {
+                RuntimeHealthState::SuspendReauthRequired { .. } => {
+                    "suspend/wake re-authorization required"
+                }
+                RuntimeHealthState::HeartbeatLost { .. } => "runtime heartbeat lost",
+                RuntimeHealthState::ClockDriftExceeded { .. } => "runtime clock drift exceeded",
+                RuntimeHealthState::QueueSaturated { .. } => "runtime intent queue saturated",
+                RuntimeHealthState::Healthy => unreachable!(),
+            };
             if self.session.status == SessionStatus::Running {
-                let _ = self.supervisor_pause(
-                    now_ms,
-                    Some("suspend/wake re-authorization required".into()),
-                )?;
+                let _ = self.supervisor_pause(now_ms, Some(pause_reason.into()))?;
                 auto_paused = true;
+            } else {
+                self.supervisor_pause_reason = Some(pause_reason.into());
             }
             return Ok(SupervisorTickOutcome {
                 session_status: self.session.status,
@@ -506,6 +523,7 @@ pub enum RuntimeHealthState {
 pub struct RuntimeHealthGuard {
     config: RuntimeHealthConfig,
     reauth_required: bool,
+    last_wall_ms: Option<u64>,
 }
 
 impl RuntimeHealthGuard {
@@ -513,6 +531,7 @@ impl RuntimeHealthGuard {
         Self {
             config,
             reauth_required: false,
+            last_wall_ms: None,
         }
     }
 
@@ -529,6 +548,9 @@ impl RuntimeHealthGuard {
         queue_depth: usize,
     ) -> RuntimeHealthState {
         let gap_ms = now_monotonic_ms.saturating_sub(last_monotonic_ms);
+        let prev_wall = self.last_wall_ms.unwrap_or(wall_ms);
+        let wall_delta_ms = wall_ms.saturating_sub(prev_wall);
+        self.last_wall_ms = Some(wall_ms);
         if gap_ms > self.config.suspend_gap_ms {
             self.reauth_required = true;
             return RuntimeHealthState::SuspendReauthRequired { gap_ms };
@@ -540,7 +562,7 @@ impl RuntimeHealthGuard {
         if silence_ms > self.config.heartbeat_timeout_ms {
             return RuntimeHealthState::HeartbeatLost { silence_ms };
         }
-        let drift_ms = wall_ms.abs_diff(now_monotonic_ms);
+        let drift_ms = wall_delta_ms.abs_diff(gap_ms);
         if drift_ms > self.config.max_clock_drift_ms {
             return RuntimeHealthState::ClockDriftExceeded { drift_ms };
         }

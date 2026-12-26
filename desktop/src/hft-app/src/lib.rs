@@ -2712,6 +2712,21 @@ impl ControlService {
                 return Err(auth::AuthError::Failed.into());
             }
         }
+        if self.health_guard.reauth_required()
+            && matches!(
+                &command,
+                ControlCommand::StartSimulation
+                    | ControlCommand::StartSupervisedSimulation { .. }
+                    | ControlCommand::ResumeSimulation
+                    | ControlCommand::RunDemoScenario
+                    | ControlCommand::TickSimulation { .. }
+            )
+        {
+            return Err(AppError::InvalidTransition(
+                "suspend/wake re-authorization required before resuming risk-increasing commands"
+                    .into(),
+            ));
+        }
         if self.replay.is_some() && matches!(
             &command,
             ControlCommand::StartSimulation
