@@ -148,10 +148,12 @@ impl ReplayPanel {
                         ("Close", true, ReplayCommand::Close, ""),
                     ] {
                         let btn = ui.add_enabled(ready && allowed, egui::Button::new(label));
-                        if !allowed && !reason.is_empty() {
+                        let btn = if !allowed && !reason.is_empty() {
                             disabled_reasons.push(reason);
-                            btn.on_hover_text(reason);
-                        }
+                            btn.on_hover_text(reason)
+                        } else {
+                            btn
+                        };
                         if btn.clicked() {
                             action = Some(command);
                         }
