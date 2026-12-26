@@ -256,16 +256,42 @@ class TestV621ResearchAssistant(unittest.TestCase):
         self.assertFalse(rep_no_cite.verified)
         self.assertIn("MISSING_CITATION", rep_no_cite.reason_codes)
 
-        # Fabricated DR citation rejected
+        # Fabricated DR citation rejected (including lowercase dr999 and empty allowlist)
         fab_dr = ai.Explanation(
             provider_tier=ai.PROVIDER_TIER_1,
             provider_id="stub",
-            summary="Per DR999, net result was 12550 paise.",
+            summary="Per dr999, net result was 12550 paise.",
             cited_fields=("net_pnl_p",),
         )
         rep_fab = ra.verify_numeric_fidelity(fab_dr, ctx, allowed_dr_ids=frozenset({"DR30"}))
         self.assertFalse(rep_fab.verified)
         self.assertIn("FABRICATED_CITATION", rep_fab.reason_codes)
+        rep_fab_empty = ra.verify_numeric_fidelity(fab_dr, ctx)
+        self.assertFalse(rep_fab_empty.verified)
+        self.assertIn("FABRICATED_CITATION", rep_fab_empty.reason_codes)
+
+        # Goldfish R1 bypass regressions: currency/alpha-joined, overflow, double-neg, mixed units, Rs without dot
+        for bad_summary in (
+            "Net result INR999.",
+            "Net result Rs 999.",
+            "Net result INR 1e309.",
+            "Double neg -INR -125.50.",
+            "Mixed INR 125.50 paise.",
+            "Word bypass profit999 and profit_999.",
+            "Unbounded v6-999999.99 and rev-999999.",
+        ):
+            r = ra.verify_numeric_fidelity(
+                ai.Explanation(ai.PROVIDER_TIER_1, "stub", bad_summary, ("net_pnl_p",)),
+                ctx,
+            )
+            self.assertFalse(r.verified, bad_summary)
+
+        # "orders. 4" parses 4 as plain count, NOT INR 4.
+        orders_ok = ra.verify_numeric_fidelity(
+            ai.Explanation(ai.PROVIDER_TIER_1, "stub", "Across orders. 4.", ("trade_count",)),
+            ctx,
+        )
+        self.assertTrue(orders_ok.verified, orders_ok)
 
     def test_qualification_boundaries_and_no_override_or_profit_guarantee(self) -> None:
         for status in ("QUALIFIED", "REJECTED", "INSUFFICIENT_EVIDENCE", "INVALID_EXPERIMENT", "UNQUALIFIED"):
@@ -380,7 +406,7 @@ class TestV621ResearchAssistant(unittest.TestCase):
                 self.assertIn("PROMPT_INJECTION_DETECTED", resp_inj.reason_codes)
 
                 # EmergencyControlLatch engaged blocks external provider call completely
-                latch = sup.EmergencyControlLatch(root / "emergency.latch")
+                latch = sup.EmergencyControlLatch(root / "latch_state")
                 latch.trigger("unit test emergency")
                 no_call_ext = _StubExternalProvider(
                     lambda c: (_ for _ in ()).throw(AssertionError("must not call while latched"))

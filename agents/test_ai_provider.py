@@ -162,7 +162,7 @@ class TestV620AiProvider(unittest.TestCase):
 
     def test_secret_and_private_path_sanitization(self):
         # Benign trading strings must NOT false-positive.
-        self.assertFalse(ai.contains_secret_pattern("risk-adjusted ask-size task-123 disk-free"))
+        self.assertFalse(ai.contains_secret_pattern("risk-adjusted ask-size task-123 disk-free max_token: 512"))
         self.assertFalse(ai.contains_secret_pattern("net_pnl_p=12550 SIMULATION_ONLY"))
 
         # Construct synthetic test markers dynamically so secret scanners stay clean.
@@ -175,9 +175,11 @@ class TestV620AiProvider(unittest.TestCase):
         self.assertTrue(ai.contains_secret_pattern(kv_sample))
         self.assertTrue(ai.contains_secret_pattern(json_kv_sample))
         self.assertTrue(ai.contains_secret_pattern("Authorization : placeholder"))
+        self.assertTrue(ai.contains_secret_pattern("Authorization\u00a0: placeholder"))
         self.assertTrue(ai.contains_secret_pattern("'api_key': 'placeholder'"))
         self.assertTrue(ai.contains_secret_pattern("'token' = 'placeholder'"))
         self.assertTrue(ai.contains_secret_pattern("x-api-key: placeholder"))
+        self.assertTrue(ai.contains_secret_pattern("Cookie: sid=placeholder"))
         self.assertTrue(ai.contains_secret_pattern("Set-Cookie: sid=placeholder"))
         self.assertTrue(ai.contains_secret_pattern(r"D:\Users\alice\private\quotes.csv"))
         self.assertTrue(ai.contains_secret_pattern("c:/users/bob/data.csv"))
