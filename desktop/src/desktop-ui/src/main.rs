@@ -7,7 +7,7 @@ use desktop_ui::{
 };
 use desktop_ui::evaluation::{EvaluationHandle, EvaluationResult, EvaluationStatus};
 use desktop_ui::screens::{
-    render_advanced_mode, render_audit_records_filtered, render_connections,
+    render_advanced_mode, render_ai_explanation, render_audit_records_filtered, render_connections,
     render_emergency_recovery, render_experiment_registry_cached, render_financial_news,
     render_first_time_setup_interactive, render_home, render_live_trading_authorization,
     render_market_depth, render_orders, render_returns, render_safety, render_settings_controls,
@@ -39,6 +39,7 @@ enum View {
     AdvancedMode,
     MarketDepth,
     AuditRecords,
+    AiExplanation,
     FinancialNews,
     ViewMatrix,
 }
@@ -135,6 +136,10 @@ struct DemoApp {
     experiment_cache: ExperimentRegistryCache,
     news_path: String,
     news_cache: FinancialNewsCache,
+    ai_topic: String,
+    ai_facts_json: String,
+    ai_explanation: Option<hft_app::ai_provider::Explanation>,
+    ai_awaiting: Option<(u64, Instant)>,
     emergency_awaiting: Option<(u64, Instant)>,
     /// Correlation sentinel for the explicit offline-feed-demo action,
     /// mirroring the other sentinels: a reply is stored only when its id
@@ -287,6 +292,13 @@ impl DemoApp {
                         self.audit = Some(events);
                         self.error = None;
                     }
+                }
+            }
+            BridgeReply::AiExplanation { id, explanation } => {
+                if self.ai_awaiting.map_or(false, |(aid, _)| aid == id) {
+                    self.ai_awaiting = None;
+                    self.ai_explanation = Some(explanation);
+                    self.error = None;
                 }
             }
             BridgeReply::OfflineFeedDemo { id, result } => {
@@ -852,6 +864,10 @@ impl DemoApp {
             experiment_cache: ExperimentRegistryCache::default(),
             news_path: format!("{}\\news\\records.jsonl", data_dir),
             news_cache: FinancialNewsCache::default(),
+            ai_topic: String::new(),
+            ai_facts_json: String::new(),
+            ai_explanation: None,
+            ai_awaiting: None,
             emergency_awaiting: None,
             awaiting_offline_feed_demo: None,
             unlock_awaiting: None,
@@ -1324,6 +1340,50 @@ impl eframe::App for DemoApp {
                             self.news_cache.refresh(&self.news_path, news_cap);
                         }
                     }
+                    View::AiExplanation => {
+                        ui.heading(egui::RichText::new("AI Explanation (read-only, SIMULATION_ONLY, PROVIDERS_OFF)").color(tokens.on_surface));
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new("Enter a topic and optional facts (JSON) to request a deterministic explanation. Output never authorizes live trading and never mutates OMS or risk state.").color(tokens.on_surface_variant));
+                        ui.add_space(8.0);
+                        ui.label("Topic:");
+                        ui.text_edit_singleline(&mut self.ai_topic);
+                        ui.add_space(6.0);
+                        ui.label("Facts (JSON object, optional):");
+                        ui.text_edit_multiline(&mut self.ai_facts_json);
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Explain").clicked() && self.ai_awaiting.is_none() {
+                                if let Some(id) = self.bridge.send_request(BridgeRequest::Explain {
+                                    topic: self.ai_topic.clone(),
+                                    facts_json: self.ai_facts_json.clone(),
+                                }) {
+                                    self.ai_awaiting = Some((id, Instant::now()));
+                                }
+                            }
+                            if ui.button("Clear").clicked() {
+                                self.ai_topic.clear();
+                                self.ai_facts_json.clear();
+                                self.ai_explanation = None;
+                                self.ai_awaiting = None;
+                            }
+                        });
+                        if let Some(exp) = &self.ai_explanation {
+                            ui.add_space(8.0);
+                            ui.separator();
+                            ui.add_space(8.0);
+                            ui.label(egui::RichText::new(format!("Provider: {} ({:?})", exp.provider_id, exp.provider_tier)).color(tokens.on_surface_variant));
+                            ui.label(egui::RichText::new(&exp.summary).monospace());
+                            if !exp.cited_fields.is_empty() {
+                                ui.label(egui::RichText::new(format!("Cited fields: {}", exp.cited_fields.join(", "))).color(tokens.on_surface_variant));
+                            }
+                            if !exp.caveats.is_empty() {
+                                ui.label(egui::RichText::new(format!("Caveats: {}", exp.caveats.join("; "))).color(tokens.on_surface_variant));
+                            }
+                            if exp.fallback_used {
+                                ui.label(egui::RichText::new(format!("Fallback used: {}", exp.fallback_reason.as_deref().unwrap_or("unknown"))).color(tokens.on_surface_variant));
+                            }
+                        }
+                    }
                     View::ViewMatrix => render_view_matrix(ui, tokens),
                 }
                 if run_offline_demo && self.awaiting_offline_feed_demo.is_none() {
@@ -1364,6 +1424,9 @@ impl eframe::App for DemoApp {
                     }
                     if ui.button("Financial News").clicked() {
                         self.view = View::FinancialNews;
+                    }
+                    if ui.button("AI Explanation").clicked() {
+                        self.view = View::AiExplanation;
                     }
                     if ui.button("View Matrix").clicked() {
                         self.view = View::ViewMatrix;

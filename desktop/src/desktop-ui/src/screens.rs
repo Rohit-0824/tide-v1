@@ -2243,6 +2243,47 @@ pub fn render_advanced_mode(
     ui.label(RichText::new("Unimplemented professional features are marked unavailable.").color(tokens.on_surface_variant));
 }
 
+/// Render the AI explanation screen (V6-27). Displays a deterministic
+/// Tier 0 template explanation produced from a user-supplied topic and
+/// facts. Zero OMS/risk authority, SIMULATION_ONLY, PROVIDERS_OFF default.
+pub fn render_ai_explanation(
+    ui: &mut egui::Ui,
+    tokens: &DesignTokens,
+    explanation: Option<&hft_app::ai_provider::Explanation>,
+) {
+    ui.heading(RichText::new("AI Explanation (read-only, SIMULATION_ONLY, PROVIDERS_OFF)").color(tokens.on_surface));
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new("Deterministic offline template provider (0 MB LLM memory). Output never authorizes live trading and never mutates OMS or risk state.")
+            .color(tokens.on_surface_variant),
+    );
+    ui.add_space(8.0);
+    if let Some(exp) = explanation {
+        ui.separator();
+        ui.add_space(6.0);
+        ui.label(RichText::new(format!("Provider: {} ({:?})", exp.provider_id, exp.provider_tier)).color(tokens.on_surface_variant));
+        ui.add_space(4.0);
+        ui.label(RichText::new(&exp.summary).monospace());
+        ui.add_space(4.0);
+        if !exp.cited_fields.is_empty() {
+            ui.label(RichText::new(format!("Cited fields: {}", exp.cited_fields.join(", "))).color(tokens.on_surface_variant));
+        }
+        if !exp.caveats.is_empty() {
+            ui.label(RichText::new(format!("Caveats: {}", exp.caveats.join("; "))).color(tokens.on_surface_variant));
+        }
+        if exp.fallback_used {
+            ui.label(RichText::new(format!("Fallback used: {}", exp.fallback_reason.as_deref().unwrap_or("unknown"))).color(tokens.on_surface_variant));
+        }
+        if exp.simulation_only {
+            ui.label(RichText::new("Classification: SIMULATION_ONLY").color(tokens.on_surface_variant));
+        }
+    } else {
+        empty_state(ui, tokens, "No explanation yet", "Enter a topic and click Explain in the shell.");
+    }
+    ui.add_space(8.0);
+    ui.label(RichText::new("Unimplemented professional features are marked unavailable.").color(tokens.on_surface_variant));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

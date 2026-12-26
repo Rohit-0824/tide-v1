@@ -69,6 +69,7 @@ pub use market_data::replay::{ReplaySpeed, ReplayState};
 pub use market_data::SourceClass;
 use risk_engine::{MarketDataSnapshot, RiskConfig};
 use serde::{Deserialize, Serialize};
+use ai_provider::GroundedContext;
 use simulator::FillFixture;
 use std::collections::{HashMap, VecDeque};
 use std::fs;
@@ -1036,6 +1037,11 @@ pub enum ControlCommand {
     },
     /// Read an immutable `GenerationSnapshot` at the command `now_ms`.
     ReadGenerationSnapshot,
+    /// Request a deterministic AI explanation from the Tier 0 template
+    /// provider (read-only, SIMULATION_ONLY, zero OMS/risk authority).
+    Explain {
+        context: GroundedContext,
+    },
     /// Run a bounded explicit offline feed demo: register an instrument,
     /// apply a small deterministic sequence of snapshot/delta events via
     /// the normalizer's public APIs, and return the resulting book
@@ -1111,6 +1117,7 @@ pub enum ControlResponse {
     GenerationSnapshot(Box<GenerationSnapshot>),
     OfflineFeedDemo(Box<OfflineFeedDemoResult>),
     Replay(Option<ReplayView>),
+    Explanation(ai_provider::Explanation),
 }
 
 /// The authoritative owner of mutable financial state.
@@ -2942,6 +2949,13 @@ impl ControlService {
             ControlCommand::ReadGenerationSnapshot => Ok(ControlResponse::GenerationSnapshot(
                 Box::new(self.generation_snapshot(market_now_ms)),
             )),
+            ControlCommand::Explain { context } => {
+                let provider = ai_provider::Tier0TemplateProvider;
+                match provider.explain(&context) {
+                    Ok(exp) => Ok(ControlResponse::Explanation(exp)),
+                    Err(e) => Err(AppError::Config(e.to_string())),
+                }
+            }
             ControlCommand::RunOfflineFeedDemo => self.run_offline_feed_demo(now_ms),
             ControlCommand::Replay(command) => self.handle_replay(command, still_authorized),
         }

@@ -28,7 +28,9 @@ use hft_app::authenticated_control::{
     spawn_operator_service, OperatorHandle, OperatorReply, OperatorRequest,
 };
 use hft_app::{AppConfig, ControlCommand, ControlEvent, ControlResponse, EVENT_CHANNEL_CAPACITY};
+use hft_app::ai_provider::{GroundedContext, GroundedValue};
 use session_lock::{SessionLockMonitor, SessionSnapshot, SessionState};
+use std::collections::BTreeMap;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError};
 use std::thread;
 use std::time::Duration;
@@ -88,6 +90,10 @@ pub enum BridgeRequest {
     },
     RunOfflineFeedDemo,
     Replay(hft_app::ReplayCommand),
+    Explain {
+        topic: String,
+        facts_json: String,
+    },
 }
 
 /// Replies produced by the worker thread and consumed nonblocking by the
@@ -173,6 +179,10 @@ pub enum BridgeReply {
     Error {
         id: u64,
         message: String,
+    },
+    AiExplanation {
+        id: u64,
+        explanation: hft_app::ai_provider::Explanation,
     },
 }
 
@@ -512,12 +522,66 @@ fn request_to_command(request: BridgeRequest) -> ControlCommand {
         },
         BridgeRequest::RunOfflineFeedDemo => ControlCommand::RunOfflineFeedDemo,
         BridgeRequest::Replay(command) => ControlCommand::Replay(command),
+        BridgeRequest::Explain { topic, facts_json } => ControlCommand::Explain {
+            context: parse_grounded_context(&topic, &facts_json),
+        },
+    }
+}
+
+/// Parse a `GroundedContext` from a topic string and JSON facts object.
+/// Unknown or unparseable facts are dropped; the result is always valid.
+fn parse_grounded_context(topic: &str, facts_json: &str) -> GroundedContext {
+    let mut facts: BTreeMap<String, GroundedValue> = BTreeMap::new();
+    if let Ok(map) = serde_json::from_str::<BTreeMap<String, serde_json::Value>>(facts_json) {
+        for (k, v) in map {
+            if let Some(gv) = json_to_grounded_value(&v) {
+                facts.insert(k, gv);
+            }
+        }
+    }
+    GroundedContext {
+        schema_version: hft_app::ai_provider::AI_PROVIDER_SCHEMA_VERSION,
+        topic: topic.to_string(),
+        simulation_only: true,
+        snapshot_sha256: None,
+        facts,
+    }
+}
+
+/// Convert a `serde_json::Value` to a `GroundedValue`, returning `None`
+/// for types that cannot be represented (objects, arrays, non-finite floats).
+fn json_to_grounded_value(v: &serde_json::Value) -> Option<GroundedValue> {
+    match v {
+        serde_json::Value::Null => Some(GroundedValue::Unavailable),
+        serde_json::Value::Bool(b) => Some(GroundedValue::Bool(*b)),
+        serde_json::Value::Number(n) => {
+            if n.is_i64() {
+                Some(GroundedValue::IntPaise(n.as_i64()?))
+            } else if n.is_u64() {
+                Some(GroundedValue::Count(n.as_u64()?))
+            } else if n.is_f64() {
+                let f = n.as_f64()?;
+                if f.is_finite() {
+                    Some(GroundedValue::Float(f))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        }
+        serde_json::Value::String(s) => Some(GroundedValue::Text(s.clone())),
+        _ => None,
     }
 }
 
 fn map_response(id: u64, response: ControlResponse) -> BridgeReply {
     match response {
         ControlResponse::Replay(view) => BridgeReply::Replay { id, view },
+        ControlResponse::Explanation(explanation) => BridgeReply::AiExplanation {
+            id,
+            explanation,
+        },
         ControlResponse::GenerationSnapshot(bundle) => BridgeReply::GenerationSnapshot {
             id,
             bundle: *bundle,

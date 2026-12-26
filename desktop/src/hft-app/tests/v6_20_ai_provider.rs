@@ -7,6 +7,9 @@ use hft_app::ai_provider::{
     ProviderTransport, ProviderUnavailable, Tier0TemplateProvider, Tier1LocalSidecarAdapter,
     Tier2ByoCloudAdapter, AI_PROVIDER_SCHEMA_VERSION, MAX_EXPLANATION_BYTES,
 };
+use hft_app::{
+    generate_session_id, AppConfig, ControlCommand, ControlResponse, ControlService,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -507,4 +510,104 @@ fn router_falls_back_on_off_unknown_fields_oversized_raw_hallucination_timeout_a
         Some("provider unavailable (details redacted)")
     );
     assert!(!direct_red.fallback_reason.as_deref().unwrap().contains(secret_path));
+}
+
+#[test]
+fn control_service_explain_path_is_simulated_and_zero_authority() {
+    use hft_app::{
+        generate_session_id, AppConfig, ControlCommand, ControlResponse, ControlService,
+    };
+    use market_data::SourceClass;
+    use std::time::Instant;
+
+    let dir = std::env::temp_dir().join(format!("tide-explain-{}", generate_session_id()));
+    std::fs::create_dir_all(&dir).expect("create temp explain dir");
+    let config = AppConfig {
+        data_dir: dir.display().to_string(),
+        journal_path: dir.join("journal.sqlite").display().to_string(),
+        emergency_lock_path: dir.join("emergency.lock").display().to_string(),
+        ..AppConfig::default()
+    };
+    let mut svc = ControlService::open(config).expect("open isolated ControlService");
+    let now_ms = 1_000_000u64;
+
+    // Register a synthetic instrument so Explain can cite a real market fact.
+    svc.handle_command(
+        ControlCommand::RegisterMarketInstrument {
+            metadata: market_data::RawInstrumentMetadata {
+                instrument_id: market_data::InstrumentId::new("TCS").expect("valid instrument"),
+                source_class: SourceClass::Synthetic,
+                tick_size_paise: 1,
+                lot_size_shares: 1,
+                lower_circuit_paise: None,
+                upper_circuit_paise: None,
+                valid_from_ms: 0,
+                valid_until_ms: None,
+            },
+        },
+        now_ms,
+    )
+    .expect("register synthetic TCS");
+
+    let mut facts = std::collections::BTreeMap::new();
+    facts.insert("net_pnl_p".into(), GroundedValue::IntPaise(12_550));
+    facts.insert("trade_count".into(), GroundedValue::Count(4));
+    let context = GroundedContext {
+        schema_version: AI_PROVIDER_SCHEMA_VERSION,
+        topic: "V6-27 ControlService Explain path".into(),
+        simulation_only: true,
+        snapshot_sha256: None,
+        facts,
+    };
+
+    // Explain through ControlService returns a deterministic Tier 0 explanation
+    // with zero execution authority and SIMULATION_ONLY classification.
+    let start = Instant::now();
+    let resp = svc
+        .handle_command(ControlCommand::Explain { context: context.clone() }, now_ms)
+        .expect("explain through ControlService");
+    let elapsed = start.elapsed();
+    let ControlResponse::Explanation(exp) = resp else {
+        panic!("expected ControlResponse::Explanation");
+    };
+    assert_eq!(exp.provider_tier, ProviderTier::Tier0Template);
+    assert!(exp.simulation_only);
+    assert!(!exp.authorizes_live_trading, "Explain must never authorize live trading");
+    assert!(!exp.mutates_oms_or_risk, "Explain must never mutate OMS or risk");
+    assert_eq!(exp.schema_version, AI_PROVIDER_SCHEMA_VERSION);
+    assert!(!exp.summary.trim().is_empty());
+    assert!(!exp.cited_fields.is_empty(), "Tier 0 must cite the facts it rendered");
+    assert!(exp.cited_fields.contains(&"net_pnl_p".to_string()));
+    assert!(exp.cited_fields.contains(&"trade_count".to_string()));
+    // Direct Tier0 path via ControlService has no fallback (Tier0TemplateProvider
+    // is the terminal provider; fallback belongs to ProviderRouter).
+    assert!(!exp.fallback_used, "direct Tier0 path uses no fallback");
+    assert_eq!(exp.fallback_reason, None, "direct Tier0 path has no fallback reason");
+
+    // Non-simulation context must fail closed through the same path.
+    let bad_context = GroundedContext {
+        schema_version: AI_PROVIDER_SCHEMA_VERSION,
+        topic: "V6-27 non-simulation rejection".into(),
+        simulation_only: false,
+        snapshot_sha256: None,
+        facts,
+    };
+    assert!(svc
+        .handle_command(ControlCommand::Explain { context: bad_context }, now_ms)
+        .is_err());
+
+    // Deterministic parity: two fresh Explain calls on identical context match.
+    let a = svc
+        .handle_command(ControlCommand::Explain { context: context.clone() }, now_ms)
+        .expect("explain a");
+    let b = svc
+        .handle_command(ControlCommand::Explain { context }, now_ms)
+        .expect("explain b");
+    let ControlResponse::Explanation(a) = a else { panic!("expected Explanation a") };
+    let ControlResponse::Explanation(b) = b else { panic!("expected Explanation b") };
+    assert_eq!(a, b, "Explain must be deterministic");
+    assert!(elapsed.as_nanos() > 0);
+
+    drop(svc);
+    let _ = std::fs::remove_dir_all(&dir);
 }

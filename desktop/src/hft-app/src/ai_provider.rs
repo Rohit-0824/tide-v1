@@ -193,37 +193,54 @@ pub trait MemoryProbe: Send + Sync {
 }
 
 fn contains_kv_secret(lower: &str) -> bool {
-    let bytes = lower.as_bytes();
-    for kw in ["api_key", "api-key", "secret", "password", "token"] {
-        let kw_bytes = kw.as_bytes();
+    for kw in [
+        "api_key",
+        "api-key",
+        "secret",
+        "password",
+        "token",
+        "authorization",
+        "x-api-key",
+        "set-cookie",
+        "cookie",
+    ] {
         let mut start = 0usize;
         while let Some(rel) = lower[start..].find(kw) {
             let pos = start + rel;
-            let mut idx = pos + kw_bytes.len();
-            if idx < bytes.len() && bytes[idx] == b'"' {
-                idx += 1;
+            let prev_ok = lower[..pos]
+                .chars()
+                .next_back()
+                .map_or(true, |c| !c.is_alphanumeric() && c != '_');
+            let after = pos + kw.len();
+            if prev_ok {
+                let mut rest = lower[after..].chars().peekable();
+                if matches!(rest.peek(), Some('"' | '\'')) {
+                    rest.next();
+                }
+                while matches!(rest.peek(), Some(c) if c.is_whitespace()) {
+                    rest.next();
+                }
+                if matches!(rest.peek(), Some('=' | ':')) {
+                    return true;
+                }
             }
-            while idx < bytes.len() && bytes[idx].is_ascii_whitespace() {
-                idx += 1;
-            }
-            if idx < bytes.len() && (bytes[idx] == b'=' || bytes[idx] == b':') {
-                return true;
-            }
-            start = pos + kw_bytes.len();
+            start = after;
         }
     }
     false
 }
 
 fn contains_bearer_secret(lower: &str) -> bool {
-    let bytes = lower.as_bytes();
     let needle = "bearer";
     let mut start = 0usize;
     while let Some(rel) = lower[start..].find(needle) {
         let pos = start + rel;
-        let prev_ok = pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric();
+        let prev_ok = lower[..pos]
+            .chars()
+            .next_back()
+            .map_or(true, |c| !c.is_alphanumeric());
         let after = pos + needle.len();
-        let next_ws = after < bytes.len() && bytes[after].is_ascii_whitespace();
+        let next_ws = lower[after..].chars().next().is_some_and(char::is_whitespace);
         if prev_ok && next_ws {
             return true;
         }
@@ -278,8 +295,8 @@ pub fn is_loopback_endpoint(url: &str) -> bool {
     if trimmed.is_empty()
         || trimmed.contains('@')
         || trimmed
-            .bytes()
-            .any(|b| b < 0x20 || b == 0x7f || b.is_ascii_whitespace())
+            .chars()
+            .any(|c| (c as u32) < 0x20 || (c as u32) == 0x7f || c.is_whitespace())
     {
         return false;
     }
@@ -928,4 +945,486 @@ impl<'a> ProviderRouter<'a> {
             }
         }
     }
+}
+
+/// V6-21 pure-std numeric fidelity verification report.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NumericFidelityReport {
+    pub verified: bool,
+    pub extracted_numbers: Vec<String>,
+    pub unmatched_numbers: Vec<String>,
+    pub missing_citations: Vec<String>,
+    pub fabricated_citations: Vec<String>,
+    pub reason_codes: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NumUnit {
+    Plain,
+    Inr,
+    Paise,
+    Invalid,
+}
+
+#[derive(Clone, Debug)]
+struct ExtractedClaim {
+    raw: String,
+    unit: NumUnit,
+    negative: bool,
+    scaled_100: Option<i128>,
+    float_val: f64,
+    non_finite: bool,
+}
+
+fn parse_exact_scaled_100(unsigned: &str) -> Option<i128> {
+    if unsigned.contains('e') || unsigned.contains('E') {
+        return None;
+    }
+    let (int_part, frac_part) = match unsigned.split_once('.') {
+        Some((i, f)) => (i, f),
+        None => (unsigned, ""),
+    };
+    if int_part.is_empty() || !int_part.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if !frac_part.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let whole: i128 = int_part.parse().ok()?;
+    if frac_part.len() > 2 && frac_part[2..].bytes().any(|b| b != b'0') {
+        return None;
+    }
+    let mut frac_100: i128 = 0;
+    if let Some(&b0) = frac_part.as_bytes().first() {
+        frac_100 += i128::from(b0 - b'0') * 10;
+    }
+    if let Some(&b1) = frac_part.as_bytes().get(1) {
+        frac_100 += i128::from(b1 - b'0');
+    }
+    whole.checked_mul(100)?.checked_add(frac_100)
+}
+
+fn ends_with_word_ci(bytes: &[u8], pos: usize, needle: &[u8]) -> bool {
+    if pos < needle.len() {
+        return false;
+    }
+    let start = pos - needle.len();
+    if !bytes[start..pos].eq_ignore_ascii_case(needle) {
+        return false;
+    }
+    start == 0 || !(bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_')
+}
+
+/// Collect exact whole-token safe non-metric spans (`DR\d+`, `src-...`, `exp-[a-z]+-\d{1,4}`,
+/// `exp-\d{1,4}`, `Tier [012]`, `rev-\d{1,4}`, `v6-\d{1,2}`).
+fn collect_safe_spans(summary: &str) -> (Vec<(usize, usize)>, Vec<String>, Vec<String>) {
+    let bytes = summary.as_bytes();
+    let mut spans = Vec::new();
+    let mut dr_refs = Vec::new();
+    let mut src_refs = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let prev_ok = i == 0
+            || !(bytes[i - 1].is_ascii_alphanumeric()
+                || bytes[i - 1] == b'_'
+                || bytes[i - 1] == b'-');
+        if !prev_ok {
+            i += 1;
+            continue;
+        }
+        // DR\d+
+        if i + 3 <= bytes.len()
+            && bytes[i..i + 2].eq_ignore_ascii_case(b"dr")
+            && bytes[i + 2].is_ascii_digit()
+        {
+            let mut j = i + 2;
+            while j < bytes.len() && bytes[j].is_ascii_digit() {
+                j += 1;
+            }
+            if j == bytes.len() || !(bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+                dr_refs.push(format!("DR{}", &summary[i + 2..j]));
+                spans.push((i, j));
+                i = j;
+                continue;
+            }
+        }
+        // src-[a-z0-9_-]+
+        if i + 5 <= bytes.len()
+            && bytes[i..i + 4].eq_ignore_ascii_case(b"src-")
+            && bytes[i + 4].is_ascii_alphanumeric()
+        {
+            let mut j = i + 4;
+            while j < bytes.len()
+                && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_' || bytes[j] == b'-')
+            {
+                j += 1;
+            }
+            src_refs.push(summary[i..j].to_string());
+            spans.push((i, j));
+            i = j;
+            continue;
+        }
+        // exp-\d{1,4} or exp-[a-z]+-\d{1,4}
+        if i + 5 <= bytes.len() && bytes[i..i + 4].eq_ignore_ascii_case(b"exp-") {
+            let mut j = i + 4;
+            if bytes[j].is_ascii_alphabetic() {
+                while j < bytes.len() && bytes[j].is_ascii_alphabetic() {
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b'-' {
+                    j += 1;
+                }
+            }
+            let dstart = j;
+            while j < bytes.len() && bytes[j].is_ascii_digit() {
+                j += 1;
+            }
+            let dlen = j - dstart;
+            if (1..=4).contains(&dlen)
+                && (j == bytes.len()
+                    || !(bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_' || bytes[j] == b'.'))
+            {
+                spans.push((i, j));
+                i = j;
+                continue;
+            }
+        }
+        // rev-\d{1,4}
+        if i + 5 <= bytes.len()
+            && bytes[i..i + 4].eq_ignore_ascii_case(b"rev-")
+            && bytes[i + 4].is_ascii_digit()
+        {
+            let mut j = i + 4;
+            while j < bytes.len() && bytes[j].is_ascii_digit() {
+                j += 1;
+            }
+            if (1..=4).contains(&(j - (i + 4)))
+                && (j == bytes.len() || !(bytes[j].is_ascii_alphanumeric() || bytes[j] == b'.'))
+            {
+                spans.push((i, j));
+                i = j;
+                continue;
+            }
+        }
+        // v6-\d{1,2}
+        if i + 4 <= bytes.len()
+            && bytes[i..i + 3].eq_ignore_ascii_case(b"v6-")
+            && bytes[i + 3].is_ascii_digit()
+        {
+            let mut j = i + 3;
+            while j < bytes.len() && bytes[j].is_ascii_digit() {
+                j += 1;
+            }
+            if (1..=2).contains(&(j - (i + 3)))
+                && (j == bytes.len() || !(bytes[j].is_ascii_alphanumeric() || bytes[j] == b'.'))
+            {
+                spans.push((i, j));
+                i = j;
+                continue;
+            }
+        }
+        // Tier [012]
+        if i + 6 <= bytes.len()
+            && bytes[i..i + 4].eq_ignore_ascii_case(b"tier")
+            && bytes[i + 4].is_ascii_whitespace()
+        {
+            let mut j = i + 4;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < bytes.len()
+                && matches!(bytes[j], b'0' | b'1' | b'2')
+                && (j + 1 == bytes.len()
+                    || !(bytes[j + 1].is_ascii_alphanumeric() || bytes[j + 1] == b'.'))
+            {
+                spans.push((i, j + 1));
+                i = j + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    (spans, dr_refs, src_refs)
+}
+
+fn in_spans(start: usize, end: usize, spans: &[(usize, usize)]) -> bool {
+    spans.iter().any(|&(s, e)| s <= start && end <= e)
+}
+
+fn detect_currency_prefix(bytes: &[u8], lookback: usize) -> Option<usize> {
+    if ends_with_word_ci(bytes, lookback, b"inr") {
+        Some(lookback - 3)
+    } else if ends_with_word_ci(bytes, lookback, b"rs.") {
+        Some(lookback - 3)
+    } else if ends_with_word_ci(bytes, lookback, b"rs") {
+        Some(lookback - 2)
+    } else if lookback >= 3 && &bytes[lookback - 3..lookback] == "\u{20b9}".as_bytes() {
+        Some(lookback - 3)
+    } else {
+        None
+    }
+}
+
+fn extract_numeric_claims(summary: &str, safe_spans: &[(usize, usize)]) -> Vec<ExtractedClaim> {
+    let mut claims = Vec::new();
+    let bytes = summary.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let ch = bytes[i];
+        let starts_signed_num = (ch == b'-' || ch == b'+')
+            && i + 1 < bytes.len()
+            && bytes[i + 1].is_ascii_digit();
+        if !ch.is_ascii_digit() && !starts_signed_num {
+            i += 1;
+            continue;
+        }
+        let tok_start = i;
+        let has_explicit_sign = bytes[i] == b'-' || bytes[i] == b'+';
+        let neg_token = bytes[i] == b'-';
+        if has_explicit_sign {
+            i += 1;
+        }
+        let num_start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        while i + 1 < bytes.len() && bytes[i] == b',' && bytes[i + 1].is_ascii_digit() {
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+        }
+        if i < bytes.len()
+            && bytes[i] == b'.'
+            && i + 1 < bytes.len()
+            && bytes[i + 1].is_ascii_digit()
+        {
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+        }
+        if i < bytes.len() && (bytes[i] == b'e' || bytes[i] == b'E') {
+            let save = i;
+            i += 1;
+            if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
+                i += 1;
+            }
+            let exp_digits_start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i == exp_digits_start {
+                i = save;
+            }
+        }
+        let num_end = i;
+        debug_assert!(num_end > tok_start);
+        if num_end <= num_start {
+            i = tok_start + 1;
+            continue;
+        }
+
+        // Check currency prefix immediately before tok_start (skipping ASCII whitespace).
+        let mut lookback = tok_start;
+        while lookback > 0 && bytes[lookback - 1].is_ascii_whitespace() {
+            lookback -= 1;
+        }
+        let cur_start_opt = detect_currency_prefix(bytes, lookback);
+        let mut unit = NumUnit::Plain;
+        let mut neg = neg_token;
+        let mut double_neg = false;
+        if let Some(cur_start) = cur_start_opt {
+            unit = NumUnit::Inr;
+            let mut before_cur = cur_start;
+            while before_cur > 0 && bytes[before_cur - 1].is_ascii_whitespace() {
+                before_cur -= 1;
+            }
+            if before_cur > 0 && bytes[before_cur - 1] == b'-' {
+                if has_explicit_sign {
+                    double_neg = true;
+                } else {
+                    neg = true;
+                }
+            }
+        }
+        // Check paise suffix (including leading "- 12550 paise" and mixed "INR 125.50 paise").
+        let mut lookahead = num_end;
+        while lookahead < bytes.len() && bytes[lookahead].is_ascii_whitespace() {
+            lookahead += 1;
+        }
+        let has_paise = bytes[lookahead..].len() >= 5
+            && bytes[lookahead..lookahead + 5].eq_ignore_ascii_case(b"paise")
+            && (lookahead + 5 == bytes.len() || !bytes[lookahead + 5].is_ascii_alphanumeric());
+        if has_paise {
+            if unit == NumUnit::Inr {
+                unit = NumUnit::Invalid;
+            } else {
+                unit = NumUnit::Paise;
+                if !neg_token && lookback > 0 && bytes[lookback - 1] == b'-' {
+                    neg = true;
+                }
+            }
+        } else if unit == NumUnit::Plain
+            && lookback > 0
+            && bytes[lookback - 1] == b'-'
+            && (lookback == 1
+                || !(bytes[lookback - 2].is_ascii_alphanumeric() || bytes[lookback - 2] == b'_'))
+        {
+            if has_explicit_sign {
+                unit = NumUnit::Invalid;
+            } else {
+                neg = true;
+            }
+        }
+        if double_neg {
+            unit = NumUnit::Invalid;
+        }
+
+        // Skip safe non-metric identifier tokens ONLY when no currency/paise/invalid marker applies.
+        if unit == NumUnit::Plain && !has_explicit_sign && in_spans(num_start, num_end, safe_spans) {
+            continue;
+        }
+        // Ignore hyphenated word-joined digits inside safe spans (e.g., "exp-alpha-001").
+        if unit == NumUnit::Plain && neg_token && in_spans(num_start, num_end, safe_spans) {
+            continue;
+        }
+
+        let raw_slice = &summary[tok_start..num_end];
+        let unsigned_clean: String = summary[num_start..num_end]
+            .chars()
+            .filter(|&c| c != ',')
+            .collect();
+        let (float_val, non_finite, scaled_100, is_zero) = match unsigned_clean.parse::<f64>() {
+            Ok(abs_f) if abs_f.is_finite() => {
+                let fv = if neg && abs_f != 0.0 { -abs_f } else { abs_f };
+                let s100 = parse_exact_scaled_100(&unsigned_clean)
+                    .and_then(|v| if neg { v.checked_neg() } else { Some(v) });
+                (fv, false, s100, abs_f == 0.0)
+            }
+            _ => (f64::INFINITY, true, None, false),
+        };
+        claims.push(ExtractedClaim {
+            raw: raw_slice.to_string(),
+            unit,
+            negative: neg && !is_zero,
+            scaled_100,
+            float_val,
+            non_finite,
+        });
+    }
+    claims
+}
+
+fn claim_matches_value(claim: &ExtractedClaim, value: &GroundedValue) -> bool {
+    if claim.non_finite || claim.unit == NumUnit::Invalid {
+        return false;
+    }
+    match value {
+        GroundedValue::IntPaise(p) => {
+            let p128 = i128::from(*p);
+            match claim.unit {
+                NumUnit::Inr => claim.scaled_100 == Some(p128),
+                NumUnit::Paise | NumUnit::Plain => claim.scaled_100 == p128.checked_mul(100),
+                NumUnit::Invalid => false,
+            }
+        }
+        GroundedValue::Count(c) => {
+            if claim.unit != NumUnit::Plain || claim.negative {
+                return false;
+            }
+            claim.scaled_100 == i128::from(*c).checked_mul(100)
+        }
+        GroundedValue::Float(f) => {
+            if claim.unit != NumUnit::Plain || !f.is_finite() {
+                return false;
+            }
+            if *f == 0.0 {
+                return claim.float_val == 0.0;
+            }
+            if claim.float_val.is_sign_negative() != f.is_sign_negative() {
+                return false;
+            }
+            let diff = (claim.float_val - f).abs();
+            diff <= (1e-6_f64 * f.abs()).max(1e-9_f64)
+        }
+        GroundedValue::Text(_) | GroundedValue::Bool(_) | GroundedValue::Unavailable => false,
+    }
+}
+
+/// Verifies numeric and citation claims inside `explanation.summary` against `context.facts`
+/// and caller-supplied allowlists (never auto-allowing fabricated `DR`/`src-` references).
+pub fn verify_numeric_fidelity_with_citations(
+    explanation: &Explanation,
+    context: &GroundedContext,
+    allowed_source_ids: &[&str],
+    allowed_dr_ids: &[&str],
+) -> NumericFidelityReport {
+    let (safe_spans, dr_refs, src_refs) = collect_safe_spans(&explanation.summary);
+    let mut fabricated_citations = Vec::new();
+    let mut reason_codes = Vec::new();
+
+    for dr in dr_refs {
+        if !allowed_dr_ids.iter().any(|a| a.eq_ignore_ascii_case(&dr))
+            && !fabricated_citations.contains(&dr)
+        {
+            fabricated_citations.push(dr);
+        }
+    }
+    for src in src_refs {
+        if !allowed_source_ids.iter().any(|a| a.eq_ignore_ascii_case(&src))
+            && !fabricated_citations.contains(&src)
+        {
+            fabricated_citations.push(src);
+        }
+    }
+    if !fabricated_citations.is_empty() {
+        reason_codes.push("FABRICATED_CITATION".to_string());
+    }
+
+    let claims = extract_numeric_claims(&explanation.summary, &safe_spans);
+    let extracted_numbers: Vec<String> = claims.iter().map(|c| c.raw.clone()).collect();
+    let mut missing_citations = Vec::new();
+    let valid_cited: Vec<&str> = explanation
+        .cited_fields
+        .iter()
+        .map(String::as_str)
+        .filter(|k| context.facts.contains_key(*k))
+        .collect();
+    if !claims.is_empty() && valid_cited.is_empty() {
+        missing_citations.push("cited_fields".to_string());
+        reason_codes.push("MISSING_CITATION".to_string());
+    }
+    let mut unmatched_numbers = Vec::new();
+    for claim in &claims {
+        let matched = valid_cited
+            .iter()
+            .filter_map(|k| context.facts.get(*k))
+            .any(|v| claim_matches_value(claim, v));
+        if !matched {
+            unmatched_numbers.push(claim.raw.clone());
+        }
+    }
+    if !unmatched_numbers.is_empty() {
+        reason_codes.push("NUMERIC_FIDELITY_FAILED".to_string());
+    }
+    NumericFidelityReport {
+        verified: fabricated_citations.is_empty()
+            && missing_citations.is_empty()
+            && unmatched_numbers.is_empty(),
+        extracted_numbers,
+        unmatched_numbers,
+        missing_citations,
+        fabricated_citations,
+        reason_codes,
+    }
+}
+
+/// Convenience wrapper verifying numeric claims with empty DR/source allowlists (fail-closed on
+/// any unverified `DR\d+` or `src-...` citation).
+pub fn verify_numeric_fidelity(
+    explanation: &Explanation,
+    context: &GroundedContext,
+) -> NumericFidelityReport {
+    verify_numeric_fidelity_with_citations(explanation, context, &[], &[])
 }
