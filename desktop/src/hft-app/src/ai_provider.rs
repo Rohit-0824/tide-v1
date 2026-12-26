@@ -1241,7 +1241,7 @@ fn extract_numeric_claims(summary: &str, safe_spans: &[(usize, usize)]) -> Vec<E
                 before_cur -= 1;
             }
             if before_cur > 0 && bytes[before_cur - 1] == b'-' {
-                if neg_token {
+                if has_explicit_sign {
                     double_neg = true;
                 } else {
                     neg = true;
@@ -1265,6 +1265,13 @@ fn extract_numeric_claims(summary: &str, safe_spans: &[(usize, usize)]) -> Vec<E
                     neg = true;
                 }
             }
+        } else if unit == NumUnit::Plain
+            && !has_explicit_sign
+            && lookback > 0
+            && bytes[lookback - 1] == b'-'
+            && (lookback == 1 || !(bytes[lookback - 2].is_ascii_alphanumeric() || bytes[lookback - 2] == b'_'))
+        {
+            neg = true;
         }
         if double_neg {
             unit = NumUnit::Invalid;

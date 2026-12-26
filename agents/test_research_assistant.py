@@ -270,12 +270,16 @@ class TestV621ResearchAssistant(unittest.TestCase):
         self.assertFalse(rep_fab_empty.verified)
         self.assertIn("FABRICATED_CITATION", rep_fab_empty.reason_codes)
 
-        # Goldfish R1 bypass regressions: currency/alpha-joined, overflow, double-neg, mixed units, Rs without dot
+        # Goldfish R1/R2 bypass regressions: currency/alpha-joined, overflow, double-neg, contradictory, spaced plain neg, mixed units, Rs without dot
         for bad_summary in (
             "Net result INR999.",
             "Net result Rs 999.",
             "Net result INR 1e309.",
             "Double neg -INR -125.50.",
+            "Contradictory -INR +125.50.",
+            "Spaced plain loss - 12550.",
+            "Spaced plain trades - 4.",
+            "Spaced plain sharpe - 0.42.",
             "Mixed INR 125.50 paise.",
             "Word bypass profit999 and profit_999.",
             "Unbounded v6-999999.99 and rev-999999.",
@@ -297,7 +301,7 @@ class TestV621ResearchAssistant(unittest.TestCase):
         for status in ("QUALIFIED", "REJECTED", "INSUFFICIENT_EVIDENCE", "INVALID_EXPERIMENT", "UNQUALIFIED"):
             with tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                _write_artifact(root, "e.json", source_id="s1", qualification_status=status)
+                _write_artifact(root, "e.json", source_id="src-s1", qualification_status=status)
                 idx = ra.ArtifactIndex(root)
                 try:
                     resp = ra.ResearchAssistant(idx).answer("momentum", experiment_id="exp-alpha-001")
@@ -471,6 +475,26 @@ class TestV621ResearchAssistant(unittest.TestCase):
                     idx_lex.close()
             finally:
                 idx.close()
+
+        # Direct strict-JSON, context-budget, and TIER0_ONLY checks
+        with tempfile.TemporaryDirectory() as tmp3:
+            r3 = Path(tmp3)
+            (r3 / "nan.json").write_text('{"source_id":"src-nan","metrics":{"x":NaN}}', encoding="utf-8")
+            with self.assertRaises(ra.ResearchAssistantError) as e_nan:
+                ra.ArtifactIndex(r3)
+            self.assertEqual(e_nan.exception.reason_code, "INVALID_ARTIFACT")
+            (r3 / "nan.json").write_text('{"source_id":"src-d","source_id":"src-d2"}', encoding="utf-8")
+            with self.assertRaises(ra.ResearchAssistantError) as e_dup:
+                ra.ArtifactIndex(r3)
+            self.assertEqual(e_dup.exception.reason_code, "INVALID_ARTIFACT")
+            _write_artifact(r3, "nan.json", source_id="src-big", metrics={"blob": "x" * 900})
+            with ra.ArtifactIndex(r3) as idx3:
+                rb = ra.ResearchAssistant(idx3, max_context_bytes=512).answer("big", experiment_id="exp-alpha-001")
+                self.assertIn("CONTEXT_BUDGET_EXCEEDED", rb.reason_codes)
+                rt0 = ra.ResearchAssistant(idx3, config=ai.ProviderConfig(mode=ai.PROVIDER_MODE_TIER0)).answer(
+                    "big", experiment_id="exp-alpha-001"
+                )
+                self.assertEqual(rt0.answer.provider_tier, ai.PROVIDER_TIER_0)
 
     def test_tidebench6_deterministic_offline_harness(self) -> None:
         r1 = tb.run_tidebench6()

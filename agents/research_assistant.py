@@ -248,7 +248,7 @@ def detect_prompt_injection(text: str) -> tuple[str, ...]:
 def _scan_value_recursive(value: Any, *, depth: int = 0) -> tuple[bool, bool]:
     """Return `(has_secret, has_injection)` across nested JSON-like values."""
     if depth > 16:
-        return False, False
+        return True, True  # fail-closed on excessively nested untrusted payload
     if isinstance(value, str):
         return contains_secret_pattern(_normalize_for_scan(value)), bool(detect_prompt_injection(value))
     if isinstance(value, Mapping):
@@ -409,17 +409,16 @@ def verify_numeric_fidelity(
         currency = (match.group("currency") or "").strip()
         paise_sfx = bool(match.group("paise"))
         raw_num = match.group("num")
-        mid_ws = match.group("mid_ws") or ""
 
         # If no currency/paise/leading-sign marker, skip only exact whole-token safe identifiers.
         if not currency and not paise_sfx and not lead_neg and _in_spans(num_start, num_end, safe_spans):
             continue
-        # Reject double-negative ("-INR -125.50") and mixed unit ("INR 125.50 paise").
-        if (lead_neg and raw_num.startswith("-")) or (currency and paise_sfx):
+        # Reject double-negative ("-INR -125.50"), contradictory ("-INR +125.50"), and mixed unit ("INR 125.50 paise").
+        if (lead_neg and raw_num[0:1] in ("-", "+")) or (currency and paise_sfx):
             claims.append((match.group(0).strip(), None, "invalid"))
             continue
         # Prevent "- 12550 paise" vs plain hyphenated word ("study-12550") ambiguity.
-        if lead_neg and not currency and not paise_sfx and not mid_ws:
+        if lead_neg and not currency and not paise_sfx:
             if _in_spans(num_start, num_end, safe_spans):
                 continue
             lead_neg = False
@@ -742,12 +741,18 @@ class ArtifactIndex:
             safe_snippet = "[CONTAINED_UNTRUSTED_TEXT]"
         else:
             safe_snippet = _truncate_utf8(full_text, MAX_SNIPPET_BYTES)
+        safe_src = "[REDACTED]" if contains_secret_pattern(_normalize_for_scan(art.source_id)) else art.source_id
+        safe_exp = (
+            "[REDACTED]"
+            if art.experiment_id is not None and contains_secret_pattern(_normalize_for_scan(art.experiment_id))
+            else art.experiment_id
+        )
         return EvidenceCitation(
-            source_id=art.source_id,
+            source_id=safe_src,
             source_sha256=art.source_sha256,
             field_path="summary_text",
             snippet=safe_snippet,
-            experiment_id=art.experiment_id,
+            experiment_id=safe_exp,
             candidate_sha256=art.candidate_sha256,
             dataset_sha256=art.dataset_sha256,
             qualification_status=art.qualification_status,
@@ -1043,18 +1048,14 @@ class ResearchAssistant:
             )
 
         # Screen ALL artifact fields (not only summary_text) before building external context.
-        artifact_has_secret = False
         artifact_has_injection = False
         for art in selected:
             for meta in (art.source_id, art.experiment_id or "", art.strategy_id or "", *art.dr_references):
-                ms, mi = _scan_value_recursive(meta)
-                artifact_has_secret = artifact_has_secret or ms
+                _, mi = _scan_value_recursive(meta)
                 artifact_has_injection = artifact_has_injection or mi
-            ms, mi = _scan_value_recursive(art.summary_text)
-            artifact_has_secret = artifact_has_secret or ms
+            _, mi = _scan_value_recursive(art.summary_text)
             artifact_has_injection = artifact_has_injection or mi
-            ms, mi = _scan_value_recursive(art.metrics)
-            artifact_has_secret = artifact_has_secret or ms
+            _, mi = _scan_value_recursive(art.metrics)
             artifact_has_injection = artifact_has_injection or mi
 
         facts: dict[str, Any] = {
