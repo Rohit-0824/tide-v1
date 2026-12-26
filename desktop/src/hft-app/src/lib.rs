@@ -49,7 +49,7 @@ use market_data::{
     compute_book_analytics, AppliedKind, BookAnalytics as MarketBookAnalytics, BoundedPriceHistory,
     BoundedUpdateRate, InstrumentId, InstrumentMetadata, InstrumentRegistry, MarkQuality, MarketDataConfig,
     Normalizer, PriceLevelInput, RawDelta, RawInstrumentMetadata, RawSnapshot, RawTrade,
-    SourceClass, SourceEvent, StreamId, StreamStateView, HARD_MAX_MARK_AGE_MS,
+    SourceEvent, StreamId, StreamStateView, HARD_MAX_MARK_AGE_MS,
     FeedAction, FeedEvent, FeedFailure, FeedStatus, FeedSupervisor, MAX_INSTRUMENTS,
 };
 use oms::ledger::{

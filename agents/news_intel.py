@@ -178,15 +178,25 @@ class BiTemporalNewsStore:
             rec for rec in self._records if _parse_utc(rec.observed_at_utc) <= cutoff
         ]
         superseded_ids: set[str] = set()
+        superseded_groups: set[str] = set()
         if resolve_corrections:
             for rec in eligible:
                 if not rec.quarantined and rec.supersedes_record_id:
                     superseded_ids.add(rec.supersedes_record_id)
+            for rec in eligible:
+                if rec.record_id in superseded_ids:
+                    superseded_groups.add(rec.dedup_group_id)
 
         seen_groups: set[str] = set()
         out: list[BiTemporalRecord] = []
         for rec in eligible:
-            if resolve_corrections and rec.record_id in superseded_ids:
+            if resolve_corrections and (
+                rec.record_id in superseded_ids
+                or (
+                    rec.dedup_group_id in superseded_groups
+                    and not rec.supersedes_record_id
+                )
+            ):
                 continue
             if not include_quarantined and rec.quarantined:
                 continue
