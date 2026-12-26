@@ -122,15 +122,27 @@ pub fn render_market_status(ui: &mut egui::Ui, tokens: &DesignTokens, market: Op
     ui.add_space(4.0);
     match market {
         None => {
-            status_indicator(ui, tokens, StatusKind::Error, "Market: Unavailable (no generation snapshot loaded)");
+            status_indicator(
+                ui,
+                tokens,
+                StatusKind::Error,
+                "Market status: Unavailable (no generation snapshot loaded)",
+            );
         }
         Some(bundle) => {
             ui.horizontal(|ui| {
                 status_indicator(ui, tokens, StatusKind::Info, &format!("Classification: {}", bundle.trading_classification));
                 ui.add_space(12.0);
                 freshness_badge(ui, tokens, bundle.data_freshness);
+                ui.label(
+                    RichText::new(format!("Data freshness: {:?}", bundle.data_freshness))
+                        .color(tokens.on_surface_variant),
+                );
                 ui.add_space(12.0);
-                ui.label(RichText::new(format!("Coverage: {}", if bundle.complete { "Complete" } else { "Partial" })).color(tokens.on_surface_variant));
+                ui.label(
+                    RichText::new(format!("Valuation coverage complete: {}", bundle.complete))
+                        .color(tokens.on_surface_variant),
+                );
             });
             ui.add_space(4.0);
             ui.horizontal(|ui| {

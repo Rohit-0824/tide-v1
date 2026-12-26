@@ -7007,24 +7007,29 @@ mod tests {
     fn position_split_capability_and_intent_audits_stay_authoritative() {
         let mut oms = new_oms();
         let _proof = oms.paper_capability().proof();
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let now_ns = now_ms.saturating_mul(1_000_000);
         let md = MarketDataSnapshot {
             instrument_id: "RELIANCE".to_string(),
             bid: Price(1000_00),
             ask: Price(1000_00),
-            timestamp_ms: 1_000,
+            timestamp_ms: now_ms,
         };
         let buy_id = oms
-            .submit_order("pos-buy", "RELIANCE".into(), Side::Buy, Price(1000_00), Qty(10), Some(&md), 1_000)
+            .submit_order("pos-buy", "RELIANCE".into(), Side::Buy, Price(1000_00), Qty(10), Some(&md), now_ns)
             .unwrap();
-        oms.process_fill(buy_id, "RELIANCE", Side::Buy, Price(1000_00), Qty(10), 1_100)
+        oms.process_fill(buy_id, "RELIANCE", Side::Buy, Price(1000_00), Qty(10), now_ns + 100)
             .unwrap();
         let dup_id = oms
-            .submit_order("pos-buy", "RELIANCE".into(), Side::Buy, Price(1000_00), Qty(10), Some(&md), 1_150)
+            .submit_order("pos-buy", "RELIANCE".into(), Side::Buy, Price(1000_00), Qty(10), Some(&md), now_ns + 150)
             .unwrap();
         assert_eq!(dup_id, buy_id);
 
         let _sell_id = oms
-            .submit_order("pos-sell", "RELIANCE".into(), Side::Sell, Price(1000_00), Qty(4), Some(&md), 1_200)
+            .submit_order("pos-sell", "RELIANCE".into(), Side::Sell, Price(1000_00), Qty(4), Some(&md), now_ns + 200)
             .unwrap();
         let pos = oms.get_position("RELIANCE").unwrap();
         assert_eq!(pos.quantity, Qty(10));
