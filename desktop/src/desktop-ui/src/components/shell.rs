@@ -57,6 +57,59 @@ pub const REFERENCE_SCREEN_LABELS: &[&str] = &[
     "Advanced Mode",
 ];
 
+/// Disposition for each of the 22 target application views (`V6-45`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ViewDisposition {
+    Implemented,
+    Deferred,
+    Blocked,
+}
+
+impl ViewDisposition {
+    pub fn label(self) -> &'static str {
+        match self {
+            ViewDisposition::Implemented => "Implemented",
+            ViewDisposition::Deferred => "Deferred",
+            ViewDisposition::Blocked => "Blocked",
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct ViewMatrixEntry {
+    pub index: u8,
+    pub label: &'static str,
+    pub route: &'static str,
+    pub disposition: ViewDisposition,
+    pub reason: &'static str,
+}
+
+/// Complete 22-target view disposition matrix routed through the desktop shell.
+pub const VIEW_DISPOSITIONS: &[ViewMatrixEntry] = &[
+    ViewMatrixEntry { index: 1, label: "Trading Desk (Home)", route: "Primary(0)", disposition: ViewDisposition::Implemented, reason: "Account, risk, freshness, bounded market view, replay launcher." },
+    ViewMatrixEntry { index: 2, label: "Orders & Positions Split", route: "Primary(1)", disposition: ViewDisposition::Implemented, reason: "Authoritative orders, Unknown state, cancel flow, confirmed/reserved/available OMS split (V6-26)." },
+    ViewMatrixEntry { index: 3, label: "Reports / Returns", route: "Primary(2)", disposition: ViewDisposition::Implemented, reason: "Balances, history, CSV export with formula guard." },
+    ViewMatrixEntry { index: 4, label: "P&L Waterfall", route: "Primary(2)", disposition: ViewDisposition::Implemented, reason: "Starting capital to net P&L table (V6-26)." },
+    ViewMatrixEntry { index: 5, label: "Strategy Lab", route: "Primary(3)", disposition: ViewDisposition::Implemented, reason: "tide-lab evaluation runner, cached catalog descriptors, comparison table (V6-25)." },
+    ViewMatrixEntry { index: 6, label: "Experiment Registry View", route: "Primary(3)", disposition: ViewDisposition::Implemented, reason: "Cached read-only V6-17/V6-18 manifest summary; rejected items non-activatable." },
+    ViewMatrixEntry { index: 7, label: "Risk Controls (Safety)", route: "Primary(4)", disposition: ViewDisposition::Implemented, reason: "Read-only risk limits, lock state, controlled reduce-only exit." },
+    ViewMatrixEntry { index: 8, label: "Connections", route: "Primary(5)", disposition: ViewDisposition::Implemented, reason: "Local backend, offline feed, SIMULATION_ONLY status." },
+    ViewMatrixEntry { index: 9, label: "Settings & Accessibility", route: "Primary(5)", disposition: ViewDisposition::Implemented, reason: "Theme mode, text zoom (0.9..=1.5), reset, experience mode (V6-23)." },
+    ViewMatrixEntry { index: 10, label: "Market Depth (Observed)", route: "MarketDepth", disposition: ViewDisposition::Implemented, reason: "Observed L1/L2 depth and typed SourceClass fidelity; zero fabrication." },
+    ViewMatrixEntry { index: 11, label: "Audit Records", route: "AuditRecords", disposition: ViewDisposition::Implemented, reason: "Generation-accurate lazy audit trail, order-ID search, refresh, redacted CSV export." },
+    ViewMatrixEntry { index: 12, label: "Offline Replay Panel", route: "Primary(0)", disposition: ViewDisposition::Implemented, reason: "Virtual tape timestamp, last receive time, inline disabled reasons." },
+    ViewMatrixEntry { index: 13, label: "First-Time Setup", route: "FirstTimeSetup", disposition: ViewDisposition::Implemented, reason: "Interactive offline simulation checklist; explicit confirmation." },
+    ViewMatrixEntry { index: 14, label: "Emergency Stop & Recovery", route: "EmergencyRecovery", disposition: ViewDisposition::Implemented, reason: "Latch status, unresolved counts, password-confirmed unlock." },
+    ViewMatrixEntry { index: 15, label: "Advanced Mode", route: "AdvancedMode", disposition: ViewDisposition::Implemented, reason: "Diagnostics, SQLite health, pressure budget, feed supervisor." },
+    ViewMatrixEntry { index: 16, label: "View Matrix", route: "ViewMatrix", disposition: ViewDisposition::Implemented, reason: "Shell-routed disposition table for all 22 target views (V6-45)." },
+    ViewMatrixEntry { index: 17, label: "Financial News & Filings", route: "FinancialNews", disposition: ViewDisposition::Implemented, reason: "Read-only local bi-temporal news/filings view showing observed time, corrections, and disputed claims (V6-41/V6-45)." },
+    ViewMatrixEntry { index: 18, label: "Sign-In & Session Lock", route: "Gate", disposition: ViewDisposition::Implemented, reason: "Local owner passphrase gate and OS workstation lock monitor." },
+    ViewMatrixEntry { index: 19, label: "AI Intelligence / Explanations", route: "N/A", disposition: ViewDisposition::Blocked, reason: "BLOCKED_DEPENDENCY: awaiting V6-21 PR #48 merge approval (V6-27)." },
+    ViewMatrixEntry { index: 20, label: "Live Trading Authorization", route: "LiveTradingAuthorization", disposition: ViewDisposition::Blocked, reason: "SIMULATION_ONLY / permanently disabled until regulatory & broker gates." },
+    ViewMatrixEntry { index: 21, label: "Live Broker Feed & Order Routing", route: "N/A", disposition: ViewDisposition::Blocked, reason: "PROVIDERS_OFF default; no live broker adapter authorized." },
+    ViewMatrixEntry { index: 22, label: "Native Windows Acceptance / Installer", route: "N/A", disposition: ViewDisposition::Deferred, reason: "V6-33 NEEDS_OWNER: Win+L, DPI, installer validation outside coding-only pass." },
+];
+
 #[derive(Clone, Debug)]
 pub struct ShellState {
     pub selected_screen: usize,
@@ -218,5 +271,12 @@ mod tests {
         assert!(!state.emergency_dialog.open);
         assert!(!state.emergency_requested);
         assert!(state.emergency_dialog.danger);
+    }
+
+    #[test]
+    fn view_dispositions_cover_all_22_targets() {
+        assert_eq!(VIEW_DISPOSITIONS.len(), 22);
+        assert!(VIEW_DISPOSITIONS.iter().any(|e| e.label.contains("AI Intelligence") && e.disposition == ViewDisposition::Blocked));
+        assert!(VIEW_DISPOSITIONS.iter().any(|e| e.label.contains("Native Windows Acceptance") && e.disposition == ViewDisposition::Deferred));
     }
 }

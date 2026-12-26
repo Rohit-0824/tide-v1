@@ -4,12 +4,13 @@
 //! network, filesystem, or clock access. Floating-point research metrics must
 //! never enter authoritative integer-paise financial state.
 //!
-//! Unrelated V6-44 estimators (Sortino, Net Profit Factor, ADF/KPSS, SPRT, VaR/ES, FDR)
-//! remain deferred.
+//! V6-16 Slices 1 & 2 primitives plus V6-44 advanced research estimators
+//! (Sortino, Net Profit Factor, Historical VaR/ES, Benjamini-Hochberg FDR, Page-Hinkley drift).
 
 use std::error::Error;
 use std::fmt;
 
+pub mod advanced;
 pub mod correlation;
 pub mod dispersion;
 pub mod distribution;
@@ -19,6 +20,10 @@ pub mod overfitting;
 pub mod returns;
 pub mod rolling;
 
+pub use advanced::{
+    benjamini_hochberg_fdr, expected_shortfall, historical_var, net_profit_factor,
+    page_hinkley_drift, sortino_ratio,
+};
 pub use correlation::{covariance, pearson_correlation};
 pub use dispersion::{mean, std_dev, variance};
 pub use distribution::{normal_cdf, normal_ppf};

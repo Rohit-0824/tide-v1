@@ -345,6 +345,7 @@ const SESSION_GATE_REQUIRED: u8 = 0x80;
 
 pub struct RiskEngine {
     config: RiskConfig,
+    policy_version: RiskPolicyVersion,
     state: Arc<RwLock<SessionState>>,
     /// Encoded session gate: low bits = SessionStatus, high bit = required.
     /// One atomic so required/status can never be read half-updated.
@@ -368,13 +369,42 @@ impl RiskEngine {
         if config.session_id == 0 {
             return Err(CoreTypeError::Overflow);
         }
+        let policy_version = RiskPolicyVersion::default_simulation();
+        if policy_version.validate().is_err() {
+            return Err(CoreTypeError::Overflow);
+        }
 
         let state = SessionState::new(&config);
         Ok(Self {
             config,
+            policy_version,
             state: Arc::new(RwLock::new(state)),
             session_gate: AtomicU8::new(SessionStatus::Unknown as u8),
         })
+    }
+
+    pub fn policy_version(&self) -> &RiskPolicyVersion {
+        &self.policy_version
+    }
+
+    pub fn compliance_gate_report(
+        &self,
+        data_fresh: bool,
+        exposure_ok: bool,
+        loss_and_dd_ok: bool,
+        rate_and_idem_ok: bool,
+    ) -> ComplianceGateReport {
+        let emergency_locked = self.state.read().unwrap().emergency_locked;
+        let session_valid = self.session_rejection(OrderSide::Buy).is_none();
+        evaluate_compliance_gates(
+            &self.policy_version,
+            emergency_locked,
+            session_valid,
+            data_fresh,
+            exposure_ok,
+            loss_and_dd_ok,
+            rate_and_idem_ok,
+        )
     }
 
     pub fn new_with_starting_capital(config: RiskConfig, starting_capital: Money) -> CoreTypeResult<Self> {
@@ -1403,12 +1433,22 @@ impl RiskEngine {
         }
 
         // Confirmed reducible inventory only: an unknown position is never
-        // inventory, and the quantity can never create a short.
+        // inventory, and the quantity can never create a short or flip exposure.
         let available_qty = state.positions.get(&intent.instrument_id).map(|p| p.quantity).unwrap_or(Qty::ZERO);
-        if available_qty.0 <= 0 || intent.quantity.0 > available_qty.0 {
-            let decision = RiskDecision::Rejected {
-                reason: RejectionReason::InsufficientHoldings { required: intent.quantity, available: available_qty },
-            };
+        let delta = match intent.quantity.0.checked_neg() {
+            Some(d) => d,
+            None => {
+                let decision = RiskDecision::Rejected {
+                    reason: RejectionReason::InvalidMarketData {
+                        detail: "reduce-only quantity overflow".to_string(),
+                    },
+                };
+                state.processed_idempotency_keys.insert(intent.idempotency_key.clone(), decision.clone());
+                return decision;
+            }
+        };
+        if let Err(reason) = ExposureReductionGuard::validate_reduce_only(available_qty.0, delta) {
+            let decision = RiskDecision::Rejected { reason };
             state.processed_idempotency_keys.insert(intent.idempotency_key.clone(), decision.clone());
             return decision;
         }
@@ -1584,6 +1624,163 @@ impl RiskEngine {
 
     pub fn generate_session_id() -> u128 {
         generate_session_id()
+    }
+}
+
+/// Versioned risk policy metadata (`V6-38`). Always rejects live activation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RiskPolicyVersion {
+    pub policy_id: String,
+    pub major: u16,
+    pub minor: u16,
+    pub patch: u16,
+    pub simulation_only: bool,
+}
+
+impl RiskPolicyVersion {
+    pub fn default_simulation() -> Self {
+        Self {
+            policy_id: "tide-paper-risk-policy".to_string(),
+            major: 1,
+            minor: 0,
+            patch: 0,
+            simulation_only: true,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), RiskError> {
+        if self.policy_id.trim().is_empty() {
+            return Err(RiskError::ConfigError("risk policy_id must not be empty".to_string()));
+        }
+        if !self.simulation_only {
+            return Err(RiskError::LiveTradingDisabled);
+        }
+        Ok(())
+    }
+}
+
+/// Structured compliance gates C1..C7 (`V6-38`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ComplianceGate {
+    C1SimulationOnly,
+    C2EmergencyClear,
+    C3ValidSession,
+    C4FreshMarketData,
+    C5ExposureWithinLimits,
+    C6DailyLossAndDrawdown,
+    C7RateAndIdempotency,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComplianceGateResult {
+    pub gate: ComplianceGate,
+    pub passed: bool,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComplianceGateReport {
+    pub policy: RiskPolicyVersion,
+    pub gates: Vec<ComplianceGateResult>,
+    pub all_passed: bool,
+    /// True even under emergency lock so read-only reconciliation stays allowed.
+    pub allows_reconciliation_only: bool,
+}
+
+/// Evaluates all seven compliance gates C1..C7 without short-circuiting.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_compliance_gates(
+    policy: &RiskPolicyVersion,
+    emergency_locked: bool,
+    session_valid: bool,
+    data_fresh: bool,
+    exposure_ok: bool,
+    loss_and_dd_ok: bool,
+    rate_and_idem_ok: bool,
+) -> ComplianceGateReport {
+    let c1_ok = policy.validate().is_ok();
+    let gates = vec![
+        ComplianceGateResult {
+            gate: ComplianceGate::C1SimulationOnly,
+            passed: c1_ok,
+            detail: if c1_ok {
+                "SIMULATION_ONLY policy valid".to_string()
+            } else {
+                "Policy invalid or live trading forbidden".to_string()
+            },
+        },
+        ComplianceGateResult {
+            gate: ComplianceGate::C2EmergencyClear,
+            passed: !emergency_locked,
+            detail: if !emergency_locked {
+                "Emergency latch clear".to_string()
+            } else {
+                "Emergency latch engaged; new risk-increasing intent blocked, reconciliation permitted".to_string()
+            },
+        },
+        ComplianceGateResult {
+            gate: ComplianceGate::C3ValidSession,
+            passed: session_valid,
+            detail: if session_valid { "Session valid" } else { "Session invalid or expired" }.to_string(),
+        },
+        ComplianceGateResult {
+            gate: ComplianceGate::C4FreshMarketData,
+            passed: data_fresh,
+            detail: if data_fresh { "Market data fresh" } else { "Market data stale or missing" }.to_string(),
+        },
+        ComplianceGateResult {
+            gate: ComplianceGate::C5ExposureWithinLimits,
+            passed: exposure_ok,
+            detail: if exposure_ok { "Exposure within limits" } else { "Exposure/capital limit exceeded" }.to_string(),
+        },
+        ComplianceGateResult {
+            gate: ComplianceGate::C6DailyLossAndDrawdown,
+            passed: loss_and_dd_ok,
+            detail: if loss_and_dd_ok { "Daily loss and drawdown within limits" } else { "Daily loss or drawdown breached" }.to_string(),
+        },
+        ComplianceGateResult {
+            gate: ComplianceGate::C7RateAndIdempotency,
+            passed: rate_and_idem_ok,
+            detail: if rate_and_idem_ok { "Rate limit and idempotency clear" } else { "Rate limit or duplicate idempotency key" }.to_string(),
+        },
+    ];
+    let all_passed = gates.iter().all(|g| g.passed);
+    ComplianceGateReport {
+        policy: policy.clone(),
+        gates,
+        all_passed,
+        allows_reconciliation_only: true,
+    }
+}
+
+/// Guarantees reduce-only exits strictly shrink position magnitude and never flip sign (`V6-38`).
+pub struct ExposureReductionGuard;
+
+impl ExposureReductionGuard {
+    pub fn validate_reduce_only(
+        current_signed_qty: i64,
+        order_signed_delta: i64,
+    ) -> Result<i64, RejectionReason> {
+        if current_signed_qty == 0 || order_signed_delta == 0 {
+            return Err(RejectionReason::InsufficientHoldings {
+                required: Qty(order_signed_delta.unsigned_abs().min(i64::MAX as u64) as i64),
+                available: Qty(current_signed_qty.unsigned_abs().min(i64::MAX as u64) as i64),
+            });
+        }
+        let after = current_signed_qty
+            .checked_add(order_signed_delta)
+            .ok_or_else(|| RejectionReason::InvalidMarketData {
+                detail: "reduce-only quantity overflow".to_string(),
+            })?;
+        let flips_sign = (current_signed_qty > 0 && after < 0)
+            || (current_signed_qty < 0 && after > 0);
+        if flips_sign || after.unsigned_abs() >= current_signed_qty.unsigned_abs() {
+            return Err(RejectionReason::InsufficientHoldings {
+                required: Qty(order_signed_delta.unsigned_abs().min(i64::MAX as u64) as i64),
+                available: Qty(current_signed_qty.unsigned_abs().min(i64::MAX as u64) as i64),
+            });
+        }
+        Ok(after)
     }
 }
 
@@ -2507,5 +2704,25 @@ mod tests {
         assert_eq!(engine.get_session_state().reserved_capital, Money(100));
         engine.release_reservation(Money(100)).unwrap();
         assert_eq!(engine.available_funds(), Some(cap));
+    }
+
+    #[test]
+    fn policy_version_compliance_gates_and_reduce_only_guard_enforce_bounds() {
+        let engine = RiskEngine::new(create_test_config()).unwrap();
+        assert!(engine.policy_version().simulation_only);
+        assert!(engine.policy_version().validate().is_ok());
+
+        engine.engage_emergency_lock();
+        let report = engine.compliance_gate_report(true, true, true, true);
+        assert_eq!(report.gates.len(), 7);
+        assert!(!report.all_passed);
+        assert!(report.allows_reconciliation_only);
+        assert!(!report.gates[1].passed);
+
+        assert_eq!(ExposureReductionGuard::validate_reduce_only(10, -4), Ok(6));
+        assert_eq!(ExposureReductionGuard::validate_reduce_only(10, -10), Ok(0));
+        assert!(ExposureReductionGuard::validate_reduce_only(10, -11).is_err());
+        assert!(ExposureReductionGuard::validate_reduce_only(10, 2).is_err());
+        assert!(ExposureReductionGuard::validate_reduce_only(0, -1).is_err());
     }
 }

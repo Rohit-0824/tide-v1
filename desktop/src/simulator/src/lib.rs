@@ -2,6 +2,11 @@
 
 pub mod broker;
 pub mod calibration;
+pub mod parity;
+
+pub use parity::{
+    EventSemanticsParityContract, ParityError, ParityEvent, ParityFill, StreamMode, PROVIDERS_OFF,
+};
 
 use core_types::{Price, Qty, Side};
 use serde::{Deserialize, Serialize};
