@@ -208,12 +208,6 @@ impl ControlService {
         still_authorized: &dyn Fn() -> bool,
         require_feed_ready: bool,
     ) -> Result<SessionState, AppError> {
-        if self.session.status != SessionStatus::Paused {
-            return Err(AppError::InvalidTransition(format!(
-                "supervisor resume requires Paused (state: {:?})",
-                self.session.status
-            )));
-        }
         if self.emergency_locked() {
             return Err(AppError::EmergencyLock);
         }
@@ -224,6 +218,12 @@ impl ControlService {
                     .unwrap_or("OMS recovery blocked")
                     .to_string(),
             ));
+        }
+        if self.session.status != SessionStatus::Paused {
+            return Err(AppError::InvalidTransition(format!(
+                "supervisor resume requires Paused (state: {:?})",
+                self.session.status
+            )));
         }
         if self.health_guard.reauth_required() {
             let market_ready = if require_feed_ready {
