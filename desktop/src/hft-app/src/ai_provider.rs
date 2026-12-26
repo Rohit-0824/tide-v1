@@ -194,13 +194,23 @@ pub trait MemoryProbe: Send + Sync {
 
 fn contains_kv_secret(lower: &str) -> bool {
     let bytes = lower.as_bytes();
-    for kw in ["api_key", "api-key", "secret", "password", "token"] {
+    for kw in [
+        "api_key",
+        "api-key",
+        "secret",
+        "password",
+        "token",
+        "authorization",
+        "x-api-key",
+        "set-cookie",
+        "cookie",
+    ] {
         let kw_bytes = kw.as_bytes();
         let mut start = 0usize;
         while let Some(rel) = lower[start..].find(kw) {
             let pos = start + rel;
             let mut idx = pos + kw_bytes.len();
-            if idx < bytes.len() && bytes[idx] == b'"' {
+            if idx < bytes.len() && (bytes[idx] == b'"' || bytes[idx] == b'\'') {
                 idx += 1;
             }
             while idx < bytes.len() && bytes[idx].is_ascii_whitespace() {
@@ -278,8 +288,8 @@ pub fn is_loopback_endpoint(url: &str) -> bool {
     if trimmed.is_empty()
         || trimmed.contains('@')
         || trimmed
-            .bytes()
-            .any(|b| b < 0x20 || b == 0x7f || b.is_ascii_whitespace())
+            .chars()
+            .any(|c| (c as u32) < 0x20 || (c as u32) == 0x7f || c.is_whitespace())
     {
         return false;
     }
@@ -927,5 +937,308 @@ impl<'a> ProviderRouter<'a> {
                 }
             }
         }
+    }
+}
+
+/// V6-21 pure-std numeric fidelity verification report.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NumericFidelityReport {
+    pub verified: bool,
+    pub extracted_numbers: Vec<String>,
+    pub unmatched_numbers: Vec<String>,
+    pub missing_citations: Vec<String>,
+    pub reason_codes: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NumUnit {
+    Plain,
+    Inr,
+    Paise,
+}
+
+#[derive(Clone, Debug)]
+struct ExtractedClaim {
+    raw: String,
+    unit: NumUnit,
+    negative: bool,
+    scaled_100: Option<i128>,
+    float_val: f64,
+}
+
+fn parse_exact_scaled_100(unsigned: &str) -> Option<i128> {
+    if unsigned.contains('e') || unsigned.contains('E') {
+        return None;
+    }
+    let (int_part, frac_part) = match unsigned.split_once('.') {
+        Some((i, f)) => (i, f),
+        None => (unsigned, ""),
+    };
+    if int_part.is_empty() || !int_part.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if !frac_part.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let whole: i128 = int_part.parse().ok()?;
+    if frac_part.len() > 2 && frac_part[2..].bytes().any(|b| b != b'0') {
+        return None;
+    }
+    let mut frac_100: i128 = 0;
+    if let Some(&b0) = frac_part.as_bytes().first() {
+        frac_100 += i128::from(b0 - b'0') * 10;
+    }
+    if let Some(&b1) = frac_part.as_bytes().get(1) {
+        frac_100 += i128::from(b1 - b'0');
+    }
+    whole.checked_mul(100)?.checked_add(frac_100)
+}
+
+fn is_identifier_prefix(bytes: &[u8], start: usize) -> bool {
+    if start == 0 {
+        return false;
+    }
+    let prev = bytes[start - 1];
+    if prev.is_ascii_alphabetic() || prev == b'_' {
+        return true;
+    }
+    if prev == b'-' && start >= 2 {
+        let mut j = start - 2;
+        while j > 0 && bytes[j].is_ascii_alphanumeric() {
+            j -= 1;
+        }
+        let prefix_start = if bytes[j].is_ascii_alphanumeric() {
+            j
+        } else {
+            j + 1
+        };
+        let prefix = &bytes[prefix_start..start - 1];
+        if prefix.eq_ignore_ascii_case(b"src")
+            || prefix.eq_ignore_ascii_case(b"exp")
+            || prefix.eq_ignore_ascii_case(b"tier")
+            || prefix.eq_ignore_ascii_case(b"rev")
+            || prefix.eq_ignore_ascii_case(b"v6")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn ends_with_ci(bytes: &[u8], pos: usize, needle: &[u8]) -> bool {
+    if pos < needle.len() {
+        return false;
+    }
+    bytes[pos - needle.len()..pos].eq_ignore_ascii_case(needle)
+}
+
+fn extract_numeric_claims(summary: &str) -> Vec<ExtractedClaim> {
+    let mut claims = Vec::new();
+    let bytes = summary.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let ch = bytes[i];
+        let starts_signed_num = (ch == b'-' || ch == b'+')
+            && i + 1 < bytes.len()
+            && bytes[i + 1].is_ascii_digit()
+            && (i == 0
+                || !bytes[i - 1].is_ascii_alphanumeric()
+                || ends_with_ci(bytes, i, b"inr")
+                || ends_with_ci(bytes, i, b"rs.")
+                || ends_with_ci(bytes, i, b"rs"));
+        if !ch.is_ascii_digit() && !starts_signed_num {
+            i += 1;
+            continue;
+        }
+        let tok_start = i;
+        if is_identifier_prefix(bytes, tok_start) {
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            continue;
+        }
+        let mut neg = false;
+        if bytes[i] == b'-' || bytes[i] == b'+' {
+            neg = bytes[i] == b'-';
+            i += 1;
+        }
+        let num_start = i;
+        while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b',') {
+            i += 1;
+        }
+        if i < bytes.len()
+            && bytes[i] == b'.'
+            && i + 1 < bytes.len()
+            && bytes[i + 1].is_ascii_digit()
+        {
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+        }
+        if i < bytes.len() && (bytes[i] == b'e' || bytes[i] == b'E') {
+            let save = i;
+            i += 1;
+            if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
+                i += 1;
+            }
+            let exp_digits_start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i == exp_digits_start {
+                i = save;
+            }
+        }
+        let num_end = i;
+        if num_end == num_start {
+            continue;
+        }
+        let mut lookback = tok_start;
+        while lookback > 0 && bytes[lookback - 1].is_ascii_whitespace() {
+            lookback -= 1;
+        }
+        let mut unit = NumUnit::Plain;
+        let is_inr_prefix = |p: usize| -> Option<usize> {
+            if ends_with_ci(bytes, p, b"inr") {
+                Some(p - 3)
+            } else if ends_with_ci(bytes, p, b"rs.") {
+                Some(p - 3)
+            } else if p >= 3 && &bytes[p - 3..p] == "\u{20b9}".as_bytes() {
+                Some(p - 3)
+            } else {
+                None
+            }
+        };
+        if let Some(cur_start) = is_inr_prefix(lookback) {
+            unit = NumUnit::Inr;
+            if !neg && cur_start > 0 && bytes[cur_start - 1] == b'-' {
+                neg = true;
+            }
+        } else {
+            let mut lookahead = num_end;
+            while lookahead < bytes.len() && bytes[lookahead].is_ascii_whitespace() {
+                lookahead += 1;
+            }
+            if bytes[lookahead..].len() >= 5
+                && bytes[lookahead..lookahead + 5].eq_ignore_ascii_case(b"paise")
+                && (lookahead + 5 == bytes.len() || !bytes[lookahead + 5].is_ascii_alphanumeric())
+            {
+                unit = NumUnit::Paise;
+            }
+        }
+        if unit == NumUnit::Plain && lookback >= 4 && ends_with_ci(bytes, lookback, b"tier") {
+            continue;
+        }
+        let raw_slice = &summary[tok_start..num_end];
+        let unsigned_clean: String = summary[num_start..num_end]
+            .chars()
+            .filter(|&c| c != ',')
+            .collect();
+        let Ok(abs_f) = unsigned_clean.parse::<f64>() else {
+            continue;
+        };
+        if !abs_f.is_finite() {
+            continue;
+        }
+        let float_val = if neg && abs_f != 0.0 { -abs_f } else { abs_f };
+        let scaled_100 = parse_exact_scaled_100(&unsigned_clean).and_then(|v| {
+            if neg {
+                v.checked_neg()
+            } else {
+                Some(v)
+            }
+        });
+        claims.push(ExtractedClaim {
+            raw: raw_slice.to_string(),
+            unit,
+            negative: neg && abs_f != 0.0,
+            scaled_100,
+            float_val,
+        });
+    }
+    claims
+}
+
+fn claim_matches_value(claim: &ExtractedClaim, value: &GroundedValue) -> bool {
+    match value {
+        GroundedValue::IntPaise(p) => {
+            let p128 = i128::from(*p);
+            match claim.unit {
+                NumUnit::Inr => claim.scaled_100 == Some(p128),
+                NumUnit::Paise | NumUnit::Plain => claim.scaled_100 == p128.checked_mul(100),
+            }
+        }
+        GroundedValue::Count(c) => {
+            if claim.unit != NumUnit::Plain || claim.negative {
+                return false;
+            }
+            claim.scaled_100 == i128::from(*c).checked_mul(100)
+        }
+        GroundedValue::Float(f) => {
+            if claim.unit != NumUnit::Plain || !f.is_finite() {
+                return false;
+            }
+            if *f == 0.0 {
+                return claim.float_val == 0.0;
+            }
+            if claim.float_val.is_sign_negative() != f.is_sign_negative() {
+                return false;
+            }
+            let diff = (claim.float_val - f).abs();
+            let scale = f.abs().max(1.0);
+            diff <= (1e-6_f64 * scale).max(1e-9_f64)
+        }
+        GroundedValue::Text(_) | GroundedValue::Bool(_) | GroundedValue::Unavailable => false,
+    }
+}
+
+/// Verifies numeric claims inside `explanation.summary` against `context.facts`.
+pub fn verify_numeric_fidelity(
+    explanation: &Explanation,
+    context: &GroundedContext,
+) -> NumericFidelityReport {
+    let claims = extract_numeric_claims(&explanation.summary);
+    let extracted_numbers: Vec<String> = claims.iter().map(|c| c.raw.clone()).collect();
+    if claims.is_empty() {
+        return NumericFidelityReport {
+            verified: true,
+            extracted_numbers,
+            unmatched_numbers: Vec::new(),
+            missing_citations: Vec::new(),
+            reason_codes: Vec::new(),
+        };
+    }
+    let mut missing_citations = Vec::new();
+    let mut reason_codes = Vec::new();
+    let valid_cited: Vec<&str> = explanation
+        .cited_fields
+        .iter()
+        .map(String::as_str)
+        .filter(|k| context.facts.contains_key(*k))
+        .collect();
+    if valid_cited.is_empty() {
+        missing_citations.push("cited_fields".to_string());
+        reason_codes.push("MISSING_CITATION".to_string());
+    }
+    let mut unmatched_numbers = Vec::new();
+    for claim in &claims {
+        let matched = valid_cited
+            .iter()
+            .filter_map(|k| context.facts.get(*k))
+            .any(|v| claim_matches_value(claim, v));
+        if !matched {
+            unmatched_numbers.push(claim.raw.clone());
+        }
+    }
+    if !unmatched_numbers.is_empty() {
+        reason_codes.push("NUMERIC_FIDELITY_FAILED".to_string());
+    }
+    NumericFidelityReport {
+        verified: missing_citations.is_empty() && unmatched_numbers.is_empty(),
+        extracted_numbers,
+        unmatched_numbers,
+        missing_citations,
+        reason_codes,
     }
 }

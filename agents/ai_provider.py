@@ -79,7 +79,10 @@ _CI_PATH_AND_TOKEN_MARKERS = (
     "aiza",
 )
 _BEARER_RE = re.compile(r"\bbearer\s+", re.IGNORECASE)
-_KV_SECRET_RE = re.compile(r"""(?:api[_-]key|secret|password|token)"?\s*[:=]""", re.IGNORECASE)
+_KV_SECRET_RE = re.compile(
+    r"""(?:api[_-]key|secret|password|token|authorization|x-api-key|set-cookie|cookie)['"]?\s*[:=]""",
+    re.IGNORECASE,
+)
 _SK_KEY_RE = re.compile(r"(?:^|[^a-z0-9])sk-[a-z0-9_-]{8,}", re.IGNORECASE)
 
 
