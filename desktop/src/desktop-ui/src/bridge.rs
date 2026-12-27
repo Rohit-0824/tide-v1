@@ -184,6 +184,9 @@ pub enum BridgeReply {
         id: u64,
         explanation: hft_app::ai_provider::Explanation,
     },
+    AiExplanationFailed {
+        id: u64,
+    },
 }
 
 /// Outgoing request paired with a correlation id assigned by the bridge. The
@@ -404,6 +407,7 @@ fn call(
     outgoing: OutgoingRequest,
 ) -> BridgeReply {
     let id = outgoing.id;
+    let is_explanation = matches!(&outgoing.request, BridgeRequest::Explain { .. });
     let request = match outgoing.request {
         BridgeRequest::EnrollOwner {
             password,
@@ -443,7 +447,7 @@ fn call(
         OperatorRequest::Login(_) | OperatorRequest::Enroll { .. } | OperatorRequest::Unlock { .. }
     );
     let enrolling = matches!(&request, OperatorRequest::Enroll { .. });
-    match handle.call_at(outgoing.session, request) {
+    let reply = match handle.call_at(outgoing.session, request) {
         Ok(OperatorReply::Enrolled) => BridgeReply::OwnerEnrolled { id },
         Ok(OperatorReply::SignedIn(cap)) => {
             *capability = Some(cap);
@@ -480,6 +484,12 @@ fn call(
             id,
             message: "Unexpected operator response".into(),
         },
+    };
+    // Explain failures stay in the AI view and obey its request ID. A session
+    // expiry still reaches the authentication path and clears private views.
+    match reply {
+        BridgeReply::Error { id, .. } if is_explanation => BridgeReply::AiExplanationFailed { id },
+        reply => reply,
     }
 }
 

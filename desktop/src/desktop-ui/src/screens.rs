@@ -1790,7 +1790,8 @@ pub fn render_view_matrix(ui: &mut egui::Ui, tokens: &DesignTokens) {
                 for entry in crate::components::VIEW_DISPOSITIONS {
                     let kind = match entry.disposition {
                         crate::components::ViewDisposition::Implemented => StatusKind::Ok,
-                        crate::components::ViewDisposition::Deferred => StatusKind::Warning,
+                        crate::components::ViewDisposition::Partial
+                        | crate::components::ViewDisposition::Deferred => StatusKind::Warning,
                         crate::components::ViewDisposition::Blocked => StatusKind::Error,
                     };
                     ui.label(entry.index.to_string());

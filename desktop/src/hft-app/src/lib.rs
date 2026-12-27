@@ -69,7 +69,7 @@ pub use market_data::replay::{ReplaySpeed, ReplayState};
 pub use market_data::SourceClass;
 use risk_engine::{MarketDataSnapshot, RiskConfig};
 use serde::{Deserialize, Serialize};
-use ai_provider::GroundedContext;
+use ai_provider::{GroundedContext, LlmProviderPort};
 use simulator::FillFixture;
 use std::collections::{HashMap, VecDeque};
 use std::fs;

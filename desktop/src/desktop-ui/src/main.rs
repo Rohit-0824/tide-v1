@@ -7,7 +7,7 @@ use desktop_ui::{
 };
 use desktop_ui::evaluation::{EvaluationHandle, EvaluationResult, EvaluationStatus};
 use desktop_ui::screens::{
-    render_advanced_mode, render_ai_explanation, render_audit_records_filtered, render_connections,
+    render_advanced_mode, render_audit_records_filtered, render_connections,
     render_emergency_recovery, render_experiment_registry_cached, render_financial_news,
     render_first_time_setup_interactive, render_home, render_live_trading_authorization,
     render_market_depth, render_orders, render_returns, render_safety, render_settings_controls,
@@ -18,12 +18,14 @@ use eframe::egui;
 use hft_app::{AppConfig, ControlEventKind};
 use hft_app::auth::Passphrase;
 use zeroize::{Zeroize, Zeroizing};
+mod ai_explanation;
 mod replay_panel;
+use ai_explanation::AiExplanationState;
 use replay_panel::ReplayPanel;
 
-fn clear_password_undo(response: &egui::Response) {
-    // Masking prevents display and clipboard copying, but TextEdit also keeps
-    // an undo history of the underlying buffer unless it is explicitly cleared.
+fn clear_private_text_undo(response: &egui::Response) {
+    // TextEdit keeps a separate undo history even after its backing buffer
+    // is cleared. Private form text must not return after re-authentication.
     if let Some(mut state) = egui::TextEdit::load_state(&response.ctx, response.id) {
         state.clear_undoer();
         egui::TextEdit::store_state(&response.ctx, response.id, state);
@@ -136,10 +138,7 @@ struct DemoApp {
     experiment_cache: ExperimentRegistryCache,
     news_path: String,
     news_cache: FinancialNewsCache,
-    ai_topic: String,
-    ai_facts_json: String,
-    ai_explanation: Option<hft_app::ai_provider::Explanation>,
-    ai_awaiting: Option<(u64, Instant)>,
+    ai: AiExplanationState,
     emergency_awaiting: Option<(u64, Instant)>,
     /// Correlation sentinel for the explicit offline-feed-demo action,
     /// mirroring the other sentinels: a reply is stored only when its id
@@ -295,11 +294,13 @@ impl DemoApp {
                 }
             }
             BridgeReply::AiExplanation { id, explanation } => {
-                if self.ai_awaiting.map_or(false, |(aid, _)| aid == id) {
-                    self.ai_awaiting = None;
-                    self.ai_explanation = Some(explanation);
-                    self.error = None;
-                }
+                self.ai.complete(id, Ok(explanation));
+            }
+            BridgeReply::AiExplanationFailed { id } => {
+                self.ai.complete(
+                    id,
+                    Err("Explanation unavailable. Check the topic and facts, then retry."),
+                );
             }
             BridgeReply::OfflineFeedDemo { id, result } => {
                 // Explicit user action result; store for display only when
@@ -478,6 +479,7 @@ impl DemoApp {
     fn refresh(&mut self) {
         let (session, replies) = self.bridge.drain_replies();
         self.observe_workstation_session(session);
+        self.ai.expire(Instant::now(), COMMAND_AWAIT_TIMEOUT);
         for reply in replies {
             self.apply_reply(reply);
         }
@@ -698,6 +700,7 @@ impl DemoApp {
         self.audit_order_filter.clear();
         self.experiment_cache = ExperimentRegistryCache::default();
         self.news_cache = FinancialNewsCache::default();
+        self.ai.clear();
         self.awaiting_offline_feed_demo = None;
         self.unlock_awaiting = None;
         self.ro_awaiting = None;
@@ -756,7 +759,7 @@ impl DemoApp {
                         .password(true)
                         .char_limit(hft_app::auth::MAX_PASSWORD_BYTES),
                 );
-                clear_password_undo(&field);
+                clear_private_text_undo(&field);
                 if !self.owner_enrolled {
                     ui.label("Confirm passphrase");
                     let field = ui.add_sized(
@@ -765,7 +768,7 @@ impl DemoApp {
                             .password(true)
                             .char_limit(hft_app::auth::MAX_PASSWORD_BYTES),
                     );
-                    clear_password_undo(&field);
+                    clear_private_text_undo(&field);
                     ui.label("Use a unique passphrase between 15 and 1024 bytes.");
                 }
                 let ready = self.auth_pending.is_none()
@@ -864,10 +867,7 @@ impl DemoApp {
             experiment_cache: ExperimentRegistryCache::default(),
             news_path: format!("{}\\news\\records.jsonl", data_dir),
             news_cache: FinancialNewsCache::default(),
-            ai_topic: String::new(),
-            ai_facts_json: String::new(),
-            ai_explanation: None,
-            ai_awaiting: None,
+            ai: AiExplanationState::default(),
             emergency_awaiting: None,
             awaiting_offline_feed_demo: None,
             unlock_awaiting: None,
@@ -1025,7 +1025,7 @@ impl eframe::App for DemoApp {
                             let field = ui.add(egui::TextEdit::singleline(&mut *self.unlock_password)
                                 .password(true)
                                 .char_limit(hft_app::auth::MAX_PASSWORD_BYTES));
-                            clear_password_undo(&field);
+                            clear_private_text_undo(&field);
                             let can_request = self.unlock_authorized
                                 && !self.unlock_password.is_empty()
                                 && self.unlock_password.len() <= hft_app::auth::MAX_PASSWORD_BYTES
@@ -1346,28 +1346,38 @@ impl eframe::App for DemoApp {
                         ui.label(egui::RichText::new("Enter a topic and optional facts (JSON) to request a deterministic explanation. Output never authorizes live trading and never mutates OMS or risk state.").color(tokens.on_surface_variant));
                         ui.add_space(8.0);
                         ui.label("Topic:");
-                        ui.text_edit_singleline(&mut self.ai_topic);
+                        let topic = ui.text_edit_singleline(&mut self.ai.topic);
+                        clear_private_text_undo(&topic);
                         ui.add_space(6.0);
                         ui.label("Facts (JSON object, optional):");
-                        ui.text_edit_multiline(&mut self.ai_facts_json);
+                        let facts = ui.text_edit_multiline(&mut self.ai.facts_json);
+                        clear_private_text_undo(&facts);
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
-                            if ui.button("Explain").clicked() && self.ai_awaiting.is_none() {
+                            if ui
+                                .add_enabled(!self.ai.is_pending(), egui::Button::new("Explain"))
+                                .clicked()
+                            {
                                 if let Some(id) = self.bridge.send_request(BridgeRequest::Explain {
-                                    topic: self.ai_topic.clone(),
-                                    facts_json: self.ai_facts_json.clone(),
+                                    topic: self.ai.topic.clone(),
+                                    facts_json: self.ai.facts_json.clone(),
                                 }) {
-                                    self.ai_awaiting = Some((id, Instant::now()));
+                                    self.ai.begin(id, Instant::now());
+                                } else {
+                                    self.ai.error = Some("Service busy. Retry.");
                                 }
                             }
                             if ui.button("Clear").clicked() {
-                                self.ai_topic.clear();
-                                self.ai_facts_json.clear();
-                                self.ai_explanation = None;
-                                self.ai_awaiting = None;
+                                self.ai.clear();
                             }
                         });
-                        if let Some(exp) = &self.ai_explanation {
+                        if self.ai.is_pending() {
+                            ui.label("Waiting for the offline explanation.");
+                        }
+                        if let Some(error) = self.ai.error {
+                            ui.label(egui::RichText::new(error).color(tokens.error));
+                        }
+                        if let Some(exp) = &self.ai.explanation {
                             ui.add_space(8.0);
                             ui.separator();
                             ui.add_space(8.0);
