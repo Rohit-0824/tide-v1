@@ -586,11 +586,9 @@ fn control_service_explain_path_is_simulated_and_zero_authority() {
 
     // Non-simulation context must fail closed through the same path.
     let bad_context = GroundedContext {
-        schema_version: AI_PROVIDER_SCHEMA_VERSION,
         topic: "V6-27 non-simulation rejection".into(),
         simulation_only: false,
-        snapshot_sha256: None,
-        facts,
+        ..context.clone()
     };
     assert!(svc
         .handle_command(ControlCommand::Explain { context: bad_context }, now_ms)
