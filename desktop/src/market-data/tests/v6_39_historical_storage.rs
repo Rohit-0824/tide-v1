@@ -140,7 +140,9 @@ fn write_segment_then_read_back_preserves_canonical_digest() {
     assert_eq!(comparisons[0].format, DatasetStorageFormat::CsvSixColumn);
     assert!(comparisons[0].available_offline_zero_dep);
     assert_eq!(comparisons[0].estimated_bytes, dataset.manifest.byte_size);
-    assert_eq!(comparisons[0].row_count, dataset.manifest.deduplicated_row_count);
+    let expected_rows = u64::try_from(dataset.manifest.deduplicated_row_count)
+        .expect("fixture row count fits the comparison API");
+    assert_eq!(comparisons[0].row_count, expected_rows);
     assert_eq!(comparisons[0].memory_ceiling_bytes, 64 * 1024 * 1024);
     for blocked in &comparisons[1..] {
         assert!(!blocked.available_offline_zero_dep);
@@ -149,7 +151,10 @@ fn write_segment_then_read_back_preserves_canonical_digest() {
             .as_deref()
             .is_some_and(|reason| reason.contains("BLOCKED_DEPENDENCY")));
     }
-    assert_eq!(default_storage_comparisons(dataset.manifest.byte_size, dataset.manifest.deduplicated_row_count), comparisons);
+    assert_eq!(
+        default_storage_comparisons(dataset.manifest.byte_size, expected_rows),
+        comparisons
+    );
     assert_eq!(store.storage_comparison("missing"), None);
 }
 
