@@ -225,6 +225,22 @@ fn tamper_before_insert_is_rejected_and_publish_gate_is_fail_closed() {
         Err(HistoricalError::ManifestIntegrityMismatch)
     );
 
+    let dataset = ingestor
+        .ingest_csv_bytes(csv.as_bytes(), options("v639-tamper-fields"))
+        .unwrap();
+    let mut version_tampered = dataset.manifest.clone();
+    version_tampered.dataset_version += 1;
+    assert_eq!(
+        version_tampered.verify_integrity(),
+        Err(HistoricalError::ManifestIntegrityMismatch)
+    );
+    let mut row_count_tampered = dataset.manifest;
+    row_count_tampered.raw_row_count += 1;
+    assert_eq!(
+        row_count_tampered.verify_integrity(),
+        Err(HistoricalError::ManifestIntegrityMismatch)
+    );
+
     let mut payload_tampered = ingestor
         .ingest_csv_bytes(csv.as_bytes(), options("v639-tamper"))
         .unwrap();
@@ -247,7 +263,7 @@ fn tamper_before_insert_is_rejected_and_publish_gate_is_fail_closed() {
         }
     };
 
-    assert_eq!(gate(&digest, 3, 100, true).validate(1024, 100), Ok(()));
+    assert_eq!(gate(&digest, 3, 100, true).validate(100, 3), Ok(()));
     assert_eq!(
         gate(&digest, 3, 100, true).validate(99, 100),
         Err(PublishGateError::ByteQuotaExceeded { actual: 100, max: 99 })
@@ -267,6 +283,11 @@ fn tamper_before_insert_is_rejected_and_publish_gate_is_fail_closed() {
     let short = "0".repeat(63);
     assert_eq!(
         gate(&short, 3, 100, true).validate(1024, 100),
+        Err(PublishGateError::InvalidDigest)
+    );
+    let long = "0".repeat(65);
+    assert_eq!(
+        gate(&long, 3, 100, true).validate(1024, 100),
         Err(PublishGateError::InvalidDigest)
     );
     let non_hex = "z".repeat(64);
