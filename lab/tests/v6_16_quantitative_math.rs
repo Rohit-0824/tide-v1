@@ -241,6 +241,37 @@ fn drawdown_anchor_divergent_flat_recovery_and_total_loss() {
     );
 }
 
+// NIST StRD NumAcc2–4 observed-data construction and certified estimates:
+// https://www.itl.nist.gov/div898/strd/univ/certvalues/numacc2.html
+// https://www.itl.nist.gov/div898/strd/univ/certvalues/numacc3.html
+// https://www.itl.nist.gov/div898/strd/univ/certvalues/numacc4.html
+#[test]
+fn dispersion_matches_nist_numacc2_through_numacc4() {
+    for (name, low, center, high) in [
+        ("NumAcc2", 1.1, 1.2, 1.3),
+        ("NumAcc3", 1_000_000.1, 1_000_000.2, 1_000_000.3),
+        ("NumAcc4", 10_000_000.1, 10_000_000.2, 10_000_000.3),
+    ] {
+        let mut observations = Vec::with_capacity(1001);
+        observations.push(center);
+        for _ in 0..500 {
+            observations.extend([low, high]);
+        }
+
+        let actual_mean = mean(&observations).expect("finite NIST mean");
+        assert!(ulp_distance(actual_mean, center) <= 1, "{name}: mean {actual_mean:.17e}");
+
+        let sample_std = unwrap_available(std_dev(&observations, VarianceKind::Sample), name);
+        // Allow one input-scale ULP for decimal-to-binary conversion, plus result rounding.
+        let input_ulp = f64::from_bits(high.to_bits() + 1) - high;
+        let tolerance = input_ulp + f64::EPSILON;
+        assert!(
+            (sample_std - 0.1).abs() <= tolerance,
+            "{name}: sample standard deviation {sample_std:.17e} exceeds tolerance {tolerance:.3e}"
+        );
+    }
+}
+
 #[test]
 fn dispersion_cancellation_subnormal_ulp_and_extreme_scaling() {
     // F3a
