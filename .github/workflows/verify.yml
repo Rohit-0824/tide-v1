@@ -17,7 +17,9 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Install Rust GNU target and MinGW
         shell: pwsh
@@ -44,7 +46,7 @@ jobs:
           cargo --version *>&1 | Tee-Object -FilePath test-receipt.txt -Append
 
       - name: Cargo registry cache (bounded)
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.cargo/registry
@@ -74,7 +76,7 @@ jobs:
 
       - name: Upload verification receipt
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: tide-windows-verification-${{ github.run_id }}
           path: test-receipt.txt
