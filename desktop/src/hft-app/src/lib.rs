@@ -1740,7 +1740,14 @@ impl ControlService {
         if self.emergency_locked() {
             return Err(AppError::EmergencyLock);
         }
-        self.check_not_blocked()?;
+        if self.oms.is_recovery_blocked() {
+            return Err(AppError::Oms(oms::OmsError::RecoveryBlocked(
+                self.oms
+                    .recovery_error()
+                    .unwrap_or("recovery failed")
+                    .to_string(),
+            )));
+        }
         if self.feed_required && !self.feed.book_ready_at(now_ms) {
             return Err(AppError::InvalidTransition(
                 "start requires a fresh validated market feed".to_string(),
@@ -1896,7 +1903,17 @@ impl ControlService {
     /// durably, and only then is success reported. Failures propagate
     /// unchanged; the reservation is never released on a failed cancel.
     fn cancel_order(&mut self, order_id: u64, now_ms: u64) -> Result<ControlResponse, AppError> {
-        self.check_not_blocked()?;
+        // Cancel is risk-reducing unwind (emergency_stop already cancels
+        // pending orders); it is not gated on the emergency latch or a
+        // Running session. It is still refused while OMS recovery has failed.
+        if self.oms.is_recovery_blocked() {
+            return Err(AppError::Oms(oms::OmsError::RecoveryBlocked(
+                self.oms
+                    .recovery_error()
+                    .unwrap_or("recovery failed")
+                    .to_string(),
+            )));
+        }
         self.oms
             .cancel_order(order_id, now_ms.saturating_mul(1_000_000))?;
         Ok(ControlResponse::OrderCanceled {
@@ -1916,7 +1933,9 @@ impl ControlService {
         qty: Qty,
         now_ms: u64,
     ) -> Result<ControlResponse, AppError> {
-        self.check_not_blocked()?;
+        // Reduce-only exit is risk-reducing: explicitly allowed while the
+        // emergency latch is engaged (see doc above). Reconciliation and
+        // authorization are enforced upstream in handle_command_if.
         let quote = self.quote_for(&symbol, now_ms);
         let order_id = self.oms.submit_reduce_only_exit(
             &idempotency_key,
@@ -1950,7 +1969,9 @@ impl ControlService {
         now_ms: u64,
         still_authorized: &dyn Fn() -> bool,
     ) -> Result<ControlResponse, AppError> {
-        self.check_not_blocked()?;
+        // Unlock clears the latch: it must bypass the emergency-locked guard
+        // (check_not_blocked would reject it exactly when it is needed).
+        // Authorization and the re-latch-on-revoked path below still apply.
         let auth = UnlockAuthorization {
             operator_authorized,
             // The OMS re-validates the actual financial state before clearing.

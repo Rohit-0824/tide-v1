@@ -41,7 +41,8 @@ pub struct PartitionFold {
 }
 
 /// Stats summary across CPCV folds.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// NOTE: cannot derive Eq because mean_test_size is f64 (not Eq).
+#[derive(Clone, Debug, PartialEq)]
 pub struct CpcvFoldStats {
     pub total_folds: usize,
     pub total_test_indices: usize,
