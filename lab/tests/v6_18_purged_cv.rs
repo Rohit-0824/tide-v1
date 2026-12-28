@@ -247,6 +247,9 @@ fn extreme_values_no_overflow() {
     let err = build_purged_fold(&intervals, &[0], i64::MAX, i64::MAX).unwrap_err();
     assert!(matches!(err, tide_lab::math::MathError::NumericalOverflow));
 }
+
+#[test]
+fn cpcv_invalid_params_rejected() {
     let intervals: Vec<_> = (0..6).map(|i| iv(i, i as i64 * 10, i as i64 * 10 + 9, i as i64 * 10)).collect();
     assert!(matches!(
         iter_cpcv(&intervals, 0, 0, 0, 0, 10).unwrap_err(),

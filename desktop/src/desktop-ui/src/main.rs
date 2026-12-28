@@ -1421,9 +1421,9 @@ impl eframe::App for DemoApp {
                                     self.ai.topic = "What is my current account equity?".into();
                                     self.ai.facts_json = format!(
                                         r#"{{"account_equity_paise": {}, "available_funds_paise": {}, "cash_balance_paise": {}}}"#,
-                                        snap.account_equity,
-                                        snap.available_funds,
-                                        snap.cash_balance
+                                        snap.account_equity.map_or(0, |m| m.0),
+                                        snap.available_funds.map_or(0, |m| m.0),
+                                        snap.cash_balance.map_or(0, |m| m.0)
                                     );
                                 }
                             }
