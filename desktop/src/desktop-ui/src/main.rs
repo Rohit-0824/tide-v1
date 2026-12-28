@@ -1363,15 +1363,13 @@ impl eframe::App for DemoApp {
                         ui.label(egui::RichText::new("Enter a topic and optional facts (JSON) to request a deterministic explanation. Output never authorizes live trading and never mutates OMS or risk state.").color(tokens.on_surface_variant));
                         ui.add_space(8.0);
                         ui.label("Topic:");
-                        let topic = egui::TextEdit::singleline(&mut self.ai.topic)
-                            .char_limit(hft_app::ai_provider::MAX_TOPIC_BYTES)
-                            .ui(ui);
+                        let topic = ui.add(egui::TextEdit::singleline(&mut self.ai.topic)
+                            .char_limit(hft_app::ai_provider::MAX_TOPIC_BYTES));
                         clear_private_text_undo(&topic);
                         ui.add_space(6.0);
                         ui.label("Facts (JSON object, optional):");
-                        let facts = egui::TextEdit::multiline(&mut self.ai.facts_json)
-                            .char_limit(hft_app::ai_provider::MAX_EXPLANATION_BYTES)
-                            .ui(ui);
+                        let facts = ui.add(egui::TextEdit::multiline(&mut self.ai.facts_json)
+                            .char_limit(hft_app::ai_provider::MAX_EXPLANATION_BYTES));
                         clear_private_text_undo(&facts);
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
