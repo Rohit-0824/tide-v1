@@ -221,4 +221,14 @@ fn parity_contract_rejects_invalid_streams_and_reports_exact_diverging_field() {
             field: "net_paise"
         })
     );
+
+    let mut d_symbol = base.clone();
+    d_symbol[0].symbol = "INFY".to_string();
+    assert_eq!(
+        EventSemanticsParityContract::verify_stream_parity(&base, &d_symbol),
+        Err(ParityError::Divergence {
+            index: 0,
+            field: "symbol"
+        })
+    );
 }
