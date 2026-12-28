@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 
 use core_types::{Price, Qty};
+use eframe::egui;
 
 /// One OHLC (Open-High-Low-Close) bucket for a time interval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

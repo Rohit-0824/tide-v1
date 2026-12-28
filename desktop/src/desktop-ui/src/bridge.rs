@@ -442,9 +442,12 @@ fn call(
             },
             None => return BridgeReply::AuthExpired { id },
         },
-        other => OperatorRequest::Command {
-            capability: capability.clone(),
-            command: request_to_command(other),
+        other => match request_to_command(other) {
+            Ok(command) => OperatorRequest::Command {
+                capability: capability.clone(),
+                command,
+            },
+            Err(_) => return BridgeReply::AiExplanationFailed { id },
         },
     };
     let credential_check = matches!(
@@ -498,8 +501,10 @@ fn call(
     }
 }
 
-fn request_to_command(request: BridgeRequest) -> ControlCommand {
-    match request {
+fn request_to_command(
+    request: BridgeRequest,
+) -> Result<ControlCommand, ProviderUnavailable> {
+    let command = match request {
         BridgeRequest::ReadGenerationSnapshot => ControlCommand::ReadGenerationSnapshot,
         BridgeRequest::ReadAccountSnapshot => ControlCommand::ReadAccountSnapshot,
         BridgeRequest::ReadRiskState => ControlCommand::ReadRiskState,
@@ -538,14 +543,12 @@ fn request_to_command(request: BridgeRequest) -> ControlCommand {
         },
         BridgeRequest::RunOfflineFeedDemo => ControlCommand::RunOfflineFeedDemo,
         BridgeRequest::Replay(command) => ControlCommand::Replay(command),
-        BridgeRequest::Explain { topic, facts_json } => match parse_grounded_context(&topic, &facts_json) {
-            Ok(context) => ControlCommand::Explain { context },
-            Err(e) => return BridgeReply::Error {
-                id,
-                message: e.to_string(),
-            },
-        },
-    }
+        BridgeRequest::Explain { topic, facts_json } => {
+            return parse_grounded_context(&topic, &facts_json)
+                .map(|context| ControlCommand::Explain { context });
+        }
+    };
+    Ok(command)
 }
 
 /// Parse a `GroundedContext` from a topic string and JSON facts object.
