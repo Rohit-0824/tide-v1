@@ -349,8 +349,8 @@ pub fn render_ohlc_chart(
 
     let available = ui.available_size();
     let rect_w = available.x;
-    let rect_h = available.y * 0.6;
-    let pad = 10.0;
+    let rect_h = available.y * 0.6_f32;
+    let pad = 10.0_f32;
 
     // Map time and price to screen coordinates.
     let t0 = points.first().map(|p| p.timestamp_ns as f64).unwrap_or(0.0);
@@ -359,7 +359,9 @@ pub fn render_ohlc_chart(
 
     let mut x_coords = Vec::with_capacity(points.len());
     for p in &points {
-        let x = pad + ((p.timestamp_ns as f64 - t0) / t_span) * (rect_w - 2.0 * pad);
+        let x = pad
+            + (((p.timestamp_ns as f64 - t0) / t_span) * (rect_w as f64 - 2.0 * pad as f64))
+                as f32;
         x_coords.push(x);
     }
 
@@ -369,33 +371,37 @@ pub fn render_ohlc_chart(
         let x = x_coords[i];
         let y_high = rect_h
             - pad
-            - ((p.high_paise as f64 - min_paise as f64) / price_span) * (rect_h - 2.0 * pad);
+            - (((p.high_paise as f64 - min_paise as f64) / price_span)
+                * (rect_h as f64 - 2.0 * pad as f64)) as f32;
         let y_low = rect_h
             - pad
-            - ((p.low_paise as f64 - min_paise as f64) / price_span) * (rect_h - 2.0 * pad);
+            - (((p.low_paise as f64 - min_paise as f64) / price_span)
+                * (rect_h as f64 - 2.0 * pad as f64)) as f32;
         let y_open = rect_h
             - pad
-            - ((p.open_paise as f64 - min_paise as f64) / price_span) * (rect_h - 2.0 * pad);
+            - (((p.open_paise as f64 - min_paise as f64) / price_span)
+                * (rect_h as f64 - 2.0 * pad as f64)) as f32;
         let y_close = rect_h
             - pad
-            - ((p.close_paise as f64 - min_paise as f64) / price_span) * (rect_h - 2.0 * pad);
+            - (((p.close_paise as f64 - min_paise as f64) / price_span)
+                * (rect_h as f64 - 2.0 * pad as f64)) as f32;
 
         // Wick: low → high.
         painter.line_segment(
             [egui::pos2(x, y_low), egui::pos2(x, y_high)],
-            (1.0, tokens.on_surface),
+            (1.0_f32, tokens.on_surface),
         );
 
         // Body: open → close.
         let body_top = y_open.min(y_close);
         let body_bottom = y_open.max(y_close);
-        let body_h = (body_bottom - body_top).max(2.0);
+        let body_h = (body_bottom - body_top).max(2.0_f32);
         painter.rect_filled(
             egui::Rect::from_min_max(
-                egui::pos2(x - 1.0, body_top),
-                egui::pos2(x + 1.0, body_top + body_h),
+                egui::pos2(x - 1.0_f32, body_top),
+                egui::pos2(x + 1.0_f32, body_top + body_h),
             ),
-            0.0,
+            0.0_f32,
             if p.close_paise >= p.open_paise {
                 tokens.success
             } else {
@@ -405,8 +411,11 @@ pub fn render_ohlc_chart(
 
         // Volume tick at close.
         painter.line_segment(
-            [egui::pos2(x - 2.0, y_close), egui::pos2(x + 2.0, y_close)],
-            (0.5, tokens.on_surface_variant),
+            [
+                egui::pos2(x - 2.0_f32, y_close),
+                egui::pos2(x + 2.0_f32, y_close),
+            ],
+            (0.5_f32, tokens.on_surface_variant),
         );
     }
 
