@@ -43,7 +43,7 @@ impl AiExplanationState {
     pub(crate) fn clear(&mut self) {
         self.topic.zeroize();
         self.facts_json.zeroize();
-        if let Some(exp) = self.explanation.take() {
+        if let Some(mut exp) = self.explanation.take() {
             exp.provider_id.zeroize();
             exp.summary.zeroize();
             exp.cited_fields.iter_mut().for_each(|s| s.zeroize());

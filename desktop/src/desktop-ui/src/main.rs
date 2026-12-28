@@ -7,7 +7,7 @@ use desktop_ui::{
 };
 use desktop_ui::evaluation::{EvaluationHandle, EvaluationResult, EvaluationStatus};
 use desktop_ui::screens::{
-    render_advanced_mode, render_audit_records_filtered, render_connections,
+    render_advanced_mode, render_ai_explanation, render_audit_records_filtered, render_connections,
     render_emergency_recovery, render_experiment_registry_cached, render_financial_news,
     render_first_time_setup_interactive, render_home, render_live_trading_authorization,
     render_market_depth, render_orders, render_qualification, render_returns, render_safety,
@@ -1363,13 +1363,15 @@ impl eframe::App for DemoApp {
                         ui.label(egui::RichText::new("Enter a topic and optional facts (JSON) to request a deterministic explanation. Output never authorizes live trading and never mutates OMS or risk state.").color(tokens.on_surface_variant));
                         ui.add_space(8.0);
                         ui.label("Topic:");
-                        let topic = ui.text_edit_singleline(&mut self.ai.topic)
-                            .char_limit(hft_app::ai_provider::MAX_TOPIC_BYTES);
+                        let topic = egui::TextEdit::singleline(&mut self.ai.topic)
+                            .char_limit(hft_app::ai_provider::MAX_TOPIC_BYTES)
+                            .ui(ui);
                         clear_private_text_undo(&topic);
                         ui.add_space(6.0);
                         ui.label("Facts (JSON object, optional):");
-                        let facts = ui.text_edit_multiline(&mut self.ai.facts_json)
-                            .char_limit(hft_app::ai_provider::MAX_EXPLANATION_BYTES);
+                        let facts = egui::TextEdit::multiline(&mut self.ai.facts_json)
+                            .char_limit(hft_app::ai_provider::MAX_EXPLANATION_BYTES)
+                            .ui(ui);
                         clear_private_text_undo(&facts);
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
@@ -1444,7 +1446,7 @@ impl eframe::App for DemoApp {
                                     self.ai.topic = "What is my daily PnL?".into();
                                     self.ai.facts_json = format!(
                                         r#"{{"daily_pnl_paise": {}, "realized_pnl_paise": {}}}"#,
-                                        snap.daily_pnl.map_or(0, |f| f.0),
+                                        snap.net_pnl.map_or(0, |f| f.0),
                                         snap.realized_pnl.map_or(0, |f| f.0)
                                     );
                                 }
