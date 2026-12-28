@@ -160,6 +160,7 @@ impl AuthenticatedControlService {
                 | ControlCommand::ReadCurrentSession
                 | ControlCommand::ReadFinancialHistory { .. }
                 | ControlCommand::ReadRiskState
+                | ControlCommand::ReadQualificationStatus
                 | ControlCommand::ReadActivityAndAuditEvents { .. }
                 | ControlCommand::Replay(crate::ReplayCommand::Inspect)
         );

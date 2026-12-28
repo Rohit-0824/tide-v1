@@ -8,6 +8,7 @@ use crate::evaluation::{
     DatasetChoice, EvaluationRequest, EvaluationResult, EvaluationStatus, LabPolicyChoice,
 };
 use crate::format::{format_money_inr, format_pnl_inr, format_price_inr, format_qty};
+use crate::ohlc_chart::{OhlcSeries, render_ohlc_chart};
 use crate::theme::DesignTokens;
 use core_types::{Money, Price};
 use eframe::egui::{self, RichText};
@@ -327,6 +328,11 @@ pub fn render_market_visual(
         )
         .color(tokens.on_surface_variant),
     );
+    // OHLC/LTTB chart contract (V6-44): renders observed OHLC data only;
+    // nothing is synthesized or extrapolated. An empty series shows the
+    // empty-state message until historical OHLC data is bound.
+    let empty_series = OhlcSeries::new("UNBOUND".to_string());
+    render_ohlc_chart(ui, tokens, &empty_series, 300);
 }
 
 /// Dedicated market depth screen (V05): separates observed liquidity from
@@ -2241,6 +2247,49 @@ pub fn render_advanced_mode(
     );
     ui.add_space(8.0);
     ui.label(RichText::new(format!("Live trading enabled: {} (must be false)", risk.live_trading_enabled)).color(tokens.on_surface_variant));
+    ui.label(RichText::new("Unimplemented professional features are marked unavailable.").color(tokens.on_surface_variant));
+}
+
+/// Render the Qualification dossier screen (KILO-06 / V6-18). Read-only
+/// projection of the backend's honest qualification status. Displays
+/// gate outcomes, reviewer status, rejected variants, holdout-touch status,
+/// calibration disclosure, and fail-closed blocked reasons. Zero execution
+/// controls, zero mutation. SIMULATION_ONLY.
+pub fn render_qualification(
+    ui: &mut egui::Ui,
+    tokens: &DesignTokens,
+    view: Option<&hft_app::QualificationStatusView>,
+) {
+    ui.heading(RichText::new("Qualification (read-only, SIMULATION_ONLY)").color(tokens.on_surface));
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new("Offline qualification dossier. No execution authority, no promotion controls.")
+            .color(tokens.on_surface_variant),
+    );
+    ui.add_space(8.0);
+    match view {
+        Some(v) => {
+            ui.label(RichText::new(format!("Status: {}", v.qualification_status)).color(tokens.on_surface));
+            ui.label(RichText::new(format!("Qualified strategies: {}", v.qualified_strategy_count)).color(tokens.on_surface));
+            ui.label(RichText::new(format!("Registered strategies: {}", v.registered_strategy_count)).color(tokens.on_surface));
+            ui.label(RichText::new(format!("Eligible dataset available: {}", v.eligible_dataset_available)).color(tokens.on_surface_variant));
+            ui.label(RichText::new(format!("Independent review complete: {}", v.independent_review_complete)).color(tokens.on_surface_variant));
+            ui.label(RichText::new(format!("Reason: {}", v.reason)).color(tokens.on_surface_variant));
+            if let Some(err) = &v.manifest_load_error {
+                ui.label(RichText::new(format!("Manifest error: {}", err)).color(tokens.on_surface_variant));
+            }
+            ui.add_space(4.0);
+            ui.label(RichText::new(format!("Schema: {}", v.schema_version)).color(tokens.on_surface_variant));
+            ui.label(RichText::new(format!("Simulation only: {}", v.simulation_only)).color(tokens.on_surface_variant));
+            ui.label(RichText::new(format!("Authorizes live trading: {}", v.authorizes_live_trading)).color(tokens.on_surface_variant));
+            ui.label(RichText::new(format!("Mutates OMS/risk: {}", v.mutates_oms_or_risk)).color(tokens.on_surface_variant));
+        }
+        None => {
+            ui.label(RichText::new("Status: Unavailable").color(tokens.on_surface_variant));
+            ui.label(RichText::new("Qualification data has not been loaded yet.").color(tokens.on_surface_variant));
+        }
+    }
+    ui.add_space(8.0);
     ui.label(RichText::new("Unimplemented professional features are marked unavailable.").color(tokens.on_surface_variant));
 }
 

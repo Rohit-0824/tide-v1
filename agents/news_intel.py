@@ -225,7 +225,10 @@ class BiTemporalNewsStore:
             payload["entities"] = list(rec.entities)
             lines.append(json.dumps(payload, sort_keys=True, ensure_ascii=False))
         data = ("\n".join(lines) + ("\n" if lines else "")).encode("utf-8")
-        tmp.write_bytes(data)
+        with tmp.open("wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, target)
         return len(self._records)
 

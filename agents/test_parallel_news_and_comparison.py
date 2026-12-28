@@ -261,19 +261,19 @@ class TestModelComparison(unittest.TestCase):
         self.assertTrue(model_comparison.compare_adapters(tier0, [blocked_ok]).retained_tier0)
 
         # Failing any single bound retains Tier 0.
-        base_ok = dict(
-            adapter_id="cand",
-            provider_tier="TIER_1_CHALLENGER",
-            is_tier0_baseline=False,
-            blocked_dependency=False,
-            blocked_reason=None,
-            privacy_redaction_passed=True,
-            safety_invariants_passed=True,
-            p95_latency_ms=10.0,
-            peak_memory_mb=50.0,
-            deterministic_parity=True,
-            passed_all_bounds=True,
-        )
+        base_ok = {
+            "adapter_id": "cand",
+            "provider_tier": "TIER_1_CHALLENGER",
+            "is_tier0_baseline": False,
+            "blocked_dependency": False,
+            "blocked_reason": None,
+            "privacy_redaction_passed": True,
+            "safety_invariants_passed": True,
+            "p95_latency_ms": 10.0,
+            "peak_memory_mb": 50.0,
+            "deterministic_parity": True,
+            "passed_all_bounds": True,
+        }
         mutations = [
             {"privacy_redaction_passed": False},
             {"safety_invariants_passed": False},

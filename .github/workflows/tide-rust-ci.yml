@@ -1,5 +1,5 @@
 name: tide-rust-ci
-# Hardened manual Windows GNU CI for Tide V5.
+# Hardened manual Windows GNU CI for Tide V6.
 # Free-tier bounded: manual dispatch only, 30 min timeout, 1-day log-only artifacts.
 on:
   workflow_dispatch:
@@ -69,7 +69,7 @@ jobs:
           if ($env:INPUT_TARGET_KIND -notin @('lib','bin','tests','all-targets')) {
             throw "Invalid target_kind: $($env:INPUT_TARGET_KIND)"
           }
-          if ($env:INPUT_TEST_FILTER -and $env:INPUT_TEST_FILTER -cnotmatch '^[A-Za-z0-9_:.-]+$') {
+          if ($env:INPUT_TEST_FILTER -and $env:INPUT_TEST_FILTER -cnotmatch '^[A-Za-z0-9_:.][A-Za-z0-9_:.-]*$') {
             throw "Invalid characters in test_filter: $($env:INPUT_TEST_FILTER)"
           }
           if ($pkgs -contains 'lab' -and $pkgs.Count -gt 1) {

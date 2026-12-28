@@ -131,7 +131,9 @@ impl Default for ShellState {
 
 /// Approved design contract: collapse the navigation at 1040 px.
 fn is_narrow(ui: &Ui) -> bool {
-    ui.ctx().input(|i| i.raw.screen_rect.map_or(1920.0, |r| r.width())) < 1040.0
+    ui.ctx()
+        .input(|i| i.raw.screen_rect.map_or(1920.0, |r| r.width()))
+        < 1040.0
 }
 
 fn sidebar_width(ui: &Ui) -> f32 {
@@ -170,7 +172,7 @@ pub fn navigation_sidebar(
             item.label.to_string()
         };
         let response = ui.selectable_label(is_selected, text);
-        if response.clicked() && !is_selected {
+        if response.clicked() {
             *selected = index;
             changed = true;
         }
@@ -230,13 +232,15 @@ pub fn application_shell<F, G>(
     CentralPanel::default().show(ui, |ui| {
         // Every view is scrollable: content must stay reachable on small
         // displays and at high DPI instead of being clipped below the fold.
-        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            // Wrap at the visible width, never at the wider content cap: text
-            // must stay readable and reachable on narrow windows.
-            let visible = ui.available_width();
-            ui.set_max_width(visible.min(crate::theme::CONTENT_MAX_WIDTH));
-            content(ui);
-        });
+        ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                // Wrap at the visible width, never at the wider content cap: text
+                // must stay readable and reachable on narrow windows.
+                let visible = ui.available_width();
+                ui.set_max_width(visible.min(crate::theme::CONTENT_MAX_WIDTH));
+                content(ui);
+            });
     });
 
     let outcome = confirmation_dialog(ui.ctx(), tokens, &mut state.emergency_dialog);
@@ -278,7 +282,12 @@ mod tests {
     #[test]
     fn view_dispositions_cover_all_22_targets() {
         assert_eq!(VIEW_DISPOSITIONS.len(), 22);
-        assert!(VIEW_DISPOSITIONS.iter().any(|e| e.route == "AiExplanation" && e.disposition == ViewDisposition::Partial));
-        assert!(VIEW_DISPOSITIONS.iter().any(|e| e.label.contains("Native Windows Acceptance") && e.disposition == ViewDisposition::Deferred));
+        assert!(VIEW_DISPOSITIONS
+            .iter()
+            .any(|e| e.route == "AiExplanation" && e.disposition == ViewDisposition::Partial));
+        assert!(VIEW_DISPOSITIONS
+            .iter()
+            .any(|e| e.label.contains("Native Windows Acceptance")
+                && e.disposition == ViewDisposition::Deferred));
     }
 }

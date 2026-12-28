@@ -20,6 +20,9 @@ fn validate_finite_slice(values: &[f64]) -> Result<(), MathError> {
 /// Sortino ratio against minimum acceptable return `mar`.
 /// Downside deviation uses all `n` observations (`sqrt(sum(min(0, r_i - mar)^2) / n)`).
 pub fn sortino_ratio(returns: &[f64], mar: f64) -> Result<MetricOutcome<f64>, MathError> {
+    if returns.is_empty() {
+        return Err(MathError::EmptyInput);
+    }
     validate_finite_slice(returns)?;
     if !mar.is_finite() {
         return Err(MathError::InvalidParameter { name: "mar" });
@@ -42,9 +45,9 @@ pub fn sortino_ratio(returns: &[f64], mar: f64) -> Result<MetricOutcome<f64>, Ma
         return Err(MathError::NumericalOverflow);
     }
     if max_abs == 0.0 {
-        return Ok(MetricOutcome::Unavailable(UnavailableReason::ZeroVariance {
-            series: "downside",
-        }));
+        return Ok(MetricOutcome::Unavailable(
+            UnavailableReason::ZeroVariance { series: "downside" },
+        ));
     }
     let scaled_sq_sum: f64 = returns
         .iter()
@@ -80,9 +83,9 @@ pub fn net_profit_factor(returns: &[f64]) -> Result<MetricOutcome<f64>, MathErro
         return Err(MathError::NumericalOverflow);
     }
     if losses == 0.0 {
-        return Ok(MetricOutcome::Unavailable(UnavailableReason::ZeroVariance {
-            series: "losses",
-        }));
+        return Ok(MetricOutcome::Unavailable(
+            UnavailableReason::ZeroVariance { series: "losses" },
+        ));
     }
     let pf = gains / losses;
     if !pf.is_finite() {

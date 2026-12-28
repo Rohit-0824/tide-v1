@@ -213,6 +213,8 @@ fn order_processing(dir: &Path) -> WorkloadReceipt {
     let mut samples = Vec::with_capacity(SAMPLES);
     // Keep position size and rate inside the normal admission limits. The measured
     // command submits and fills a real paper order and rejects an oversized order.
+    // Each batch opens a fresh journal (SQLite synchronous=FULL fsync on creation),
+    // so this measurement includes durable journal creation cost per batch.
     for batch in (0..SAMPLES).step_by(ORDERS_PER_JOURNAL) {
         let mut service = open(config(dir, &format!("orders-{batch}")));
         start_simulation(&mut service);
@@ -226,6 +228,37 @@ fn order_processing(dir: &Path) -> WorkloadReceipt {
         }
     }
     summarize("W2_ORDER_PROCESSING", samples)
+}
+
+/// W2A: Pure CPU/risk/OMS-memory order processing latency, measured on a single
+/// long-lived service to amortize journal creation cost. No per-call fsync for
+/// journal recreation. This isolates command-processing latency from SQLite
+/// durable-journal creation cost measured by W2_ORDER_PROCESSING.
+fn order_processing_cpu(dir: &Path) -> WorkloadReceipt {
+    let mut service = open(config(dir, "orders-cpu"));
+    start_simulation(&mut service);
+    let samples = measure(|i| {
+        let start = Instant::now();
+        let response = service
+            .handle_command(ControlCommand::RunDemoScenario, BASE_MS + i as u64 * 1_000)
+            .expect("run synthetic order scenario");
+        samples_push_check(&response);
+        elapsed_us(start)
+    });
+    summarize("W2A_ORDER_PROCESSING_CPU", samples)
+}
+
+fn samples_push_check(response: &ControlResponse) {
+    let ControlResponse::DemoScenario(result) = response else {
+        panic!("expected demo scenario result");
+    };
+    assert_eq!(
+        result.classification,
+        TRADING_CLASSIFICATION_SIMULATION_ONLY
+    );
+    assert!(result.valid_order_id.is_some() && result.valid_order_filled);
+    assert!(result.invalid_order_rejected);
+    assert_eq!(result.reserved_funds, Money::ZERO);
 }
 
 fn risk_read(dir: &Path) -> WorkloadReceipt {
@@ -353,6 +386,7 @@ fn main() {
     let workloads = [
         market_ingestion(dir),
         order_processing(dir),
+        order_processing_cpu(dir),
         risk_read(dir),
         valuation_read(dir),
         audit_read(dir),

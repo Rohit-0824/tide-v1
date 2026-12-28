@@ -43,7 +43,15 @@ impl AiExplanationState {
     pub(crate) fn clear(&mut self) {
         self.topic.zeroize();
         self.facts_json.zeroize();
-        self.explanation = None;
+        if let Some(exp) = self.explanation.take() {
+            exp.provider_id.zeroize();
+            exp.summary.zeroize();
+            exp.cited_fields.iter_mut().for_each(|s| s.zeroize());
+            exp.caveats.iter_mut().for_each(|s| s.zeroize());
+            if let Some(reason) = exp.fallback_reason.as_deref_mut() {
+                reason.zeroize();
+            }
+        }
         self.error = None;
         self.pending = None;
     }

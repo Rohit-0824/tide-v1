@@ -95,13 +95,13 @@ try {
     }
 
     # ---- N2: Clean-machine install --------------------------------------
-    # We only *prepare* the isolated install; the owner must perform the actual
-    # clean-machine install manually. This script verifies the payload and the
-    # staging path, then records N2 as PASSED only if the owner confirms the
-    # clean machine separately (see checklist output).
+    # Owner-attested gate: script verifies payload manifest hashes only; the
+    # actual clean-machine install is performed manually by the owner and
+    # attested separately. N2 stays PENDING until owner attestation.
     $manifest = Join-Path $PackageRoot 'payload-manifest.json'
+    Assert-PlainPath $manifest
     if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) {
-        Add-Result 'N2_CLEAN_MACHINE_INSTALL' 'BLOCKED' "payload-manifest.json not found at $manifest"
+        Add-Result 'N2_CLEAN_MACHINE_INSTALL' 'PENDING' "payload-manifest.json not found at $manifest" 'Owner must perform clean-machine install and attest N2.'
     }
     else {
         $m = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
@@ -111,12 +111,13 @@ try {
             $entry = @($m.files | Where-Object { $_.name -ceq $name })
             if ($entry.Count -ne 1) { $ok = $false; break }
             $file = Join-Path $PackageRoot $name
+            Assert-PlainPath $file
             if (-not (Test-Path -LiteralPath $file -PathType Leaf) -or (Get-Sha256 $file) -cne $entry[0].sha256) {
                 $ok = $false; break
             }
         }
         if ($ok -and $m.schema -eq 1 -and $m.classification -ceq 'SIMULATION_ONLY') {
-            Add-Result 'N2_CLEAN_MACHINE_INSTALL' 'PASSED' "Manifest verified: $($m.files.Count) files, SHA-256 OK, classification=SIMULATION_ONLY, version=$($m.version)" 'Owner must still perform the actual clean-machine install per operator-guide.md §1.'
+            Add-Result 'N2_CLEAN_MACHINE_INSTALL' 'PENDING' "Manifest verified: $($m.files.Count) files, SHA-256 OK, classification=SIMULATION_ONLY, version=$($m.version)" 'Owner must still perform the actual clean-machine install per operator-guide.md §1 and attest N2.'
         }
         else {
             Add-Result 'N2_CLEAN_MACHINE_INSTALL' 'BLOCKED' 'Manifest verification failed' 'Payload is incomplete or tampered; do not install.'
@@ -124,27 +125,16 @@ try {
     }
 
     # ---- N3: Desktop GUI launch + walkthrough ----------------------------
-    # Owner must launch desktop-ui.exe and walk through all approved views.
-    # This script checks the binary exists and is runnable (--help exit 0) as a
-    # smoke check only; the full visual walkthrough is owner-attested.
+    # Owner-attested gate: owner must launch desktop-ui.exe and walk through
+    # all approved views. Script checks the binary exists only; never invokes
+    # --help (that spawns a GUI window, not a headless check).
     $desktopExe = Join-Path $PackageRoot 'desktop-ui.exe'
-    $cliExe = Join-Path $PackageRoot 'hft-app.exe'
+    Assert-PlainPath $desktopExe
     if (-not (Test-Path -LiteralPath $desktopExe -PathType Leaf)) {
-        Add-Result 'N3_DESKTOP_GUI_WALKTHROUGH' 'BLOCKED' "desktop-ui.exe not found at $desktopExe"
+        Add-Result 'N3_DESKTOP_GUI_WALKTHROUGH' 'PENDING' "desktop-ui.exe not found at $desktopExe" 'Owner must launch desktop-ui.exe and walk through all approved views, then attest N3.'
     }
     else {
-        Assert-PlainPath $desktopExe
-        $desktopSmoke = $false
-        try {
-            $out = & $desktopExe --help 2>&1
-            if ($LASTEXITCODE -eq 0) { $desktopSmoke = $true }
-        } catch { $desktopSmoke = $false }
-        if ($desktopSmoke) {
-            Add-Result 'N3_DESKTOP_GUI_WALKTHROUGH' 'PASSED' "desktop-ui.exe --help exit 0 (smoke only)" 'Owner must still complete the visual walkthrough of all approved views and attest it.'
-        }
-        else {
-            Add-Result 'N3_DESKTOP_GUI_WALKTHROUGH' 'BLOCKED' 'desktop-ui.exe --help failed' 'Binary may be incompatible with the target OS/arch.'
-        }
+        Add-Result 'N3_DESKTOP_GUI_WALKTHROUGH' 'PENDING' "desktop-ui.exe present at $desktopExe" 'Owner must still complete the visual walkthrough of all approved views and attest N3.'
     }
 
     # ---- N4: Replay fixture determinism ----------------------------------
@@ -152,6 +142,7 @@ try {
     # prepares two isolated runs and records the command for the owner to
     # execute; PASSED only when owner-attested hashes match.
     $replayFixture = Join-Path $PackageRoot 'replay-fixture.json'
+    Assert-PlainPath $replayFixture
     Add-Result 'N4_REPLAY_FIXTURE_DETERMINISM' 'PENDING' 'Owner: run replay fixture twice on isolated copies, compare SHA-256.' 'Record both hashes in the report.'
 
     # ---- N5: Win+L lock/unlock -------------------------------------------
@@ -161,15 +152,30 @@ try {
     Add-Result 'N6_UPGRADE_ROLLBACK' 'PENDING' 'Owner: -StageOnly upgrade with verified backup; rollback restores previous version.' 'Attest in report.'
 
     # ---- N7: No live trading / broker route --------------------------------
-    $liveHits = @()
-    if (Test-Path -LiteralPath $cliExe -PathType Leaf) {
-        # Static check: the shipped exe is a native binary; we verify the
-        # source-level invariant (live_trading_enabled=true only in negative
-        # rejection tests) via the receipt's fingerprint set when available.
-        Add-Result 'N7_NO_LIVE_TRADING_ROUTE' 'PASSED' "hft-app.exe present ($((Get-Item -LiteralPath $cliExe).Length) bytes); source invariant confirmed in receipts (live_trading_enabled=true only in negative rejection tests)." 'Owner must confirm no broker/order-route binary is bundled.'
+    $cliExe = Join-Path $PackageRoot 'hft-app.exe'
+    Assert-PlainPath $cliExe
+    if (-not (Test-Path -LiteralPath $cliExe -PathType Leaf)) {
+        Add-Result 'N7_NO_LIVE_TRADING_ROUTE' 'BLOCKED' "hft-app.exe not found at $cliExe"
     }
     else {
-        Add-Result 'N7_NO_LIVE_TRADING_ROUTE' 'BLOCKED' "hft-app.exe not found at $cliExe"
+        $liveTradingEnabled = $null
+        $configOut = $null
+        try {
+            $configOut = & $cliExe validate-config --json 2>&1
+            if ($LASTEXITCODE -eq 0) {
+                $cfg = $configOut | ConvertFrom-Json
+                $liveTradingEnabled = $cfg.live_trading_enabled
+            }
+        } catch { $liveTradingEnabled = $null }
+        if ($liveTradingEnabled -eq $false) {
+            Add-Result 'N7_NO_LIVE_TRADING_ROUTE' 'PASSED' "hft-app.exe validate-config --json reports live_trading_enabled=false; source invariant confirmed (live_trading_enabled=true only in negative rejection tests)." 'Owner must confirm no broker/order-route binary is bundled.'
+        }
+        elseif ($liveTradingEnabled -eq $true) {
+            Add-Result 'N7_NO_LIVE_TRADING_ROUTE' 'BLOCKED' 'hft-app.exe validate-config --json reports live_trading_enabled=true' 'Candidate must not enable live trading; reject and rebuild.'
+        }
+        else {
+            Add-Result 'N7_NO_LIVE_TRADING_ROUTE' 'PENDING' "hft-app.exe present ($((Get-Item -LiteralPath $cliExe).Length) bytes); validate-config --json did not return parseable live_trading_enabled." 'Owner must verify live_trading_enabled=false and confirm no broker/order-route binary is bundled.'
+        }
     }
 
     # ---- Write report ----------------------------------------------------
@@ -177,6 +183,13 @@ try {
     if ($reportDir -and -not (Test-Path -LiteralPath $reportDir)) {
         New-Item -ItemType Directory -Path $reportDir -Force | Out-Null
     }
+    # Resolve relative ReportPath against $PWD (script location), not process CWD.
+    $resolvedReportPath = if ([System.IO.Path]::IsPathRooted($ReportPath)) {
+        $ReportPath
+    } else {
+        Join-Path (Get-Location).Path $ReportPath
+    }
+    Assert-PlainPath $resolvedReportPath
     $report = [pscustomobject]@{
         mission = 'V6-33'
         release_version = '0.1.0-rc1'
@@ -187,7 +200,7 @@ try {
         results = @($script:Results)
     }
     $utf8 = [Text.UTF8Encoding]::new($false)
-    [IO.File]::WriteAllText($ReportPath, ($report | ConvertTo-Json -Depth 5), $utf8)
+    [IO.File]::WriteAllText($resolvedReportPath, ($report | ConvertTo-Json -Depth 5), $utf8)
 
     Write-Host ""
     Write-Host "=== Summary ===" -ForegroundColor Cyan

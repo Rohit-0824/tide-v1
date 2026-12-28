@@ -33,6 +33,7 @@ pub struct ParityEvent {
 pub struct ParityFill {
     pub sequence: u64,
     pub timestamp_ns: u64,
+    pub symbol: String,
     pub gross_paise: i64,
     pub fee_paise: i64,
     pub net_paise: i64,
@@ -41,31 +42,69 @@ pub struct ParityFill {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ParityError {
-    NonIncreasingSequence { index: usize, previous: u64, current: u64 },
-    TimestampRegression { index: usize, previous_ns: u64, current_ns: u64 },
-    InvalidPriceOrQty { sequence: u64 },
-    Overflow { sequence: u64 },
-    LengthMismatch { backtest: usize, paper: usize },
-    Divergence { index: usize, field: &'static str },
+    NonIncreasingSequence {
+        index: usize,
+        previous: u64,
+        current: u64,
+    },
+    TimestampRegression {
+        index: usize,
+        previous_ns: u64,
+        current_ns: u64,
+    },
+    InvalidPriceOrQty {
+        sequence: u64,
+    },
+    Overflow {
+        sequence: u64,
+    },
+    LengthMismatch {
+        backtest: usize,
+        paper: usize,
+    },
+    Divergence {
+        index: usize,
+        field: &'static str,
+    },
 }
 
 impl fmt::Display for ParityError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ParityError::NonIncreasingSequence { index, previous, current } => {
-                write!(f, "non-increasing sequence number at index {index}: {current} <= {previous}")
+            ParityError::NonIncreasingSequence {
+                index,
+                previous,
+                current,
+            } => {
+                write!(
+                    f,
+                    "non-increasing sequence number at index {index}: {current} <= {previous}"
+                )
             }
-            ParityError::TimestampRegression { index, previous_ns, current_ns } => {
-                write!(f, "timestamp regression at index {index}: {current_ns} < {previous_ns}")
+            ParityError::TimestampRegression {
+                index,
+                previous_ns,
+                current_ns,
+            } => {
+                write!(
+                    f,
+                    "timestamp regression at index {index}: {current_ns} < {previous_ns}"
+                )
             }
             ParityError::InvalidPriceOrQty { sequence } => {
                 write!(f, "invalid price or qty at sequence {sequence}")
             }
             ParityError::Overflow { sequence } => {
-                write!(f, "integer overflow while computing fill at sequence {sequence}")
+                write!(
+                    f,
+                    "integer overflow while computing fill at sequence {sequence}"
+                )
             }
             ParityError::LengthMismatch { backtest, paper } => {
-                write!(f, "stream length mismatch: backtest={backtest}, paper={paper}")
+                write!(
+                    f,
+                    "stream length mismatch: backtest={backtest}, paper={paper}"
+                )
             }
             ParityError::Divergence { index, field } => {
                 write!(f, "parity divergence at index {index}: field {field}")
@@ -112,11 +151,11 @@ impl EventSemanticsParityContract {
                     sequence: ev.sequence,
                 });
             }
-            let gross_i128 = (ev.price_paise as i128)
-                .checked_mul(ev.qty as i128)
-                .ok_or(ParityError::Overflow {
+            let gross_i128 = (ev.price_paise as i128).checked_mul(ev.qty as i128).ok_or(
+                ParityError::Overflow {
                     sequence: ev.sequence,
-                })?;
+                },
+            )?;
             let fee_i128 = gross_i128
                 .checked_mul(ev.fee_bps as i128)
                 .map(|v| (v + 5_000) / 10_000)
@@ -144,6 +183,7 @@ impl EventSemanticsParityContract {
             fills.push(ParityFill {
                 sequence: ev.sequence,
                 timestamp_ns: ev.timestamp_ns,
+                symbol: ev.symbol.clone(),
                 gross_paise,
                 fee_paise,
                 net_paise,
@@ -167,22 +207,55 @@ impl EventSemanticsParityContract {
         }
         for (index, (b, p)) in backtest.iter().zip(paper.iter()).enumerate() {
             if b.sequence != p.sequence {
-                return Err(ParityError::Divergence { index, field: "sequence" });
+                return Err(ParityError::Divergence {
+                    index,
+                    field: "sequence",
+                });
+            }
+            if b.symbol != p.symbol {
+                return Err(ParityError::Divergence {
+                    index,
+                    field: "symbol",
+                });
             }
             if b.timestamp_ns != p.timestamp_ns {
-                return Err(ParityError::Divergence { index, field: "timestamp_ns" });
+                return Err(ParityError::Divergence {
+                    index,
+                    field: "timestamp_ns",
+                });
             }
             if b.gross_paise != p.gross_paise {
-                return Err(ParityError::Divergence { index, field: "gross_paise" });
+                return Err(ParityError::Divergence {
+                    index,
+                    field: "gross_paise",
+                });
             }
             if b.fee_paise != p.fee_paise {
-                return Err(ParityError::Divergence { index, field: "fee_paise" });
+                return Err(ParityError::Divergence {
+                    index,
+                    field: "fee_paise",
+                });
             }
             if b.net_paise != p.net_paise {
-                return Err(ParityError::Divergence { index, field: "net_paise" });
+                return Err(ParityError::Divergence {
+                    index,
+                    field: "net_paise",
+                });
             }
         }
         Ok(())
+    }
+
+    /// Runs both `HistoricalBacktest` and `PaperSimulation` evaluation over the
+    /// same event stream and verifies that the resulting fills are identical.
+    /// Returns both fill vectors on success.
+    pub fn run_parity(
+        events: &[ParityEvent],
+    ) -> Result<(Vec<ParityFill>, Vec<ParityFill>), ParityError> {
+        let backtest = Self::evaluate_stream(StreamMode::HistoricalBacktest, events)?;
+        let paper = Self::evaluate_stream(StreamMode::PaperSimulation, events)?;
+        Self::verify_stream_parity(&backtest, &paper)?;
+        Ok((backtest, paper))
     }
 
     /// Adapts authoritative `Simulator` fill events directly into causal `ParityEvent` records.
@@ -245,8 +318,12 @@ mod tests {
                 fee_bps: 5,
             },
         ];
-        let bt = EventSemanticsParityContract::evaluate_stream(StreamMode::HistoricalBacktest, &events).unwrap();
-        let paper = EventSemanticsParityContract::evaluate_stream(StreamMode::PaperSimulation, &events).unwrap();
+        let bt =
+            EventSemanticsParityContract::evaluate_stream(StreamMode::HistoricalBacktest, &events)
+                .unwrap();
+        let paper =
+            EventSemanticsParityContract::evaluate_stream(StreamMode::PaperSimulation, &events)
+                .unwrap();
         assert!(EventSemanticsParityContract::verify_stream_parity(&bt, &paper).is_ok());
     }
 
@@ -297,6 +374,7 @@ mod tests {
         let a = vec![ParityFill {
             sequence: 1,
             timestamp_ns: 1_000,
+            symbol: "TCS".to_string(),
             gross_paise: 1000,
             fee_paise: 5,
             net_paise: -1005,
@@ -306,7 +384,40 @@ mod tests {
         b[0].fee_paise = 6;
         assert!(matches!(
             EventSemanticsParityContract::verify_stream_parity(&a, &b),
-            Err(ParityError::Divergence { index: 0, field: "fee_paise" })
+            Err(ParityError::Divergence {
+                index: 0,
+                field: "fee_paise"
+            })
         ));
+
+        let mut d_sym = a.clone();
+        d_sym[0].symbol = "INFY".to_string();
+        assert_eq!(
+            EventSemanticsParityContract::verify_stream_parity(&a, &d_sym),
+            Err(ParityError::Divergence {
+                index: 0,
+                field: "symbol"
+            })
+        );
+    }
+
+    #[test]
+    fn run_parity_returns_identical_streams_and_accepts_valid_events() {
+        let events = vec![
+            ev(1, 100, "TCS", Side::Buy, 14_999, 1, 1),
+            ev(2, 200, "INFY", Side::Sell, 15_000, 1, 1),
+        ];
+        let (bt, paper) = EventSemanticsParityContract::run_parity(&events).unwrap();
+        assert_eq!(bt.len(), 2);
+        assert_eq!(paper.len(), 2);
+        assert_eq!(bt[0].symbol, "TCS");
+        assert_eq!(bt[0].gross_paise, 14_999);
+        assert_eq!(bt[0].fee_paise, 1);
+        assert_eq!(bt[0].net_paise, -15_000);
+        assert_eq!(bt[1].symbol, "INFY");
+        assert_eq!(bt[1].gross_paise, 15_000);
+        assert_eq!(bt[1].fee_paise, 2);
+        assert_eq!(bt[1].net_paise, 14_998);
+        assert_eq!(bt, paper);
     }
 }

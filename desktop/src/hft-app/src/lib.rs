@@ -763,6 +763,30 @@ pub struct RiskStateView {
     pub positions_count: usize,
 }
 
+/// Honest qualification status projection (V6-18 / Goal K screen).
+///
+/// This build has no eligible real NSE dataset and no independently reviewed
+/// qualified strategy registered, so the truthful status is `UNQUALIFIED`.
+/// Qualification can never be bypassed by an AI proposal or an experiment
+/// artifact; the value is derived from the backend registry, not supplied by
+/// the caller or by AI.
+#[derive(Clone, Debug, PartialEq)]
+pub struct QualificationStatusView {
+    pub schema_version: String,
+    pub qualification_status: String,
+    pub qualified_strategy_count: usize,
+    pub registered_strategy_count: usize,
+    pub eligible_dataset_available: bool,
+    pub independent_review_complete: bool,
+    pub reason: String,
+    pub simulation_only: bool,
+    pub authorizes_live_trading: bool,
+    pub mutates_oms_or_risk: bool,
+    /// Load/parse error for the optional qualification manifest, if any.
+    /// `None` when no manifest was attempted or it loaded cleanly.
+    pub manifest_load_error: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FinancialHistoryEntry {
     pub order_id: u64,
@@ -809,6 +833,11 @@ pub enum ControlEventKind {
     ReduceOnlyExitSubmitted,
     EmergencyUnlocked,
     MarketFeedAction,
+    /// Emitted when the bounded event-sink channel is full and a ControlEvent
+    /// could not be forwarded to subscribers. The dropped event itself remains
+    /// in the retained activity log; this marker makes drops visible in the
+    /// audit trail.
+    EventsDropped { count: u64 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1011,6 +1040,8 @@ pub enum ControlCommand {
         limit: usize,
     },
     ReadRiskState,
+    /// Read-only honest qualification status (V6-18/Goal K). Never authorizes.
+    ReadQualificationStatus,
     ReadActivityAndAuditEvents {
         limit: usize,
     },
@@ -1101,6 +1132,7 @@ pub enum ControlResponse {
     },
     FinancialHistory(Box<FinancialHistory>),
     RiskState(Box<RiskStateView>),
+    QualificationStatus(Box<QualificationStatusView>),
     ActivityAndAudit(Box<ActivityAndAuditEvents>),
     ConfigurationValidation(ConfigurationValidationView),
     DemoScenario(Box<DemoResult>),
@@ -1355,9 +1387,27 @@ impl ControlService {
         if let Some(tx) = &self.event_sink {
             if tx.try_send(event).is_err() {
                 // Bounded channel: never block the authoritative owner.
-                // The event remains in the retained activity log and, for
-                // emergency actions, in the journal audit trail.
+                // The event remains in the retained activity log; an
+                // EventsDropped marker is appended so drops are visible in
+                // the audit trail, not just a counter.
                 self.dropped_event_count += 1;
+                if self.activity.len() >= MAX_ACTIVITY_EVENTS {
+                    self.activity.pop_front();
+                }
+                self.activity.push_back(ControlEvent {
+                    sequence: self.event_sequence + 1,
+                    timestamp_ms: now_ms,
+                    kind: ControlEventKind::EventsDropped {
+                        count: self.dropped_event_count,
+                    },
+                    title: "Events dropped".to_string(),
+                    detail: Some(format!(
+                        "bounded event-sink channel full; {} events dropped",
+                        self.dropped_event_count
+                    )),
+                    critical: true,
+                    feed_action: None,
+                });
             }
         }
     }
@@ -1616,6 +1666,18 @@ impl ControlService {
                     .unwrap_or("recovery failed")
                     .to_string(),
             )));
+        }
+        // RiskEngine compliance guard: risk-increasing operations are rejected
+        // while the durable emergency latch is engaged.
+        if self.oms.risk_engine().is_emergency_locked() {
+            return Err(AppError::EmergencyLock);
+        }
+        // RiskEngine compliance guard: risk-increasing operations are rejected
+        // unless the simulation session is genuinely Running.
+        if self.session.status != SessionStatus::Running {
+            return Err(AppError::InvalidTransition(
+                "risk-increasing operations require a Running simulation session".into(),
+            ));
         }
         Ok(())
     }
@@ -2658,6 +2720,80 @@ impl ControlService {
         }
     }
 
+    /// Honest qualification status (V6-18 / Goal K). This build holds no
+    /// independently reviewed qualified strategy and has no eligible real NSE
+    /// dataset, so the truthful status is UNQUALIFIED. The value is derived
+    /// here from backend facts, never from a caller-supplied or AI-supplied
+    /// qualification claim; qualification remains non-bypassable.
+    fn qualification_status_view(&self) -> QualificationStatusView {
+        // Canonical optional persisted qualification manifest location.
+        // Absence is a valid UNQUALIFIED/empty state; never fabricate results.
+        let manifest_path = Path::new(&self.config.data_dir).join("qualification_status.json");
+        let mut eligible_dataset_available = false;
+        let mut independent_review_complete = false;
+        let mut qualified_strategy_count = 0usize;
+        let mut registered_strategy_count = 0usize;
+        let mut manifest_error: Option<String> = None;
+        if manifest_path.exists() {
+            match fs::read_to_string(&manifest_path) {
+                Ok(content) => match serde_json::from_str::<serde_json::Value>(&content) {
+                    Ok(v) => {
+                        eligible_dataset_available = v
+                            .get("eligible_dataset_available")
+                            .and_then(|x| x.as_bool())
+                            .unwrap_or(false);
+                        independent_review_complete = v
+                            .get("independent_review_complete")
+                            .and_then(|x| x.as_bool())
+                            .unwrap_or(false);
+                        qualified_strategy_count = v
+                            .get("qualified_strategy_count")
+                            .and_then(|x| x.as_u64())
+                            .unwrap_or(0) as usize;
+                        registered_strategy_count = v
+                            .get("registered_strategy_count")
+                            .and_then(|x| x.as_u64())
+                            .unwrap_or(0) as usize;
+                    }
+                    Err(e) => manifest_error = Some(format!("invalid qualification manifest: {}", e)),
+                },
+                Err(e) => manifest_error = Some(format!("unreadable qualification manifest: {}", e)),
+            }
+        }
+        let reason = if let Some(err) = &manifest_error {
+            err.clone()
+        } else if !eligible_dataset_available {
+            "No eligible real NSE dataset is loaded; qualification requires eligible data plus independent review."
+                .to_string()
+        } else if !independent_review_complete {
+            "Eligible data present but independent review is not complete.".to_string()
+        } else if qualified_strategy_count == 0 {
+            "No qualified strategy registered.".to_string()
+        } else {
+            "Qualified strategies registered.".to_string()
+        };
+        let status = if manifest_error.is_some() {
+            "UNQUALIFIED"
+        } else if eligible_dataset_available && independent_review_complete && qualified_strategy_count > 0 {
+            "QUALIFIED"
+        } else {
+            "UNQUALIFIED"
+        };
+        QualificationStatusView {
+            schema_version: "v1".to_string(),
+            qualification_status: status.to_string(),
+            qualified_strategy_count,
+            registered_strategy_count,
+            eligible_dataset_available,
+            independent_review_complete,
+            reason,
+            simulation_only: true,
+            authorizes_live_trading: false,
+            mutates_oms_or_risk: false,
+            manifest_load_error: manifest_error,
+        }
+    }
+
     fn validate_configuration(&self, proposed: &Option<AppConfig>) -> ConfigurationValidationView {
         let mut errors = Vec::new();
         let mut bound = true;
@@ -2870,6 +3006,9 @@ impl ControlService {
             ControlCommand::ReadRiskState => Ok(ControlResponse::RiskState(Box::new(
                 self.risk_state_view(market_now_ms),
             ))),
+            ControlCommand::ReadQualificationStatus => Ok(ControlResponse::QualificationStatus(
+                Box::new(self.qualification_status_view()),
+            )),
             ControlCommand::ReadActivityAndAuditEvents { limit } => {
                 let bounded = limit.clamp(1, MAX_AUDIT_EVENTS_PER_READ);
                 let activity: Vec<ControlEvent> = self
@@ -4111,6 +4250,32 @@ mod tests {
             risk.available_funds,
             Some(Money(config.demo_capital.0 - 25_002_000))
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn qualification_status_is_honest_unqualified_and_zero_authority() {
+        let dir = test_dir("qualification-status");
+        let config = test_config(&dir);
+        let now = current_timestamp_ms();
+        let svc = ControlService::open(config.clone()).unwrap();
+        let v = match svc
+            .handle_command(ControlCommand::ReadQualificationStatus, now)
+            .unwrap()
+        {
+            ControlResponse::QualificationStatus(v) => v,
+            _ => panic!("expected QualificationStatus"),
+        };
+        assert_eq!(v.qualification_status, "UNQUALIFIED");
+        assert_eq!(v.qualified_strategy_count, 0);
+        assert_eq!(v.registered_strategy_count, 0);
+        assert!(!v.eligible_dataset_available);
+        assert!(!v.independent_review_complete);
+        assert!(v.reason.contains("No eligible real NSE dataset"));
+        assert!(v.simulation_only);
+        assert!(!v.authorizes_live_trading);
+        assert!(!v.mutates_oms_or_risk);
+        assert_eq!(v.schema_version, "v1");
         let _ = fs::remove_dir_all(&dir);
     }
 

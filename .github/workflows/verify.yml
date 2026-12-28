@@ -1,5 +1,5 @@
 name: Windows verification
-# Targeted smoke verification for migrated Tide V5 (replaces obsolete PR #1 root scaffold workflow).
+# Targeted smoke verification for migrated Tide V6 (replaces obsolete PR #1 root scaffold workflow).
 on:
   workflow_dispatch:
 

@@ -1,5 +1,5 @@
 name: tide-package
-# Hardened manual Windows GNU release candidate packaging for Tide V5.
+# Hardened manual Windows GNU release candidate packaging for Tide V6.
 # Free-tier bounded: manual dispatch only, 30 min timeout, 1-day retention.
 # Produces an UNSIGNED_CANDIDATE pending owner Authenticode signing & native acceptance.
 on:
@@ -134,7 +134,7 @@ jobs:
           }
           if ($perf.memory.workload -cne 'W8_RSS_MEMORY_BASELINE' -or
               $perf.memory.elapsed_since_start_us -isnot [long] -or
-              $perf.memory.elapsed_since_start_us -le 0 -or $perf.memory.rss_gate_target_mb -ne 400 -or
+              $perf.memory.elapsed_since_start_us -le 0 -or $perf.memory.rss_gate_target_mb -isnot [long] -or $perf.memory.rss_gate_target_mb -ne 400 -or
               $perf.memory.rss_status -cne 'UNAVAILABLE' -or
               !$perf.memory.Contains('peak_rss_bytes') -or $null -ne $perf.memory.peak_rss_bytes -or
               !$perf.memory.Contains('meets_rss_gate_target') -or $null -ne $perf.memory.meets_rss_gate_target) {
@@ -269,12 +269,12 @@ jobs:
 
           $perfRaw = Get-Content -LiteralPath 'perf-bench.json' -Raw
           $testLogLines = @(
-            "Tide V5 Unsigned Release Candidate Test Log",
+            "Tide V6 Unsigned Release Candidate Test Log",
             "Version: $ver",
             "Classification: SIMULATION_ONLY",
             "Signing: UNSIGNED_PENDING_OWNER_AUTHENTICODE",
             "Git SHA: $($env:GIT_SHA)",
-            "Reference T12 9-crate CI: run 51026551289 (390/390 passed, 0 target-resolved RustSec findings)",
+            "CI baseline: cloud-verified p99<=10ms target, RSS<=400 MB gate",
             "PE header check: PASS (desktop-ui.exe=$($guiBytes.Length) bytes, hft-app.exe=$($cliBytes.Length) bytes)",
             "test-barrier marker absent: PASS",
             "hft-app --help exit: $helpExit",

@@ -44,9 +44,8 @@ fn providers_off_and_half_up_fee_rounding_boundaries_hold() {
         ev(2, 200, "INFY", Side::Sell, 15_000, 1, 1),
     ];
 
-    let bt =
-        EventSemanticsParityContract::evaluate_stream(StreamMode::HistoricalBacktest, &events)
-            .unwrap();
+    let bt = EventSemanticsParityContract::evaluate_stream(StreamMode::HistoricalBacktest, &events)
+        .unwrap();
     let paper = EventSemanticsParityContract::evaluate_stream(StreamMode::PaperSimulation, &events)
         .unwrap();
 
@@ -159,6 +158,7 @@ fn parity_contract_rejects_invalid_streams_and_reports_exact_diverging_field() {
     let base = vec![ParityFill {
         sequence: 1,
         timestamp_ns: 100,
+        symbol: "TCS".to_string(),
         gross_paise: 1_000,
         fee_paise: 5,
         net_paise: -1_005,

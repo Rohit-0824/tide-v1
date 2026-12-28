@@ -1,5 +1,5 @@
 name: tide-python-tests
-# Hardened manual Windows Python test workflow for Tide V5.
+# Hardened manual Windows Python test workflow for Tide V6.
 on:
   workflow_dispatch:
     inputs:

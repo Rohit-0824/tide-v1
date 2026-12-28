@@ -240,6 +240,12 @@ fn tamper_before_insert_is_rejected_and_publish_gate_is_fail_closed() {
         row_count_tampered.verify_integrity(),
         Err(HistoricalError::ManifestIntegrityMismatch)
     );
+    let mut canonical_tampered = dataset.manifest;
+    canonical_tampered.canonical_sha256 = "0".repeat(64);
+    assert_eq!(
+        canonical_tampered.verify_integrity(),
+        Err(HistoricalError::ManifestIntegrityMismatch)
+    );
 
     let mut payload_tampered = ingestor
         .ingest_csv_bytes(csv.as_bytes(), options("v639-tamper"))
