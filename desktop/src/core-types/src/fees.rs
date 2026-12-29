@@ -269,10 +269,26 @@ pub enum RoundingMethod {
     Ceiling,
 }
 
+mod serde_i128_str {
+    use serde::{de::Error, Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(value: &i128, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&value.to_string())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i128, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse::<i128>().map_err(D::Error::custom)
+    }
+}
+
 /// Exact non-negative rational multiplier (`numerator / denominator`) in paise per base unit.
+/// Serialized as decimal strings so JSON transports (`serde_json`, JS, Python) preserve full `i128` precision.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ExactRate {
+    #[serde(with = "serde_i128_str")]
     pub numerator: i128,
+    #[serde(with = "serde_i128_str")]
     pub denominator: i128,
 }
 
@@ -285,9 +301,12 @@ impl ExactRate {
 /// Exact rational paise value (`numerator / denominator`).
 /// Always reduced to lowest terms with `denominator > 0` when constructed via `new`;
 /// derived `PartialEq`/`Eq` compares raw `(numerator, denominator)` fields.
+/// Serialized as decimal strings so JSON transports preserve full `i128` precision.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ExactRationalPaise {
+    #[serde(with = "serde_i128_str")]
     pub numerator: i128,
+    #[serde(with = "serde_i128_str")]
     pub denominator: i128,
 }
 
