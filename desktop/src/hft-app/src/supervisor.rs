@@ -347,6 +347,7 @@ pub struct PaperObservation {
     pub best_bid: Price,
     pub best_ask: Price,
     pub feed_generation: u64,
+    pub market_generation: u64,
     pub market_ready: bool,
 }
 
@@ -360,7 +361,10 @@ pub enum StrategyAbstentionReason {
     UnqualifiedStrategy,
     IdentityMismatch,
     SymbolMismatch,
+    InvalidSignal(String),
     DuplicateSignal,
+    FeedNotReady,
+    ReauthRequired,
     EmergencyLocked,
     RecoveryBlocked,
     SessionNotRunning,
@@ -931,6 +935,8 @@ impl ControlService {
 
         let pre_block = if !still_authorized() {
             Some(StrategyAbstentionReason::Unauthorized)
+        } else if self.health_guard.reauth_required() {
+            Some(StrategyAbstentionReason::ReauthRequired)
         } else if self.emergency_locked() {
             Some(StrategyAbstentionReason::EmergencyLocked)
         } else if self.oms.is_recovery_blocked() {
@@ -954,6 +960,70 @@ impl ControlService {
             });
         }
 
+        // Poll the feed supervisor BEFORE inspecting readiness so stale/disconnected
+        // transitions auto-pause and cancel resting entries prior to strategy evaluation.
+        let active_before = self
+            .oms
+            .orders_sorted()
+            .into_iter()
+            .filter(|o| o.state.is_active())
+            .count();
+        let pre_feed_action = if self.feed.status() != FeedStatus::Stopped {
+            let action = self.feed.poll(now_ms, jitter_ms);
+            self.apply_feed_action(action, now_ms)?;
+            action
+        } else {
+            FeedAction::None
+        };
+        let active_after = self
+            .oms
+            .orders_sorted()
+            .into_iter()
+            .filter(|o| o.state.is_active())
+            .count();
+        let pre_canceled = active_before.saturating_sub(active_after);
+        if self.session.status != SessionStatus::Running {
+            for ev in evaluators.iter() {
+                abstentions.push((
+                    ev.identity().strategy_id.clone(),
+                    StrategyAbstentionReason::StaleData,
+                ));
+            }
+            return Ok(AutonomousPaperTickReport {
+                tick_outcome: SupervisorTickOutcome {
+                    session_status: self.session.status,
+                    feed_status: self.feed.status(),
+                    feed_action: pre_feed_action,
+                    auto_paused: true,
+                    pause_reason: Some("feed disconnect/reset".into()),
+                    orders_submitted: 0,
+                    orders_canceled: pre_canceled,
+                },
+                evaluated_count: 0,
+                signals_emitted: 0,
+                abstentions,
+            });
+        }
+
+        let feed_generation = match self.feed.status() {
+            FeedStatus::BookReady { generation } if self.feed.book_ready_at(now_ms) => generation,
+            _ => {
+                for ev in evaluators.iter() {
+                    abstentions.push((
+                        ev.identity().strategy_id.clone(),
+                        StrategyAbstentionReason::FeedNotReady,
+                    ));
+                }
+                let tick_outcome = self.supervisor_tick(now_ms, jitter_ms, still_authorized, &[])?;
+                return Ok(AutonomousPaperTickReport {
+                    tick_outcome,
+                    evaluated_count: 0,
+                    signals_emitted: 0,
+                    abstentions,
+                });
+            }
+        };
+
         let Some(quote) = self.quote_for(symbol, now_ms) else {
             for ev in evaluators.iter() {
                 abstentions.push((
@@ -976,13 +1046,20 @@ impl ControlService {
             symbol: symbol.to_string(),
             best_bid: quote.bid,
             best_ask: quote.ask,
-            feed_generation: self.market_generation,
-            market_ready: self.feed.book_ready_at(now_ms),
+            feed_generation,
+            market_generation: self.market_generation,
+            market_ready: true,
         };
 
         let mut evaluated_count = 0usize;
         let mut accepted_signals: Vec<StrategySignal> = Vec::new();
         let mut seen_keys = std::collections::HashSet::new();
+        let existing_keys: std::collections::HashSet<String> = self
+            .oms
+            .orders_sorted()
+            .into_iter()
+            .map(|o| o.idempotency_key.clone())
+            .collect();
 
         for ev in evaluators.iter_mut() {
             let expected_id = ev.identity().clone();
@@ -1050,14 +1127,18 @@ impl ControlService {
                         ));
                         continue;
                     }
-                    let dedup_key = (
-                        sig.identity.strategy_id.clone(),
-                        sig.identity.strategy_version.clone(),
-                        sig.identity.experiment_id.clone(),
-                        sig.identity.attempt_id.clone(),
-                        sig.metadata.signal_id.clone(),
-                    );
-                    if !seen_keys.insert(dedup_key) {
+                    let qintent = match build_qualified_paper_intent(&qualification, &sig) {
+                        Ok(q) => q,
+                        Err(err) => {
+                            abstentions.push((
+                                expected_id.strategy_id,
+                                StrategyAbstentionReason::InvalidSignal(err.to_string()),
+                            ));
+                            continue;
+                        }
+                    };
+                    let idem_key = qintent.intent().idempotency_key.clone();
+                    if existing_keys.contains(&idem_key) || !seen_keys.insert(idem_key) {
                         abstentions.push((
                             expected_id.strategy_id,
                             StrategyAbstentionReason::DuplicateSignal,

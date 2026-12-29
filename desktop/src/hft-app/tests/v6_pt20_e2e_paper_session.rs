@@ -108,6 +108,13 @@ fn write_qualified_projection(dir: &Path, strategy_id: &str, version: &str, sha:
                   "failed_checks":[],"reason":"pt20 qualified simulation fixture",
                   "trial_count":1,"sample_info":{{"session_count":5}},
                   "identity_resolved":true,"simulation_only":true,
+                  "authorizes_live_trading":false,"mutates_oms_or_risk":false}},
+                {{"experiment_id":"exp-pt20-beta","attempt_id":"att-21",
+                  "strategy_identity":{{"strategy_id":"pt20.beta","strategy_version":"1.0.0"}},
+                  "candidate_sha256":"{sha}","stage":"validation","outcome":"QUALIFIED",
+                  "failed_checks":[],"reason":"pt20 secondary qualified simulation fixture",
+                  "trial_count":1,"sample_info":{{"session_count":5}},
+                  "identity_resolved":true,"simulation_only":true,
                   "authorizes_live_trading":false,"mutates_oms_or_risk":false}}
             ]
         }}"#
@@ -495,15 +502,23 @@ fn pt20_autonomous_scheduler_filters_unqualified_abstains_on_stale_and_honors_em
     };
     let mut warmup_ev = TestEvaluator {
         identity: StrategyIdentity {
-            strategy_id: "pt20.alpha".into(),
+            strategy_id: "pt20.beta".into(),
             strategy_version: "1.0.0".into(),
-            experiment_id: "exp-pt20".into(),
-            attempt_id: "att-20".into(),
+            experiment_id: "exp-pt20-beta".into(),
+            attempt_id: "att-21".into(),
             candidate_sha256: TEST_CANDIDATE_SHA.into(),
         },
         decision: Some(PaperStrategyDecision::Abstain(
             StrategyAbstentionReason::WarmupIncomplete,
         )),
+        calls: 0,
+    };
+
+    let mut invalid_sig = qualified_signal("pt20.alpha", "1.0.0", "bad-live-sig", 1);
+    invalid_sig.metadata.classification = "LIVE".into();
+    let mut invalid_ev = TestEvaluator {
+        identity: invalid_sig.identity.clone(),
+        decision: Some(PaperStrategyDecision::Signal(invalid_sig)),
         calls: 0,
     };
 
@@ -513,16 +528,17 @@ fn pt20_autonomous_scheduler_filters_unqualified_abstains_on_stale_and_honors_em
             0,
             &|| true,
             "TCS",
-            &mut [&mut qualified_ev, &mut unqualified_ev, &mut warmup_ev],
+            &mut [&mut qualified_ev, &mut unqualified_ev, &mut warmup_ev, &mut invalid_ev],
         )
         .unwrap();
 
-    assert_eq!(report.evaluated_count, 2);
+    assert_eq!(report.evaluated_count, 3);
     assert_eq!(report.signals_emitted, 1);
     assert_eq!(report.tick_outcome.orders_submitted, 1);
     assert_eq!(unqualified_ev.calls, 0);
     assert_eq!(qualified_ev.calls, 1);
     assert_eq!(warmup_ev.calls, 1);
+    assert_eq!(invalid_ev.calls, 1);
     assert!(report
         .abstentions
         .iter()
@@ -530,8 +546,29 @@ fn pt20_autonomous_scheduler_filters_unqualified_abstains_on_stale_and_honors_em
     assert!(report
         .abstentions
         .iter()
-        .any(|(id, r)| id == "pt20.alpha" && *r == StrategyAbstentionReason::WarmupIncomplete));
+        .any(|(id, r)| id == "pt20.beta" && *r == StrategyAbstentionReason::WarmupIncomplete));
+    assert!(report
+        .abstentions
+        .iter()
+        .any(|(id, r)| id == "pt20.alpha" && matches!(r, StrategyAbstentionReason::InvalidSignal(_))));
     assert_eq!(svc.order_manager().orders_sorted().len(), 1);
+
+    // Cross-tick duplicate signal_id abstains with DuplicateSignal (zero resubmission).
+    let dup_report = svc
+        .autonomous_paper_tick(
+            FIXED_NOW_MS + 30,
+            0,
+            &|| true,
+            "TCS",
+            &mut [&mut qualified_ev],
+        )
+        .unwrap();
+    assert_eq!(dup_report.signals_emitted, 0);
+    assert_eq!(dup_report.tick_outcome.orders_submitted, 0);
+    assert!(dup_report
+        .abstentions
+        .iter()
+        .any(|(id, r)| id == "pt20.alpha" && *r == StrategyAbstentionReason::DuplicateSignal));
 
     // Stale timestamp triggers StaleData abstention without calling evaluators.
     let stale_report = svc
@@ -545,7 +582,7 @@ fn pt20_autonomous_scheduler_filters_unqualified_abstains_on_stale_and_honors_em
         .unwrap();
     assert_eq!(stale_report.evaluated_count, 0);
     assert_eq!(stale_report.signals_emitted, 0);
-    assert_eq!(qualified_ev.calls, 1);
+    assert_eq!(qualified_ev.calls, 2);
     assert!(stale_report
         .abstentions
         .iter()
