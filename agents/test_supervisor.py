@@ -787,6 +787,102 @@ class SupervisorTest(unittest.TestCase):
             self.assertEqual(res_dup["status"], sup.STATUS_FAILED_CLOSED)
             self.assertEqual(res_dup["completed_job_ids"], ["val_ok", "hold_ok"])
 
+    def test_projection_published_on_qualified_batch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dev, val, hold, reg, engine, code = make_env(root)
+            state_dir = root / "sup_projection"
+            val_job = _make_job(
+                "proj_val",
+                dev,
+                val,
+                hold,
+                stage="validation",
+                candidate_id="proj-cand",
+                lookback=7,
+                logical_trial_index=0,
+                trial_sharpes=[0.45],
+                worker_fn=_worker_returning_sessions(_make_passing_sessions()),
+            )
+            hold_job = _make_job(
+                "proj_hold",
+                dev,
+                val,
+                hold,
+                stage="holdout",
+                candidate_id="proj-cand",
+                lookback=7,
+                logical_trial_index=1,
+                trial_sharpes=[0.45, 0.35],
+                worker_fn=_worker_returning_sessions(_make_passing_sessions()),
+            )
+            projection_out = state_dir / "qualification_status.json"
+
+            res = sup.run_research_batch(
+                [val_job, hold_job],
+                state_dir=state_dir,
+                registry=reg,
+                budget=sup.SupervisorBudget(max_iterations=5, max_family_trials=5),
+                engine_path=engine,
+                code_files=code,
+                projection_out=projection_out,
+                eligible_dataset_available=True,
+                independent_review_complete=True,
+            )
+
+            self.assertEqual(res["status"], sup.STATUS_COMPLETED)
+            self.assertTrue(projection_out.is_file())
+            projection = json.loads(projection_out.read_text(encoding="utf-8"))
+            self.assertEqual(projection["qualification_status"], "QUALIFIED")
+            self.assertGreaterEqual(projection["qualified_strategy_count"], 1)
+            self.assertFalse(projection["authorizes_live_trading"])
+            self.assertFalse(projection["mutates_oms_or_risk"])
+            publication = state_dir / "qualification_projection_publication.json"
+            self.assertTrue(publication.is_file())
+            self.assertEqual(json.loads(publication.read_text(encoding="utf-8"))["status"], "OK")
+
+    def test_projection_fail_closed_on_early_cancel(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dev, val, hold, reg, engine, code = make_env(root)
+            state_dir = root / "sup_projection_cancel"
+            job = _make_job(
+                "proj_cancel",
+                dev,
+                val,
+                hold,
+                stage="validation",
+                candidate_id="proj-cancel",
+                lookback=7,
+                logical_trial_index=0,
+                trial_sharpes=[0.45],
+                worker_fn=_worker_returning_sessions(_make_passing_sessions()),
+            )
+            cancel = threading.Event()
+            cancel.set()
+            projection_out = state_dir / "qualification_status.json"
+
+            res = sup.run_research_batch(
+                [job],
+                state_dir=state_dir,
+                registry=reg,
+                budget=sup.SupervisorBudget(max_iterations=5, max_family_trials=5),
+                engine_path=engine,
+                code_files=code,
+                projection_out=projection_out,
+                eligible_dataset_available=True,
+                independent_review_complete=True,
+                cancel_event=cancel,
+            )
+
+            self.assertEqual(res["status"], sup.STATUS_CANCELLED)
+            self.assertTrue(projection_out.is_file())
+            projection = json.loads(projection_out.read_text(encoding="utf-8"))
+            self.assertNotEqual(projection["qualification_status"], "QUALIFIED")
+            self.assertEqual(projection["qualified_strategy_count"], 0)
+            publication = state_dir / "qualification_projection_publication.json"
+            self.assertEqual(json.loads(publication.read_text(encoding="utf-8"))["status"], "OK")
+
     def test_cancel_checkpoint_resume_and_tamper_checks(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

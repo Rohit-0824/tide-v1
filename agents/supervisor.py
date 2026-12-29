@@ -1191,6 +1191,9 @@ def _execute_batch_impl(
     code_files: dict[str, Path] | None,
     math_runner: Callable[[list[str]], list[dict[str, object]]] | None,
     is_resume: bool,
+    projection_out: Path | None = None,
+    eligible_dataset_available: bool = False,
+    independent_review_complete: bool = False,
 ) -> dict[str, Any]:
     validate_budget(budget)
     seen_job_ids: set[str] = set()
@@ -1287,6 +1290,38 @@ def _execute_batch_impl(
                 last_reason_codes=last_reason_codes,
             )
 
+        def publish_projection_now(*, final: bool) -> None:
+            if projection_out is None:
+                return
+            publication_path = Path(state_dir) / "qualification_projection_publication.json"
+            # Early returns are fail-closed: publish without authoritative
+            # outcomes so every experiment is INSUFFICIENT_EVIDENCE, never a
+            # partial QUALIFIED snapshot. The final block publishes the full
+            # authoritative outcomes.
+            active_outcomes = outcomes if final else None
+            try:
+                import qualification_projection as _qproj
+
+                _qproj.publish_projection(
+                    registry,
+                    Path(projection_out),
+                    publication_path=publication_path,
+                    outcomes=active_outcomes,
+                    eligible_dataset_available=eligible_dataset_available,
+                    independent_review_complete=independent_review_complete,
+                )
+            except Exception as exc:  # noqa: BLE001 - publisher failure is fail-closed
+                try:
+                    import qualification_projection as _qproj
+
+                    _qproj.archive_projection_failure(
+                        Path(projection_out),
+                        publication_path,
+error=f"{type(exc).__name__}: {exc}",
+                    )
+                except Exception:  # noqa: BLE001,S110 - archive attempt is best-effort
+                    pass
+
         for idx, job in enumerate(remaining):
             rest_ids = [j.job_id for j in remaining[idx + 1 :]]
 
@@ -1300,6 +1335,7 @@ def _execute_batch_impl(
                     outcome=STATUS_EMERGENCY_HALTED,
                 )
                 last_reason_codes = ["EMERGENCY_HALTED"]
+                publish_projection_now(final=False)
                 return emit_checkpoint(STATUS_EMERGENCY_HALTED, [j.job_id for j in remaining[idx:]])
 
             if cancel_event is not None and cancel_event.is_set():
@@ -1312,6 +1348,7 @@ def _execute_batch_impl(
                     outcome=STATUS_CANCELLED,
                 )
                 last_reason_codes = ["CANCELLED"]
+                publish_projection_now(final=False)
                 return emit_checkpoint(STATUS_CANCELLED, [j.job_id for j in remaining[idx:]])
 
             if iterations_executed >= budget.max_iterations:
@@ -1324,6 +1361,7 @@ def _execute_batch_impl(
                     outcome=STATUS_BUDGET_EXHAUSTED,
                 )
                 last_reason_codes = ["MAX_ITERATIONS_EXHAUSTED"]
+                publish_projection_now(final=False)
                 return emit_checkpoint(STATUS_BUDGET_EXHAUSTED, [j.job_id for j in remaining[idx:]])
 
             wall_remaining = float(budget.max_wall_clock_seconds) - total_elapsed()
@@ -1337,6 +1375,7 @@ def _execute_batch_impl(
                     outcome=STATUS_BUDGET_EXHAUSTED,
                 )
                 last_reason_codes = ["WALL_CLOCK_BUDGET_EXHAUSTED"]
+                publish_projection_now(final=False)
                 return emit_checkpoint(STATUS_BUDGET_EXHAUSTED, [j.job_id for j in remaining[idx:]])
 
             if consecutive_failures >= budget.max_consecutive_failures:
@@ -1349,6 +1388,7 @@ def _execute_batch_impl(
                     outcome=STATUS_BUDGET_EXHAUSTED,
                 )
                 last_reason_codes = ["MAX_CONSECUTIVE_FAILURES_EXHAUSTED"]
+                publish_projection_now(final=False)
                 return emit_checkpoint(STATUS_BUDGET_EXHAUSTED, [j.job_id for j in remaining[idx:]])
 
             effective_timeout = min(float(budget.per_job_timeout_seconds), wall_remaining)
@@ -1426,6 +1466,7 @@ def _execute_batch_impl(
                         outcome=STATUS_BUDGET_EXHAUSTED,
                     )
                     last_reason_codes = ["MAX_CONSECUTIVE_FAILURES_EXHAUSTED"]
+                    publish_projection_now(final=False)
                     return emit_checkpoint(STATUS_BUDGET_EXHAUSTED, rest_ids)
                 emit_checkpoint(STATUS_RUNNING, rest_ids)
                 continue
@@ -1826,6 +1867,7 @@ def _execute_batch_impl(
                         detail=str(error),
                         outcome=STATUS_EMERGENCY_HALTED,
                     )
+                    publish_projection_now(final=False)
                     return emit_checkpoint(STATUS_EMERGENCY_HALTED, [job.job_id, *rest_ids])
                 code = error.reason_code if isinstance(error, SupervisorError) else "QUALIFICATION_EXCEPTION"
                 _mark_attempt_terminal_failure(attempt_path, target_state="FAILED", reason=str(error))
@@ -1852,11 +1894,13 @@ def _execute_batch_impl(
                         detail=f"max_consecutive_failures={budget.max_consecutive_failures} exhausted",
                         outcome=STATUS_BUDGET_EXHAUSTED,
                     )
+                    publish_projection_now(final=False)
                     return emit_checkpoint(STATUS_BUDGET_EXHAUSTED, rest_ids)
                 emit_checkpoint(STATUS_RUNNING, rest_ids)
                 continue
 
             if early_checkpoint is not None:
+                publish_projection_now(final=False)
                 return early_checkpoint
 
             # Enforce wall-clock budget promptly after every completed job too.
@@ -1870,6 +1914,7 @@ def _execute_batch_impl(
                     outcome=STATUS_BUDGET_EXHAUSTED,
                 )
                 last_reason_codes = ["WALL_CLOCK_BUDGET_EXHAUSTED"]
+                publish_projection_now(final=False)
                 return emit_checkpoint(STATUS_BUDGET_EXHAUSTED, rest_ids)
 
         if latch.is_engaged():
@@ -1880,6 +1925,8 @@ def _execute_batch_impl(
             last_reason_codes = ["CANCELLED"]
         elif terminal_failed_job_ids:
             final_status = STATUS_FAILED_CLOSED
+
+        publish_projection_now(final=True)
 
         return emit_checkpoint(final_status, [])
 
@@ -1895,6 +1942,9 @@ def run_research_batch(
     engine_path: Path | None = None,
     code_files: dict[str, Path] | None = None,
     math_runner: Callable[[list[str]], list[dict[str, object]]] | None = None,
+    projection_out: Path | None = None,
+    eligible_dataset_available: bool = False,
+    independent_review_complete: bool = False,
 ) -> dict[str, Any]:
     return _execute_batch_impl(
         jobs,
@@ -1907,6 +1957,9 @@ def run_research_batch(
         code_files=code_files,
         math_runner=math_runner,
         is_resume=False,
+        projection_out=projection_out,
+        eligible_dataset_available=eligible_dataset_available,
+        independent_review_complete=independent_review_complete,
     )
 
 
@@ -1921,6 +1974,9 @@ def resume_research_run(
     engine_path: Path | None = None,
     code_files: dict[str, Path] | None = None,
     math_runner: Callable[[list[str]], list[dict[str, object]]] | None = None,
+    projection_out: Path | None = None,
+    eligible_dataset_available: bool = False,
+    independent_review_complete: bool = False,
 ) -> dict[str, Any]:
     return _execute_batch_impl(
         jobs,
@@ -1933,6 +1989,9 @@ def resume_research_run(
         code_files=code_files,
         math_runner=math_runner,
         is_resume=True,
+        projection_out=projection_out,
+        eligible_dataset_available=eligible_dataset_available,
+        independent_review_complete=independent_review_complete,
     )
 
 
