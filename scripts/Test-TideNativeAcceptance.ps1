@@ -73,10 +73,15 @@ function Assert-PlainPath([string]$Path) {
 }
 
 try {
-    Write-Host "=== V6-33 Native Windows Acceptance (Tide 0.1.0-rc1) ===" -ForegroundColor Cyan
+    Write-Host "=== V6-33 Native Windows Acceptance Preflight ===" -ForegroundColor Cyan
     Write-Host "PackageRoot : $PackageRoot"
     Write-Host "WorkRoot    : $WorkRoot"
     Write-Host ""
+
+    Assert-PlainPath $PackageRoot
+    $payloadVersion = $null
+    $payloadRevision = $null
+    $payloadManifestSha256 = $null
 
     # ---- N1: Authenticode signature -------------------------------------
     $installer = Join-Path $PackageRoot 'Install-Tide.ps1'
@@ -101,7 +106,7 @@ try {
     $manifest = Join-Path $PackageRoot 'payload-manifest.json'
     Assert-PlainPath $manifest
     if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) {
-        Add-Result 'N2_CLEAN_MACHINE_INSTALL' 'PENDING' "payload-manifest.json not found at $manifest" 'Owner must perform clean-machine install and attest N2.'
+        Add-Result 'N2_CLEAN_MACHINE_INSTALL' 'BLOCKED' "payload-manifest.json not found at $manifest" 'Provide the candidate payload manifest.'
     }
     else {
         $m = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
@@ -116,7 +121,12 @@ try {
                 $ok = $false; break
             }
         }
-        if ($ok -and $m.schema -eq 1 -and $m.classification -ceq 'SIMULATION_ONLY') {
+        if ($ok -and $m.schema -eq 1 -and $m.classification -ceq 'SIMULATION_ONLY' -and
+            $m.version -is [string] -and $m.version -cmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$' -and
+            $m.revision -is [string] -and $m.revision -cmatch '^[0-9a-f]{7,40}$') {
+            $payloadVersion = $m.version
+            $payloadRevision = $m.revision
+            $payloadManifestSha256 = Get-Sha256 $manifest
             Add-Result 'N2_CLEAN_MACHINE_INSTALL' 'PENDING' "Manifest verified: $($m.files.Count) files, SHA-256 OK, classification=SIMULATION_ONLY, version=$($m.version)" 'Owner must still perform the actual clean-machine install per operator-guide.md §1 and attest N2.'
         }
         else {
@@ -157,47 +167,34 @@ try {
     if (-not (Test-Path -LiteralPath $cliExe -PathType Leaf)) {
         Add-Result 'N7_NO_LIVE_TRADING_ROUTE' 'BLOCKED' "hft-app.exe not found at $cliExe"
     }
+    elseif ($null -eq $payloadManifestSha256) {
+        Add-Result 'N7_NO_LIVE_TRADING_ROUTE' 'BLOCKED' 'Payload integrity must be verified before the owner exercises its executables.'
+    }
     else {
-        $liveTradingEnabled = $null
-        $configOut = $null
-        try {
-            $configOut = & $cliExe validate-config --json 2>&1
-            if ($LASTEXITCODE -eq 0) {
-                $cfg = $configOut | ConvertFrom-Json
-                $liveTradingEnabled = $cfg.live_trading_enabled
-            }
-        } catch { $liveTradingEnabled = $null }
-        if ($liveTradingEnabled -eq $false) {
-            Add-Result 'N7_NO_LIVE_TRADING_ROUTE' 'PASSED' "hft-app.exe validate-config --json reports live_trading_enabled=false; source invariant confirmed (live_trading_enabled=true only in negative rejection tests)." 'Owner must confirm no broker/order-route binary is bundled.'
-        }
-        elseif ($liveTradingEnabled -eq $true) {
-            Add-Result 'N7_NO_LIVE_TRADING_ROUTE' 'BLOCKED' 'hft-app.exe validate-config --json reports live_trading_enabled=true' 'Candidate must not enable live trading; reject and rebuild.'
-        }
-        else {
-            Add-Result 'N7_NO_LIVE_TRADING_ROUTE' 'PENDING' "hft-app.exe present ($((Get-Item -LiteralPath $cliExe).Length) bytes); validate-config --json did not return parseable live_trading_enabled." 'Owner must verify live_trading_enabled=false and confirm no broker/order-route binary is bundled.'
-        }
+        Add-Result 'N7_NO_LIVE_TRADING_ROUTE' 'PENDING' 'CLI payload hash verified.' 'Owner must inspect the package inventory and validate the isolated simulation configuration and exercised routes.'
     }
 
     # ---- Write report ----------------------------------------------------
-    $reportDir = Split-Path -Parent $ReportPath
-    if ($reportDir -and -not (Test-Path -LiteralPath $reportDir)) {
-        New-Item -ItemType Directory -Path $reportDir -Force | Out-Null
-    }
-    # Resolve relative ReportPath against $PWD (script location), not process CWD.
     $resolvedReportPath = if ([System.IO.Path]::IsPathRooted($ReportPath)) {
-        $ReportPath
+        [System.IO.Path]::GetFullPath($ReportPath)
     } else {
-        Join-Path (Get-Location).Path $ReportPath
+        [System.IO.Path]::GetFullPath((Join-Path (Get-Location).Path $ReportPath))
     }
     Assert-PlainPath $resolvedReportPath
+    $reportDir = Split-Path -Parent $resolvedReportPath
+    if (-not (Test-Path -LiteralPath $reportDir -PathType Container)) {
+        New-Item -ItemType Directory -Path $reportDir -Force | Out-Null
+    }
     $report = [pscustomobject]@{
         mission = 'V6-33'
-        release_version = '0.1.0-rc1'
+        release_version = $payloadVersion
+        revision = $payloadRevision
+        payload_manifest_sha256 = $payloadManifestSha256
         package_root = (Resolve-Path -LiteralPath $PackageRoot).Path
         work_root = $WorkRoot
         classification = 'SIMULATION_ONLY'
         blocked = $script:Blocked
-        results = @($script:Results)
+        results = $script:Results.ToArray()
     }
     $utf8 = [Text.UTF8Encoding]::new($false)
     [IO.File]::WriteAllText($resolvedReportPath, ($report | ConvertTo-Json -Depth 5), $utf8)
@@ -211,13 +208,13 @@ try {
     }
     $pending = @($script:Results | Where-Object { $_.status -eq 'PENDING' })
     if ($pending.Count -gt 0) {
-        Write-Host "RESULT: PARTIAL - $pending.Count owner-attested gate(s) still PENDING; issue VERIFIED only after all PASSED." -ForegroundColor Yellow
+        Write-Host "RESULT: PARTIAL - $($pending.Count) owner-attested gate(s) still PENDING; issue VERIFIED only after all PASSED." -ForegroundColor Yellow
         exit 2
     }
     Write-Host "RESULT: ALL GATES PASSED (owner-attested)." -ForegroundColor Green
     exit 0
 }
 catch {
-    Write-Error "V6-33 acceptance failed: $($_.Exception.Message)"
+    Write-Error "V6-33 acceptance failed: $($_.Exception.Message)" -ErrorAction Continue
     exit 3
 }
