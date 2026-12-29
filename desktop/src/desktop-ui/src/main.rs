@@ -1750,6 +1750,23 @@ fn create_desktop_config(path: &std::path::Path, capital: core_types::Money) -> 
 
     // Publish only a complete configuration, without allowing a second
     // launcher to overwrite the identity or capital chosen by the first.
+    let mut resolved = config.clone();
+    hft_app::resolve_desktop_data_paths(&mut resolved, &destination)
+        .map_err(|error| error.to_string())?;
+    match std::fs::read_dir(&resolved.data_dir) {
+        Ok(mut entries) => {
+            if let Some(entry) = entries.next() {
+                entry.map_err(|error| error.to_string())?;
+                return Err("Account data already exists. Restore its configuration before opening Tide.".into());
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.to_string()),
+    }
+    let journal = std::path::Path::new(&resolved.journal_path).with_extension("sqlite");
+    if journal.try_exists().map_err(|error| error.to_string())? {
+        return Err("An account journal already exists. Restore its configuration before opening Tide.".into());
+    }
     let staged = directory.join(format!(".tide-config-{}.tmp", config.risk.session_id));
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -1789,14 +1806,25 @@ impl eframe::App for CapitalSetupApp {
         let tokens = DesignTokens::for_mode(ThemeMode::Dark);
         tokens.apply(ui.ctx(), ThemeMode::Dark);
         ui.heading("Set up your simulation account");
-        ui.label("Virtual starting capital (INR)");
-        ui.add(egui::TextEdit::singleline(&mut self.amount).char_limit(24));
-        ui.label("Enter up to two decimal places. Maximum ₹10,000,000.");
-        if ui.button("Create simulation account").clicked() {
-            let result = parse_virtual_capital(&self.amount)
-                .ok_or_else(|| "Enter a positive INR amount with at most two decimal places.".to_string())
-                .and_then(|capital| create_desktop_config(&self.path, capital))
-                .and_then(|()| open_desktop_account(&self.path));
+        let saved_config = self.path.try_exists();
+        let saved = matches!(&saved_config, Ok(true));
+        if saved {
+            ui.label("An account configuration is saved. Open it to continue with its starting capital.");
+        } else {
+            ui.label("Virtual starting capital (INR)");
+            ui.add(egui::TextEdit::singleline(&mut self.amount).char_limit(24));
+            ui.label("Enter up to two decimal places. Maximum ₹10,000,000.");
+        }
+        let action = if saved { "Open saved account" } else { "Create simulation account" };
+        if ui.button(action).clicked() {
+            let result = match saved_config {
+                Ok(true) => open_desktop_account(&self.path),
+                Ok(false) => parse_virtual_capital(&self.amount)
+                    .ok_or_else(|| "Enter a positive INR amount with at most two decimal places.".to_string())
+                    .and_then(|capital| create_desktop_config(&self.path, capital))
+                    .and_then(|()| open_desktop_account(&self.path)),
+                Err(error) => Err(format!("Could not check {}: {error}", self.path.display())),
+            };
             match result {
                 Ok(account) => {
                     self.account = Some(account);
@@ -1895,4 +1923,22 @@ mod capital_setup_tests {
         std::fs::remove_file(&path).unwrap();
         std::fs::remove_dir(dir).unwrap();
     }
+    #[test]
+    fn virtual_capital_setup_refuses_to_replace_missing_identity_for_existing_data() {
+        let config = AppConfig::default();
+        let dir = std::env::temp_dir().join(format!("tide-existing-{}", config.risk.session_id));
+        let path = dir.join("tide-desktop.json");
+        let data_dir = dir.join(config.data_dir);
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let marker = data_dir.join("existing-account");
+        std::fs::write(&marker, b"preserve").unwrap();
+
+        assert!(create_desktop_config(&path, core_types::Money(120_005)).is_err());
+        assert!(!path.exists());
+        assert_eq!(std::fs::read(&marker).unwrap(), b"preserve");
+        std::fs::remove_file(marker).unwrap();
+        std::fs::remove_dir(data_dir).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
 }
