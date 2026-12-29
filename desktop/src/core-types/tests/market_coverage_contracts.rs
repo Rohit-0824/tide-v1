@@ -4,8 +4,8 @@
 //! zero fabricated candles/books/trades, and negative-path validation.
 
 use core_types::market_rules::{
-    default_coverage, validate_market_coverage, DataFidelity, MarketCoverageContract,
-    MarketCoverageError, MarketInstrumentClass,
+    default_coverage, validate_market_coverage, DataFidelity, MarketCoverageError,
+    MarketInstrumentClass,
 };
 
 #[test]
@@ -92,4 +92,64 @@ fn index_no_order_book() {
     assert!(!bse_idx.supports_order_book);
     assert_eq!(nse_idx.max_depth_levels, 0);
     assert_eq!(bse_idx.max_depth_levels, 0);
+}
+
+#[test]
+fn validate_rejects_indicative_with_observed_trade() {
+    let mut c = default_coverage(MarketInstrumentClass::NseIndex);
+    c.supported_fidelities[DataFidelity::ObservedTrade as usize] = true;
+    assert!(matches!(
+        validate_market_coverage(&c),
+        Err(MarketCoverageError::FabricatedDataDetected)
+    ));
+}
+
+#[test]
+fn validate_rejects_delayed_with_observed_trade() {
+    let mut c = default_coverage(MarketInstrumentClass::NseCash);
+    c.supported_fidelities[DataFidelity::Delayed as usize] = true;
+    assert!(matches!(
+        validate_market_coverage(&c),
+        Err(MarketCoverageError::FabricatedDataDetected)
+    ));
+}
+
+#[test]
+fn validate_rejects_depth_without_order_book() {
+    let mut c = default_coverage(MarketInstrumentClass::NseIndex);
+    c.max_depth_levels = 5;
+    assert!(matches!(
+        validate_market_coverage(&c),
+        Err(MarketCoverageError::InvalidDepthLevels { .. })
+    ));
+}
+
+#[test]
+fn validate_rejects_order_book_without_observed_quote() {
+    let mut c = default_coverage(MarketInstrumentClass::NseCash);
+    c.supported_fidelities[DataFidelity::ObservedQuote as usize] = false;
+    assert!(matches!(
+        validate_market_coverage(&c),
+        Err(MarketCoverageError::UnsupportedFidelity(DataFidelity::ObservedQuote))
+    ));
+}
+
+#[test]
+fn validate_rejects_depth_above_max() {
+    let mut c = default_coverage(MarketInstrumentClass::NseCash);
+    c.max_depth_levels = core_types::market_rules::MAX_DEPTH_LEVELS + 1;
+    assert!(matches!(
+        validate_market_coverage(&c),
+        Err(MarketCoverageError::InvalidDepthLevels { .. })
+    ));
+}
+
+#[test]
+fn validate_rejects_candles_without_observation_fidelity() {
+    let mut c = default_coverage(MarketInstrumentClass::NseIndex);
+    c.supported_fidelities = [false; 6];
+    assert!(matches!(
+        validate_market_coverage(&c),
+        Err(MarketCoverageError::UnsupportedFidelity(DataFidelity::ObservedTrade))
+    ));
 }

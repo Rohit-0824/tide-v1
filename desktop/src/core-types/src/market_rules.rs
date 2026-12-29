@@ -31,6 +31,9 @@ const IST_OFFSET_MS: i128 = 19_800_000; // UTC+05:30
 const MS_PER_DAY: i128 = 86_400_000;
 const SECS_PER_DAY: u32 = 86_400;
 
+/// Maximum depth levels allowed for an order book coverage contract.
+pub const MAX_DEPTH_LEVELS: usize = 20;
+
 /// First trading date of NSE Phase 1 Closing Auction Session (`NSE/CMTR/73362`).
 pub const CAS_INITIAL_EFFECTIVE_DATE: EffectiveDate = EffectiveDate {
     year: 2026,
@@ -745,29 +748,64 @@ impl MarketCoverageContract {
 }
 
 /// Error type for market coverage validation.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Error, PartialEq, Eq)]
 pub enum MarketCoverageError {
-    UnsupportedInstrumentClass(MarketInstrumentClass),
+    #[error("unsupported data fidelity: {0:?}")]
     UnsupportedFidelity(DataFidelity),
+    #[error("fabricated data detected: indicative/delayed cannot coexist with observed trade")]
     FabricatedDataDetected,
+    #[error("invalid depth levels: got {got}, max {max}")]
     InvalidDepthLevels { got: usize, max: usize },
 }
 
-/// Validate that a market coverage contract does not claim fabricated data.
+/// Whether the contract advertises at least one real observation fidelity.
+fn has_observation_fidelity(contract: &MarketCoverageContract) -> bool {
+    contract.supports_fidelity(DataFidelity::ObservedTrade)
+        || contract.supports_fidelity(DataFidelity::ObservedQuote)
+        || contract.supports_fidelity(DataFidelity::LtpSnapshot)
+}
+
+/// Validate that a market coverage contract does not claim fabricated data
+/// and that depth, order book, candle, and fidelity settings are consistent.
+/// Fails closed on any inconsistency.
 pub fn validate_market_coverage(contract: &MarketCoverageContract) -> Result<(), MarketCoverageError> {
-    // Indicative and delayed data must never be presented as observed trades.
-    if contract.supports_fidelity(DataFidelity::Indicative)
+    // Indicative/delayed data must never be presented as observed trades.
+    if (contract.supports_fidelity(DataFidelity::Indicative)
+        || contract.supports_fidelity(DataFidelity::Delayed))
         && contract.supports_fidelity(DataFidelity::ObservedTrade)
     {
-        // Indicative data cannot coexist with observed trades in the same contract
-        // without explicit separation; reject to prevent fabrication.
+        return Err(MarketCoverageError::FabricatedDataDetected);
     }
-    // Depth levels must be bounded.
+    // Depth levels require an order book.
+    if !contract.supports_order_book && contract.max_depth_levels > 0 {
+        return Err(MarketCoverageError::InvalidDepthLevels {
+            got: contract.max_depth_levels,
+            max: 0,
+        });
+    }
+    // An order book with no depth levels is meaningless.
     if contract.supports_order_book && contract.max_depth_levels == 0 {
         return Err(MarketCoverageError::InvalidDepthLevels {
             got: 0,
             max: 0,
         });
+    }
+    // An order book requires observed-quote fidelity.
+    if contract.supports_order_book
+        && !contract.supports_fidelity(DataFidelity::ObservedQuote)
+    {
+        return Err(MarketCoverageError::UnsupportedFidelity(DataFidelity::ObservedQuote));
+    }
+    // Depth levels are bounded above.
+    if contract.max_depth_levels > MAX_DEPTH_LEVELS {
+        return Err(MarketCoverageError::InvalidDepthLevels {
+            got: contract.max_depth_levels,
+            max: MAX_DEPTH_LEVELS,
+        });
+    }
+    // Candles require at least one real observation fidelity.
+    if contract.supports_candles && !has_observation_fidelity(contract) {
+        return Err(MarketCoverageError::UnsupportedFidelity(DataFidelity::ObservedTrade));
     }
     Ok(())
 }
@@ -777,7 +815,7 @@ pub fn default_coverage(instrument_class: MarketInstrumentClass) -> MarketCovera
     match instrument_class {
         MarketInstrumentClass::NseCash => MarketCoverageContract {
             instrument_class,
-            supported_fidelities: [true, true, true, false, true, true],
+            supported_fidelities: [true, true, true, false, false, true],
             max_depth_levels: 5,
             supports_candles: true,
             supports_order_book: true,
@@ -791,21 +829,21 @@ pub fn default_coverage(instrument_class: MarketInstrumentClass) -> MarketCovera
         },
         MarketInstrumentClass::NseFuture => MarketCoverageContract {
             instrument_class,
-            supported_fidelities: [true, true, true, false, true, true],
+            supported_fidelities: [true, true, true, false, false, true],
             max_depth_levels: 5,
             supports_candles: true,
             supports_order_book: true,
         },
         MarketInstrumentClass::NseOption => MarketCoverageContract {
             instrument_class,
-            supported_fidelities: [true, true, true, false, true, true],
+            supported_fidelities: [true, true, true, false, false, true],
             max_depth_levels: 5,
             supports_candles: true,
             supports_order_book: true,
         },
         MarketInstrumentClass::BseCash => MarketCoverageContract {
             instrument_class,
-            supported_fidelities: [true, true, true, false, true, true],
+            supported_fidelities: [true, true, true, false, false, true],
             max_depth_levels: 5,
             supports_candles: true,
             supports_order_book: true,
