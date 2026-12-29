@@ -72,7 +72,27 @@ fn partial_fill_full_fill_and_cancel_preserve_order_identity_and_provenance() {
             timestamp_ns: 1_750,
         }
     );
-    assert_eq!(sim.events().len(), 3);
+
+    // Separate order completes a full 100/100 fill in a single step.
+    sim.tick(100);
+    let full = sim.process_fixtures(&[fixture(43, "INFY", Side::Sell, 150_200, 100)]);
+    assert_eq!(full.len(), 1);
+    match &full[0] {
+        ExecutionEvent::Fill {
+            order_id,
+            qty,
+            cumulative_qty,
+            classification,
+            ..
+        } => {
+            assert_eq!(*order_id, 43);
+            assert_eq!(*qty, Qty(100));
+            assert_eq!(*cumulative_qty, Qty(100));
+            assert_eq!(*classification, EventClassification::SIMULATION_ONLY);
+        }
+        other => panic!("expected full Fill, got {other:?}"),
+    }
+    assert_eq!(sim.events().len(), 4);
     assert!(sim
         .events()
         .iter()
@@ -122,9 +142,14 @@ fn rejection_precedence_ratio_bounds_and_non_finite_ratios_fail_closed() {
         other => panic!("expected Fill, got {other:?}"),
     }
 
-    // Non-positive quantity emits no fill.
+    // Non-positive quantity and pending (neither fill nor reject) fixtures emit no event.
     let zero_qty = fixture(10, "TCS", Side::Buy, 350_000, 0);
     assert!(sim.process_fixtures(&[zero_qty]).is_empty());
+    let neg_qty = fixture(11, "TCS", Side::Buy, 350_000, -5);
+    assert!(sim.process_fixtures(&[neg_qty]).is_empty());
+    let mut pending = fixture(12, "TCS", Side::Buy, 350_000, 10);
+    pending.should_fill = false;
+    assert!(sim.process_fixtures(&[pending]).is_empty());
 }
 
 #[test]
@@ -149,8 +174,17 @@ fn seed_cumulative_fill_overflow_guard_and_reset_lifecycle() {
 
     // Cumulative fill overflow is rejected without corrupting prior state.
     sim.seed_cumulative_fill(100, Qty(i64::MAX - 1));
+    let events_before = sim.events().len();
     let ovf = fixture(100, "RELIANCE", Side::Buy, 100, 10);
     assert!(sim.process_fixtures(&[ovf]).is_empty());
+    assert_eq!(sim.events().len(), events_before);
+    let exact_max = fixture(100, "RELIANCE", Side::Buy, 100, 1);
+    let ok_max = sim.process_fixtures(&[exact_max]);
+    assert_eq!(ok_max.len(), 1);
+    match &ok_max[0] {
+        ExecutionEvent::Fill { cumulative_qty, .. } => assert_eq!(*cumulative_qty, Qty(i64::MAX)),
+        other => panic!("expected Fill reaching i64::MAX, got {other:?}"),
+    }
 
     // Reset clears both emitted events and cumulative fill tracking.
     sim.reset();
@@ -225,7 +259,7 @@ fn parity_contract_enforces_providers_off_idempotency_and_exact_paise_math() {
         })
     );
 
-    // Invalid fee_bps / price / qty and overflow fail closed.
+    // Invalid fee_bps / price / qty, empty/decreasing streams, divergence, and overflow fail closed.
     let bad_fee = vec![ParityEvent {
         fee_bps: 10_001,
         ..events[0].clone()
@@ -233,6 +267,52 @@ fn parity_contract_enforces_providers_off_idempotency_and_exact_paise_math() {
     assert_eq!(
         EventSemanticsParityContract::evaluate_stream(StreamMode::PaperSimulation, &bad_fee),
         Err(ParityError::InvalidPriceOrQty { sequence: 1 })
+    );
+    let bad_price = vec![ParityEvent {
+        price_paise: 0,
+        ..events[0].clone()
+    }];
+    assert_eq!(
+        EventSemanticsParityContract::evaluate_stream(StreamMode::PaperSimulation, &bad_price),
+        Err(ParityError::InvalidPriceOrQty { sequence: 1 })
+    );
+    let bad_qty = vec![ParityEvent {
+        qty: -1,
+        ..events[0].clone()
+    }];
+    assert_eq!(
+        EventSemanticsParityContract::evaluate_stream(StreamMode::PaperSimulation, &bad_qty),
+        Err(ParityError::InvalidPriceOrQty { sequence: 1 })
+    );
+    let mut dec_seq = events.clone();
+    dec_seq[1].sequence = 0;
+    assert_eq!(
+        EventSemanticsParityContract::evaluate_stream(StreamMode::PaperSimulation, &dec_seq),
+        Err(ParityError::NonIncreasingSequence {
+            index: 1,
+            previous: 1,
+            current: 0,
+        })
+    );
+    assert_eq!(
+        EventSemanticsParityContract::evaluate_stream(StreamMode::PaperSimulation, &[]),
+        Ok(Vec::new())
+    );
+    let mut tampered = paper.clone();
+    tampered[0].net_paise += 1;
+    assert_eq!(
+        EventSemanticsParityContract::verify_stream_parity(&bt, &tampered),
+        Err(ParityError::Divergence {
+            index: 0,
+            field: "net_paise",
+        })
+    );
+    assert_eq!(
+        EventSemanticsParityContract::verify_stream_parity(&bt, &paper[..1]),
+        Err(ParityError::LengthMismatch {
+            backtest: 2,
+            paper: 1,
+        })
     );
 
     let ovf = vec![ParityEvent {
