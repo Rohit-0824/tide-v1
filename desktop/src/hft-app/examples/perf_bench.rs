@@ -235,27 +235,23 @@ fn order_processing(dir: &Path) -> WorkloadReceipt {
 /// journal recreation. This isolates command-processing latency from SQLite
 /// durable-journal creation cost measured by W2_ORDER_PROCESSING.
 fn order_processing_cpu(dir: &Path) -> WorkloadReceipt {
-    // A single long-lived service accumulates position and reserved funds across
-    // all 1000 samples, so the benchmark-only risk caps are raised above the
-    // defaults so the synthetic scenario can run its full sample count. Risk
-    // enforcement is exercised by W3_RISK_CHECK and the unit/integration suite;
-    // W2A is latency-only.
-    let mut cfg = config(dir, "orders-cpu");
-    cfg.risk.max_position_exposure = Money(100_000_000_000);
-    cfg.risk.max_capital = Money(100_000_000_000);
-    cfg.risk.max_daily_loss = Money(100_000_000_000);
-    cfg.risk.max_drawdown = Money(100_000_000_000);
-    cfg.risk.max_mtm_drawdown = Money(100_000_000_000);
-    let mut service = open(cfg);
-    start_simulation(&mut service);
-    let samples = measure(|i| {
-        let start = Instant::now();
-        let response = service
-            .handle_command(ControlCommand::RunDemoScenario, BASE_MS + i as u64 * 1_000)
-            .expect("run synthetic order scenario");
-        samples_push_check(&response);
-        elapsed_us(start)
-    });
+    // The demo scenario accumulates position and reserved funds on a long-lived
+    // service, exhausting available funds by ~sample 79. Rotate a fresh journal
+    // per batch (unique fixture per batch) so all 1000 samples run; the measured
+    // latency is per handle_command (open/start are outside the measured closure).
+    let mut samples = Vec::with_capacity(SAMPLES);
+    for batch in (0..SAMPLES).step_by(ORDERS_PER_JOURNAL) {
+        let mut service = open(config(dir, &format!("orders-cpu-{batch}")));
+        start_simulation(&mut service);
+        for i in batch..(batch + ORDERS_PER_JOURNAL).min(SAMPLES) {
+            let start = Instant::now();
+            let response = service
+                .handle_command(ControlCommand::RunDemoScenario, BASE_MS + i as u64 * 1_000)
+                .expect("run synthetic order scenario");
+            samples_push_check(&response);
+            samples.push(elapsed_us(start));
+        }
+    }
     summarize("W2A_ORDER_PROCESSING_CPU", samples)
 }
 
