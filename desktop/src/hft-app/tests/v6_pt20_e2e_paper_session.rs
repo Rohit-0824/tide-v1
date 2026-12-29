@@ -322,12 +322,21 @@ fn run_deterministic_session(label: &str) -> SessionDigest {
 
     drop(svc);
 
-    // 8. Durable SQLite restart recovery preserves exact state.
+    // 8. Durable SQLite restart recovery preserves cash, positions, and order
+    //    history; ControlService::open safely cancels unattended resting entry
+    //    orders and releases their exact reservation back to available_funds.
     let recovered = ControlService::open(config).unwrap();
     let rec_snap = recovered.account_snapshot(FIXED_NOW_MS + 40);
     let rec_orders = recovered.order_manager().orders_sorted().len();
     assert_eq!(rec_snap.cash_balance, fresh.cash_balance);
-    assert_eq!(rec_snap.reserved_funds, fresh.reserved_funds);
+    assert_eq!(rec_snap.reserved_funds, Some(Money::ZERO));
+    assert_eq!(
+        rec_snap.available_funds,
+        fresh
+            .available_funds
+            .and_then(|avail| fresh.reserved_funds.and_then(|res| avail.checked_add(res)))
+    );
+    assert_eq!(rec_snap.positions.len(), positions_count);
     assert_eq!(rec_orders, order_count);
 
     drop(recovered);
