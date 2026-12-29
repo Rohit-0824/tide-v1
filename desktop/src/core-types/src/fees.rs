@@ -612,6 +612,33 @@ impl ChargeRuleRegistry {
         self.rules.push(rule);
     }
 
+    /// Returns the charge rule matching the query, if any, without checking verification.
+    /// Used by OMS for fail-closed admission: if a rule matches but `!rule.verified`,
+    /// the order must be rejected with FEE_MODEL_UNVERIFIED.
+    pub fn rule_for_query(&self, query: &ChargeQuery) -> Option<&VersionedChargeRule> {
+        let mut matched: Option<&VersionedChargeRule> = None;
+        for rule in &self.rules {
+            if rule.exchange == query.exchange
+                && rule.segment == query.segment
+                && rule.instrument_class == query.instrument_class
+                && rule.charge_type == query.charge_type
+            {
+                if let Some(end) = rule.effective_to {
+                    if end < rule.effective_from {
+                        continue;
+                    }
+                }
+                if rule.is_effective_on(query.trade_date) {
+                    if matched.is_some() {
+                        return None;
+                    }
+                    matched = Some(rule);
+                }
+            }
+        }
+        matched
+    }
+
     fn resolve_rule<'a>(
         &'a self,
         query: &ChargeQuery,

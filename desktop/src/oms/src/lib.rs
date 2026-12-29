@@ -4,7 +4,11 @@ pub mod ledger;
 mod replay_match_plan;
 
 use core_types::{average_price, Money, Price, Qty, Side};
-use core_types::fees::{FeeBreakdown, FeePolicyVersion, FeeProgress};
+use core_types::fees::{
+    ChargeExchange, ChargeRuleRegistry, ChargeSegment, FeeBreakdown, FeePolicyVersion, FeeProgress,
+    InstrumentClass,
+};
+use core_types::rules::EffectiveDate;
 use event_journal::{
     AccountRecord, AccountSnapshot, CohortFillBundle, EventJournal, FillRecord, IdempotencyRecord,
     LedgerEntry, LotRecord, MatcherCohortRecord, OrderRecord, OrderStateUpdate,
@@ -203,6 +207,8 @@ pub enum OmsError {
     IdentityRejected(String),
     #[error("authoritative session state is not configured; risk-increasing admission blocked")]
     SessionNotConfigured,
+    #[error("fee model unverified: {0}")]
+    FeeModelUnverified(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -216,6 +222,10 @@ pub struct Order {
     pub filled_qty: Qty,
     #[serde(default)]
     pub fee_policy: FeePolicyVersion,
+    #[serde(default)]
+    pub charge_rule_id: Option<String>,
+    #[serde(default)]
+    pub charge_source_sha256: Option<String>,
     #[serde(skip)]
     executed_turnover: Money,
     pub state: OrderState,
@@ -393,6 +403,7 @@ pub struct OrderManager {
     ledger: LedgerAccount,
     total_reserved: Money,
     validated_fee_policy: FeePolicyVersion,
+    charge_rule_registry: Option<ChargeRuleRegistry>,
     committed_cohorts: HashMap<(u64, u64), MatcherCohortRecord>,
     max_matcher_run_id: u64,
     recovery_blocked: bool,
@@ -472,6 +483,7 @@ impl OrderManager {
                 ledger,
                 total_reserved: Money::ZERO,
                 validated_fee_policy: FeePolicyVersion::default(),
+                charge_rule_registry: None,
                 committed_cohorts: HashMap::new(),
                 max_matcher_run_id: 0,
                 recovery_blocked: false,
@@ -523,6 +535,7 @@ impl OrderManager {
                             ledger,
                             total_reserved: Money::ZERO,
                             validated_fee_policy: FeePolicyVersion::default(),
+                charge_rule_registry: None,
                             committed_cohorts: HashMap::new(),
                             max_matcher_run_id: 0,
                             recovery_blocked: false,
@@ -641,6 +654,7 @@ impl OrderManager {
                     ledger: LedgerAccount::new(account_id, ledger_start),
                     total_reserved: Money::ZERO,
                     validated_fee_policy: FeePolicyVersion::default(),
+                charge_rule_registry: None,
                     committed_cohorts: HashMap::new(),
                     max_matcher_run_id: 0,
                     recovery_blocked: true,
@@ -815,6 +829,8 @@ impl OrderManager {
                     qty: Qty(rec.qty),
                     filled_qty: Qty(rec.filled_qty),
                     fee_policy: rec.fee_policy,
+                    charge_rule_id: None,
+                    charge_source_sha256: None,
                     executed_turnover: Money::ZERO,
                     state,
                     reserved_capital: Money(rec.reserved_amount),
@@ -1227,6 +1243,7 @@ impl OrderManager {
             ledger,
             total_reserved: Money(expected_reserved_total as i64),
             validated_fee_policy: FeePolicyVersion::default(),
+                charge_rule_registry: None,
             committed_cohorts,
             max_matcher_run_id,
             recovery_blocked: false,
@@ -1747,6 +1764,17 @@ impl OrderManager {
         self.validated_fee_policy = policy;
     }
 
+    /// Installs a versioned charge-rule registry for provenance-checked fee admission.
+    /// Orders whose matched rule is unverified are rejected with FEE_MODEL_UNVERIFIED.
+    pub fn set_charge_rule_registry(&mut self, registry: ChargeRuleRegistry) {
+        self.charge_rule_registry = Some(registry);
+    }
+
+    /// Returns the installed charge-rule registry, if any.
+    pub fn charge_rule_registry(&self) -> Option<&ChargeRuleRegistry> {
+        self.charge_rule_registry.as_ref()
+    }
+
     /// Installs authoritative session evidence. Once set, the risk engine's
     /// session gate stays required for every admission path: risk-increasing
     /// orders are rejected unless the status is `Open`.
@@ -2118,6 +2146,8 @@ impl OrderManager {
             qty,
             filled_qty: Qty::ZERO,
             fee_policy: self.validated_fee_policy,
+            charge_rule_id: None,
+            charge_source_sha256: None,
             executed_turnover: Money::ZERO,
             state: OrderState::New,
             reserved_capital: Money::ZERO,
@@ -2293,6 +2323,8 @@ impl OrderManager {
             qty,
             filled_qty: Qty::ZERO,
             fee_policy: self.validated_fee_policy,
+            charge_rule_id: None,
+            charge_source_sha256: None,
             executed_turnover: Money::ZERO,
             state: OrderState::New,
             reserved_capital: Money::ZERO,
@@ -2508,6 +2540,8 @@ impl OrderManager {
             qty,
             filled_qty: Qty::ZERO,
             fee_policy: FeePolicyVersion::LegacyShare20V1,
+            charge_rule_id: None,
+            charge_source_sha256: None,
             executed_turnover: Money::ZERO,
             state: OrderState::New,
             reserved_capital: Money::ZERO,
@@ -2720,6 +2754,8 @@ impl OrderManager {
             qty,
             filled_qty: Qty::ZERO,
             fee_policy: FeePolicyVersion::LegacyShare20V1,
+            charge_rule_id: None,
+            charge_source_sha256: None,
             executed_turnover: Money::ZERO,
             state: OrderState::New,
             reserved_capital: Money::ZERO,
@@ -2754,6 +2790,56 @@ impl OrderManager {
                         .total_reserved
                         .checked_add(reserved_this)
                         .ok_or(OmsError::Overflow)?;
+                }
+                // FEE_MODEL_UNVERIFIED fail-closed admission: if a charge rule
+                // registry is installed and a verified rule matches this order,
+                // record its provenance. If a rule matches but is unverified,
+                // reject the order. No matching rule falls back to legacy fees.
+                if let Some(registry) = &self.charge_rule_registry {
+                    let ms_since_epoch = now_ns / 1_000_000;
+                    let days_since_epoch = ms_since_epoch / 86_400_000;
+                    let year = 1970u16.saturating_add(days_since_epoch.saturating_div(365) as u16);
+                    let trade_date = EffectiveDate::new(year, 1, 1)
+                        .unwrap_or_else(|| EffectiveDate::new(2024, 1, 1).unwrap());
+                    let turnover = Money(
+                        price
+                            .0
+                            .checked_mul(qty.0)
+                            .and_then(|v| v.checked_div(100))
+                            .ok_or(OmsError::Overflow)?,
+                    );
+                    let query = core_types::fees::ChargeQuery {
+                        exchange: ChargeExchange::Nse,
+                        segment: ChargeSegment::EquityCash,
+                        instrument_class: InstrumentClass::EquityIntraday,
+                        side,
+                        charge_type: 'brokerage'.to_string(),
+                        trade_date,
+                        turnover: Some(turnover),
+                        quantity: Some(qty),
+                        option_premium: None,
+                        unit_count: None,
+                        instrument_groups: Vec::new(),
+                    };
+                    if let Some(rule) = registry.rule_for_query(&query) {
+                        if !rule.verified {
+                            if side == Side::Buy {
+                                let _ = self.risk_engine.release_reservation(reserved_this);
+                                self.total_reserved = self
+                                    .total_reserved
+                                    .checked_sub(reserved_this)
+                                    .unwrap_or(Money::ZERO);
+                            }
+                            self.orders.remove(&order_id);
+                            self.idempotency_map.remove(idempotency_key);
+                            self.next_order_id = order_id;
+                            return Err(OmsError::FeeModelUnverified(format!(
+                                'FEE_MODEL_UNVERIFIED: rule {} unverified', rule.rule_id
+                            )));
+                        }
+                        order.charge_rule_id = Some(rule.rule_id.clone());
+                        order.charge_source_sha256 = Some(rule.source_sha256.clone());
+                    }
                 }
                 order.state = OrderState::Accepted;
                 order.reserved_capital = reserved_this;
@@ -2852,6 +2938,8 @@ impl OrderManager {
             qty,
             filled_qty: Qty::ZERO,
             fee_policy: FeePolicyVersion::LegacyShare20V1,
+            charge_rule_id: None,
+            charge_source_sha256: None,
             executed_turnover: Money::ZERO,
             state: OrderState::Rejected,
             reserved_capital: Money::ZERO,

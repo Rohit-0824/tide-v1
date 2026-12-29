@@ -245,6 +245,8 @@ pub struct AppConfig {
     pub demo_capital: Money,
     #[serde(default)]
     pub paper_fee_policy: core_types::fees::FeePolicyVersion,
+    #[serde(default)]
+    pub charge_rule_registry: Option<core_types::fees::ChargeRuleRegistry>,
 }
 
 impl Default for AppConfig {
@@ -269,6 +271,7 @@ impl Default for AppConfig {
             emergency_lock_path: format!("{}/emergency.lock", DEFAULT_DATA_DIR),
             demo_capital: Money(10_000_000_00),
             paper_fee_policy: core_types::fees::FeePolicyVersion::LegacyShare20V1,
+            charge_rule_registry: None,
         }
     }
 }
@@ -1634,6 +1637,9 @@ impl ControlService {
             SIM_START_NS,
         )?;
         oms.set_validated_fee_policy(config.paper_fee_policy);
+        if let Some(registry) = config.charge_rule_registry.clone() {
+            oms.set_charge_rule_registry(registry);
+        }
 
         // Validated-metadata mode from the start, with an empty registry:
         // no instrument can yield a mark until explicitly registered.
