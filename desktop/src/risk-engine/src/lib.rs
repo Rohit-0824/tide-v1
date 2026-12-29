@@ -1381,9 +1381,11 @@ impl RiskEngine {
         RiskDecision::Approved
     }
 
-    /// The serial OMS records validated rate usage after order admission commits.
-    pub fn record_validated_admission(&self, risk_now_ms: u64) {
-        self.state.write().unwrap().order_timestamps.push(risk_now_ms);
+    /// The serial OMS publishes the validated approval after admission commits.
+    pub fn record_validated_admission(&self, idempotency_key: &str, risk_now_ms: u64) {
+        let mut state = self.state.write().unwrap();
+        state.processed_idempotency_keys.insert(idempotency_key.to_string(), RiskDecision::Approved);
+        state.order_timestamps.push(risk_now_ms);
     }
 
     /// Risk-reducing exit admission.

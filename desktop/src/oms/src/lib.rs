@@ -2199,7 +2199,7 @@ impl OrderManager {
                     self.record_intent_audit(idempotency_key, &symbol, side, qty, price, now_ns, audit_outcome);
                     return Err(e);
                 }
-                self.risk_engine.record_validated_admission(risk_now_ms);
+                self.risk_engine.record_validated_admission(idempotency_key, risk_now_ms);
                 if let Some(o) = self.orders.get_mut(&order_id) {
                     o.state = OrderState::Accepted;
                     o.reserved_capital = reserved_this;
@@ -5990,12 +5990,6 @@ mod tests {
 
     #[test]
     fn failed_validated_admission_does_not_consume_an_order_rate_slot() {
-        use event_journal::test_failure_injection::{clear_all_failures, set_fail_at_order_tx};
-        let _failure_guard = FAILURE_INJECTION_LOCK
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let _clear_guard = ClearFailuresOnDrop;
-        clear_all_failures();
         let path = tmp_journal("validated-admission-rate");
         let mut config = ledger_config();
         config.max_order_rate_per_sec = 1;
@@ -6012,23 +6006,33 @@ mod tests {
                 1_000_000_000, &normalizer, &bindings, 1_000,
             )
         };
-        set_fail_at_order_tx(true);
-        let failed = submit(&mut oms, "retry-rate");
-        set_fail_at_order_tx(false);
+        let conn = rusqlite::Connection::open(path.with_extension("sqlite")).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER reject_test_admission BEFORE INSERT ON orders \
+             BEGIN SELECT RAISE(ABORT, 'test admission write failed'); END;",
+        )
+        .unwrap();
         assert!(matches!(
-            failed,
-            Err(OmsError::JournalError(message)) if message.contains("injected failure at order transaction")
+            submit(&mut oms, "retry-rate"),
+            Err(OmsError::JournalError(message)) if message.contains("test admission write failed")
         ));
         assert_eq!(oms.total_reserved(), Money::ZERO);
         assert!(oms.journal().unwrap().load_orders().unwrap().is_empty());
+        assert!(!oms.risk_engine().get_session_state().processed_idempotency_keys.contains_key("retry-rate"));
 
+        conn.execute_batch("DROP TRIGGER reject_test_admission;").unwrap();
         let accepted = submit(&mut oms, "retry-rate").unwrap();
+        assert_eq!(
+            oms.risk_engine().get_session_state().processed_idempotency_keys.get("retry-rate"),
+            Some(&RiskDecision::Approved)
+        );
         assert_eq!(submit(&mut oms, "retry-rate").unwrap(), accepted);
         assert!(matches!(
             submit(&mut oms, "retry-rate-other"),
             Err(OmsError::RiskRejected(_, reason)) if reason.starts_with("OrderRateLimitExceeded:")
         ));
         assert_eq!(oms.total_reserved(), Money(120));
+        drop(conn);
         drop(oms);
         cleanup_journal(&path);
     }
