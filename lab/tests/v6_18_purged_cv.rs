@@ -24,9 +24,9 @@ fn cpcv_count_c6_3_equals_20() {
 }
 
 #[test]
-fn cpcv_path_count_matches_combinations() {
-    assert_eq!(cpcv_path_count(4, 2).unwrap(), 6);
-    assert_eq!(cpcv_path_count(6, 3).unwrap(), 20);
+fn cpcv_path_count_matches_group_appearances() {
+    assert_eq!(cpcv_path_count(4, 2).unwrap(), 3);
+    assert_eq!(cpcv_path_count(6, 3).unwrap(), 10);
 }
 
 #[test]
@@ -122,14 +122,21 @@ fn folds_partition_intervals_non_empty() {
 
 #[test]
 fn interval_order_guard_rejects_inverted() {
-    // The interval_order guard requires start_ms <= end_ms; an inverted
-    // interval (start_ms = end_ms + 1) must be rejected, not accepted.
-    let bad = iv(0, 10, 5, 0);
-    assert!(bad.start_ms > bad.end_ms, "fixture must be inverted");
-    // build_purged_fold does not validate interval ordering internally, but
-    // callers must ensure start <= end. This test documents the contract:
-    // inverted intervals are invalid input.
-    let _ = bad;
+    let intervals = [iv(0, 10, 5, 10), iv(1, 11, 15, 15)];
+    assert!(matches!(
+        build_purged_fold(&intervals, &[1], 0, 0),
+        Err(MathError::InvalidParameter { name: "interval bounds" })
+    ));
+}
+
+#[test]
+fn purge_excludes_training_labels_unavailable_at_test_start() {
+    let intervals = [iv(0, 0, 4, 15), iv(1, 10, 12, 12), iv(2, 20, 25, 25)];
+    let fold = build_purged_fold(&intervals, &[1], 0, 0).unwrap();
+    assert_eq!(fold.purged_indices, vec![0]);
+    assert_eq!(fold.train_indices, vec![2]);
+    assert!(build_purged_fold(&intervals, &[1], -1, 0).is_err());
+    assert!(build_purged_fold(&intervals, &[1], 0, -1).is_err());
 }
 
 fn comb(n: usize, k: usize) -> usize {
@@ -263,4 +270,55 @@ fn cpcv_invalid_params_rejected() {
         iter_cpcv(&intervals, 4, 4, 0, 0, 10).unwrap_err(),
         MathError::InvalidWindow { .. }
     ));
+}
+
+#[test]
+fn cpcv_count_agrees_with_small_exhaustive_group_appearances() {
+    for n in 2..=8 {
+        for k in 1..n {
+            let combos = generate_combinations(n, k).unwrap();
+            let paths = cpcv_path_count(n, k).unwrap();
+            assert_eq!(combos.len(), cpcv_combination_count(n, k).unwrap());
+            assert_eq!(k * combos.len(), n * paths);
+            for group in 0..n {
+                assert_eq!(combos.iter().filter(|combo| combo.contains(&group)).count(), paths);
+            }
+        }
+    }
+    assert_eq!(cpcv_combination_count(200, 199).unwrap(), 200);
+}
+
+#[test]
+fn cpcv_rejects_large_combination_space_before_enumeration() {
+    let intervals: Vec<_> = (0..40).map(|i| iv(i, i as i64 * 10, i as i64 * 10, i as i64 * 10)).collect();
+    assert!(matches!(
+        iter_cpcv(&intervals, 40, 20, 0, 0, 1),
+        Err(MathError::InvalidWindow { series_len: 1, .. }) | Err(MathError::NumericalOverflow)
+    ));
+}
+
+#[test]
+fn agents_math_eval_executes_purged_cv_and_cpcv_commands() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_agents"))
+        .arg("--math-eval")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let frames = "0,4,4 | 10,14,14 | 20,24,24 | 30,34,34";
+    write!(
+        child.stdin.take().unwrap(),
+        "PURGED_CV 2  0\t0 {frames}\nCPCV 4 2 0 0 6 {frames}\n"
+    ).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<_> = stdout.lines().collect();
+    assert_eq!(lines.len(), 2);
+    assert!(lines[0].starts_with("OK_FOLDS 2 "), "{stdout}");
+    assert!(lines[1].starts_with("OK_FOLDS 6 "), "{stdout}");
 }
