@@ -46,6 +46,7 @@ pub mod historical;
 pub mod instrument;
 pub mod port;
 pub mod replay;
+pub mod upstox_v3;
 
 pub use analytics::{
     compute_ask_depth, compute_bid_depth, compute_book_analytics, compute_imbalance,
@@ -75,6 +76,7 @@ pub use historical::{
 pub use instrument::{
     InstrumentError, InstrumentMetadata, InstrumentRegistry, RawInstrumentMetadata,
 };
+pub use upstox_v3::*;
 pub use port::{
     FixtureMarketDataAdapter, MarketDataPort, MockMarketDataAdapter, PortConnectionState,
     PortEnvelope, PortError, PortHealth, PortNormalizerBridge, ProviderIdentity,
