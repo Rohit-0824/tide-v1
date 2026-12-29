@@ -35,6 +35,8 @@ struct WorkloadReceipt {
     p99_us: u64,
     max_us: u64,
     meets_10ms_p99_target: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    phase_breakdown: Option<Value>,
 }
 
 fn elapsed_us(start: Instant) -> u64 {
@@ -45,18 +47,65 @@ fn elapsed_us(start: Instant) -> u64 {
         .expect("benchmark duration fits in u64")
 }
 
-fn summarize(workload: &'static str, mut samples: Vec<u64>) -> WorkloadReceipt {
+fn latency_stats(mut samples: Vec<u64>) -> (usize, u64, u64, u64, u64) {
     samples.sort_unstable();
     let percentile = |percent| samples[(samples.len() - 1) * percent / 100];
     let p99_us = percentile(99);
+    (
+        samples.len(),
+        percentile(50),
+        percentile(95),
+        p99_us,
+        *samples.last().expect("workload has samples"),
+    )
+}
+
+fn summarize(workload: &'static str, samples: Vec<u64>) -> WorkloadReceipt {
+    let (samples, p50_us, p95_us, p99_us, max_us) = latency_stats(samples);
     WorkloadReceipt {
         workload,
-        samples: samples.len(),
-        p50_us: percentile(50),
-        p95_us: percentile(95),
+        samples,
+        p50_us,
+        p95_us,
         p99_us,
-        max_us: *samples.last().expect("workload has samples"),
+        max_us,
         meets_10ms_p99_target: p99_us <= P99_TARGET_US,
+        phase_breakdown: None,
+    }
+}
+
+fn summarize_with_phases(
+    workload: &'static str,
+    samples: Vec<u64>,
+    phases: Vec<(&'static str, Vec<u64>)>,
+) -> WorkloadReceipt {
+    let (sample_count, p50_us, p95_us, p99_us, max_us) = latency_stats(samples);
+    let phase_values: Vec<Value> = phases
+        .into_iter()
+        .map(|(name, samples)| {
+            let (count, p50, p95, p99, max) = latency_stats(samples);
+            json!({
+                "phase": name,
+                "samples": count,
+                "p50_us": p50,
+                "p95_us": p95,
+                "p99_us": p99,
+                "max_us": max,
+            })
+        })
+        .collect();
+    WorkloadReceipt {
+        workload,
+        samples: sample_count,
+        p50_us,
+        p95_us,
+        p99_us,
+        max_us,
+        meets_10ms_p99_target: p99_us <= P99_TARGET_US,
+        phase_breakdown: Some(json!({
+            "phases": phase_values,
+            "note": "Public validation/risk-read/journal-read phases are measured separately. Internal journal append/fsync and OMS transitions are inside the oms_demo composite (W2A top level) and are not separately exposed by the public ControlCommand API; W2_ORDER_PROCESSING covers durable journal creation. synchronous=FULL and safety checks are preserved.",
+        })),
     }
 }
 
@@ -230,29 +279,72 @@ fn order_processing(dir: &Path) -> WorkloadReceipt {
     summarize("W2_ORDER_PROCESSING", samples)
 }
 
-/// W2A: Pure CPU/risk/OMS-memory order processing latency, measured on a single
-/// long-lived service to amortize journal creation cost. No per-call fsync for
-/// journal recreation. This isolates command-processing latency from SQLite
-/// durable-journal creation cost measured by W2_ORDER_PROCESSING.
+/// W2A: Public phase spans for order processing on a long-lived service.
+/// The top-level samples are the full validated demo order path, including the
+/// OMS transition, journal append/fsync; validation, risk-read and journal-read
+/// are measured separately in `phase_breakdown`. Per-batch journal rotation
+/// amortizes journal creation; synchronous=FULL and safety checks are preserved.
 fn order_processing_cpu(dir: &Path) -> WorkloadReceipt {
-    // The demo scenario accumulates position and reserved funds on a long-lived
-    // service, exhausting available funds by ~sample 79. Rotate a fresh journal
-    // per batch (unique fixture per batch) so all 1000 samples run; the measured
-    // latency is per handle_command (open/start are outside the measured closure).
+    // W2A keeps a long-lived journal per batch and measures the public phases
+    // separately. The top-level samples are the full validated demo order path
+    // (submit/fill/reservation release/journal append/fsync inside the OMS).
     let mut samples = Vec::with_capacity(SAMPLES);
+    let mut validation_samples = Vec::with_capacity(SAMPLES);
+    let mut risk_samples = Vec::with_capacity(SAMPLES);
+    let mut journal_samples = Vec::with_capacity(SAMPLES);
     for batch in (0..SAMPLES).step_by(ORDERS_PER_JOURNAL) {
         let mut service = open(config(dir, &format!("orders-cpu-{batch}")));
         start_simulation(&mut service);
         for i in batch..(batch + ORDERS_PER_JOURNAL).min(SAMPLES) {
+            let now_ms = BASE_MS + i as u64 * 1_000;
+
+            let start = Instant::now();
+            let _ = service
+                .handle_command(
+                    ControlCommand::ValidateSimulationConfiguration { proposed: None },
+                    now_ms,
+                )
+                .expect("validate simulation configuration");
+            validation_samples.push(elapsed_us(start));
+
             let start = Instant::now();
             let response = service
-                .handle_command(ControlCommand::RunDemoScenario, BASE_MS + i as u64 * 1_000)
+                .handle_command(ControlCommand::ReadRiskState, now_ms)
+                .expect("read risk state");
+            let ControlResponse::RiskState(risk) = response else {
+                panic!("expected risk state");
+            };
+            assert!(!risk.live_trading_enabled);
+            risk_samples.push(elapsed_us(start));
+
+            let start = Instant::now();
+            let response = service
+                .handle_command(ControlCommand::RunDemoScenario, now_ms)
                 .expect("run synthetic order scenario");
             samples_push_check(&response);
             samples.push(elapsed_us(start));
+
+            let start = Instant::now();
+            let response = service
+                .handle_command(ControlCommand::ReadFinancialHistory { limit: 1 }, now_ms)
+                .expect("read financial history");
+            let ControlResponse::FinancialHistory(_) = response else {
+                panic!("expected financial history");
+            };
+            journal_samples.push(elapsed_us(start));
         }
     }
-    summarize("W2A_ORDER_PROCESSING_CPU", samples)
+    let oms_demo_samples = samples.clone();
+    summarize_with_phases(
+        "W2A_ORDER_PROCESSING_CPU",
+        samples,
+        vec![
+            ("validation", validation_samples),
+            ("risk_read", risk_samples),
+            ("oms_demo", oms_demo_samples),
+            ("journal_read", journal_samples),
+        ],
+    )
 }
 
 fn samples_push_check(response: &ControlResponse) {
@@ -442,5 +534,33 @@ mod tests {
             receipt(&[boundary], 1)["meets_10ms_p99_target_all_workloads"],
             true
         );
+    }
+
+    #[test]
+    fn w2a_phase_breakdown_separates_public_phases() {
+        let receipt = summarize_with_phases(
+            "W2A_PHASE_TEST",
+            vec![10, 20, 30],
+            vec![
+                ("validation", vec![1, 2, 3]),
+                ("risk_read", vec![4, 5, 6]),
+                ("oms_demo", vec![7, 8, 9]),
+                ("journal_read", vec![10, 11, 12]),
+            ],
+        );
+        assert_eq!(receipt.workload, "W2A_PHASE_TEST");
+        assert_eq!(receipt.samples, 3);
+        let breakdown = receipt.phase_breakdown.expect("phase breakdown");
+        let phases = breakdown["phases"].as_array().expect("phases array");
+        assert_eq!(phases.len(), 4);
+        assert_eq!(phases[0]["phase"], "validation");
+        assert_eq!(phases[0]["samples"], 3);
+        assert_eq!(phases[0]["p50_us"], 2);
+        assert_eq!(phases[3]["phase"], "journal_read");
+        assert_eq!(phases[3]["max_us"], 12);
+        assert!(breakdown["note"]
+            .as_str()
+            .expect("phase note")
+            .contains("synchronous=FULL"));
     }
 }
