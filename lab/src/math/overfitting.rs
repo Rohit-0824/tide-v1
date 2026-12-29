@@ -199,7 +199,7 @@ pub fn min_btl(
             },
         ));
     }
-    let btl = 2.0 * (n_independent_trials as f64).ln() / (target_annualized_sr * target_annualized_sr);
+    let btl = (2.0 * (n_independent_trials as f64).ln() / target_annualized_sr) / target_annualized_sr;
     if !btl.is_finite() {
         return Err(MathError::NumericalOverflow);
     }
