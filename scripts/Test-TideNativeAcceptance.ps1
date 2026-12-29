@@ -82,6 +82,7 @@ try {
     $payloadVersion = $null
     $payloadRevision = $null
     $payloadManifestSha256 = $null
+    $installerSha256 = $null
 
     # ---- N1: Authenticode signature -------------------------------------
     $installer = Join-Path $PackageRoot 'Install-Tide.ps1'
@@ -90,12 +91,20 @@ try {
     }
     else {
         Assert-PlainPath $installer
-        $sig = Get-AuthenticodeSignature -LiteralPath $installer
-        if ($sig.Status -eq 'Valid') {
-            Add-Result 'N1_AUTHENTICODE_SIGNATURE' 'PASSED' "Valid signature on Install-Tide.ps1 (subject=$($sig.SignerCertificate.Subject))"
+        $installerSha256 = Get-Sha256 $installer
+        $statuses = foreach ($name in @('Install-Tide.ps1', 'desktop-ui.exe', 'hft-app.exe')) {
+            $path = Join-Path $PackageRoot $name
+            Assert-PlainPath $path
+            $signature = if (Test-Path -LiteralPath $path -PathType Leaf) {
+                [string](Get-AuthenticodeSignature -LiteralPath $path).Status
+            } else { 'Missing' }
+            [pscustomobject]@{ name = $name; status = $signature }
         }
-        else {
-            Add-Result 'N1_AUTHENTICODE_SIGNATURE' 'BLOCKED' "Signature status=$($sig.Status)" 'Owner Authenticode signing is a mandatory pre-condition; unsigned candidates cannot be accepted.'
+        $evidence = ($statuses | ForEach-Object { "$($_.name)=$($_.status)" }) -join ', '
+        if (@($statuses | Where-Object status -NE 'Valid').Count -eq 0) {
+            Add-Result 'N1_AUTHENTICODE_SIGNATURE' 'PENDING' $evidence 'Owner must attest the intended signer for the exact payload.'
+        } else {
+            Add-Result 'N1_AUTHENTICODE_SIGNATURE' 'BLOCKED' $evidence 'All three required files must have valid owner signatures.'
         }
     }
 
@@ -111,7 +120,15 @@ try {
     else {
         $m = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
         $expected = @('desktop-ui.exe', 'hft-app.exe', 'Cargo.lock', 'operator-guide.md', 'test-log.txt')
-        $ok = $true
+        $ok = @($m.files).Count -eq $expected.Count
+        $manifestDigest = Get-Sha256 $manifest
+        if ($installerSha256) {
+            $installerSource = Get-Content -LiteralPath $installer -Raw
+            $binding = [regex]::Match($installerSource, '(?m)^\s*\$ExpectedManifestSha256\s*=\s*''([0-9a-fA-F]{64})''\s*$')
+            $ok = $ok -and $binding.Success -and $binding.Groups[1].Value.ToLowerInvariant() -ceq $manifestDigest
+        } else {
+            $ok = $false
+        }
         foreach ($name in $expected) {
             $entry = @($m.files | Where-Object { $_.name -ceq $name })
             if ($entry.Count -ne 1) { $ok = $false; break }
@@ -126,7 +143,7 @@ try {
             $m.revision -is [string] -and $m.revision -cmatch '^[0-9a-f]{7,40}$') {
             $payloadVersion = $m.version
             $payloadRevision = $m.revision
-            $payloadManifestSha256 = Get-Sha256 $manifest
+            $payloadManifestSha256 = $manifestDigest
             Add-Result 'N2_CLEAN_MACHINE_INSTALL' 'PENDING' "Manifest verified: $($m.files.Count) files, SHA-256 OK, classification=SIMULATION_ONLY, version=$($m.version)" 'Owner must still perform the actual clean-machine install per operator-guide.md §1 and attest N2.'
         }
         else {
@@ -190,6 +207,7 @@ try {
         release_version = $payloadVersion
         revision = $payloadRevision
         payload_manifest_sha256 = $payloadManifestSha256
+        installer_sha256 = $installerSha256
         package_root = (Resolve-Path -LiteralPath $PackageRoot).Path
         work_root = $WorkRoot
         classification = 'SIMULATION_ONLY'
@@ -197,7 +215,13 @@ try {
         results = $script:Results.ToArray()
     }
     $utf8 = [Text.UTF8Encoding]::new($false)
-    [IO.File]::WriteAllText($resolvedReportPath, ($report | ConvertTo-Json -Depth 5), $utf8)
+    $reportFile = [IO.File]::Open($resolvedReportPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+    try {
+        $reportBytes = $utf8.GetBytes(($report | ConvertTo-Json -Depth 5))
+        $reportFile.Write($reportBytes, 0, $reportBytes.Length)
+    } finally {
+        $reportFile.Dispose()
+    }
 
     Write-Host ""
     Write-Host "=== Summary ===" -ForegroundColor Cyan
