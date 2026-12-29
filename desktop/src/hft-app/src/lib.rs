@@ -654,6 +654,8 @@ pub struct AccountSnapshot {
     pub realized_pnl: Option<Money>,
     pub unrealized_pnl: Option<Money>,
     pub net_pnl: Option<Money>,
+    #[serde(default)]
+    pub gross_pnl: Option<Money>,
     pub fees: Option<Money>,
     pub risk_status: String,
     pub emergency_lock: bool,
@@ -1995,6 +1997,10 @@ impl ControlService {
             realized_pnl: flat(|s| Some(s.realized_pnl)),
             unrealized_pnl: flat(|s| s.unrealized_pnl),
             net_pnl: flat(|s| s.net_pnl),
+            gross_pnl: match (flat(|s| s.net_pnl), flat(|s| Some(s.cumulative_fees))) {
+                (Some(net), Some(fees)) => net.checked_add(fees),
+                _ => None,
+            },
             fees: flat(|s| Some(s.cumulative_fees)),
             risk_status: self.risk_status_string(blocked, emergency, &summary),
             emergency_lock: emergency,
@@ -5618,6 +5624,39 @@ mod tests {
         let reloaded = load_config(&path).unwrap();
         let svc = ControlService::open(reloaded).unwrap();
         assert_eq!(svc.account_snapshot(now).cash_balance, Some(Money(5_000_600)));
+        drop(svc);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pt15_account_snapshot_gross_pnl_and_unavailable_on_missing_mark() {
+        let dir = test_dir("pt15-pnl");
+        let config = test_config(&dir);
+        let mut svc = ControlService::open(config).unwrap();
+        let now = current_timestamp_ms();
+        // Flat account: equity == starting_capital, fees == 0 -> gross == net == 0.
+        let flat = svc.account_snapshot(now);
+        assert_eq!(flat.realized_pnl, Some(Money::ZERO));
+        assert_eq!(flat.unrealized_pnl, Some(Money::ZERO));
+        assert_eq!(flat.fees, Some(Money::ZERO));
+        assert_eq!(flat.net_pnl, Some(Money::ZERO));
+        assert_eq!(flat.gross_pnl, Some(Money::ZERO));
+
+        // Execute demo scenario (opens position with fees and marks).
+        svc.handle_command(ControlCommand::StartSimulation, now)
+            .unwrap();
+        svc.handle_command(ControlCommand::RunDemoScenario, now)
+            .unwrap();
+        let marked = svc.account_snapshot(now);
+        let net = marked.net_pnl.expect("demo mark should yield Some(net_pnl)");
+        let fees = marked.fees.expect("demo scenario should yield Some(fees)");
+        assert_eq!(marked.gross_pnl, net.checked_add(fees));
+
+        // Far-future timestamp makes the mark stale -> unrealized, net, and gross must be None.
+        let stale = svc.account_snapshot(now.saturating_add(3_600_000));
+        assert_eq!(stale.unrealized_pnl, None);
+        assert_eq!(stale.net_pnl, None);
+        assert_eq!(stale.gross_pnl, None);
         drop(svc);
         let _ = fs::remove_dir_all(&dir);
     }
