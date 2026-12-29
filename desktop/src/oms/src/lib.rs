@@ -1551,10 +1551,7 @@ impl OrderManager {
             preview_reserved = preview_reserved
                 .checked_sub(release)
                 .ok_or(OmsError::Overflow)?;
-            if side == Side::Buy
-                && ord.fee_policy != FeePolicyVersion::LegacyShare20V1
-                && preview_ledger.cash_balance < preview_reserved
-            {
+            if preview_ledger.cash_balance < preview_reserved {
                 return Err(OmsError::InsufficientAvailableFunds(
                     prop.order_id,
                     preview_reserved,
@@ -3067,9 +3064,7 @@ impl OrderManager {
             .total_reserved
             .checked_sub(release)
             .ok_or(OmsError::Overflow)?;
-        if side == Side::Buy && ord.fee_policy != FeePolicyVersion::LegacyShare20V1
-            && preview.cash_balance < new_total_reserved
-        {
+        if preview.cash_balance < new_total_reserved {
             return Err(OmsError::InsufficientAvailableFunds(order_id, new_total_reserved, preview.cash_balance));
         }
 
@@ -3524,9 +3519,7 @@ impl OrderManager {
             .total_reserved
             .checked_sub(release)
             .ok_or(OmsError::Overflow)?;
-        if side == Side::Buy && ord.fee_policy != FeePolicyVersion::LegacyShare20V1
-            && preview.cash_balance < new_total_reserved
-        {
+        if preview.cash_balance < new_total_reserved {
             return Err(OmsError::InsufficientAvailableFunds(order_id, new_total_reserved, preview.cash_balance));
         }
 
