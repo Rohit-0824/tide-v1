@@ -5902,6 +5902,56 @@ mod tests {
     }
 
     #[test]
+    fn validated_exposure_counts_resting_buys_across_partial_fill_and_reopen() {
+        let path = tmp_journal("pending-buy-exposure");
+        let mut config = ledger_config();
+        config.max_position_exposure = Money(1_000);
+        let open = || {
+            let mut oms = OrderManager::new_with_account(
+                config.clone(), Some(path.clone()), 207, 6107, START, 1_000_000_000,
+            )
+            .unwrap();
+            oms.set_session_status(SessionStatus::Open);
+            oms
+        };
+        let symbol = "RELIANCE";
+        let normalizer = normalizer_with_mark(symbol, 1_000, 99, 100);
+        let bindings = [("s1".to_string(), symbol.to_string())];
+        let submit = |oms: &mut OrderManager, key, qty| {
+            oms.submit_order_validated(
+                key, symbol.into(), Side::Buy, Price(100), Qty(qty),
+                1_000_000_000, &normalizer, &bindings, 1_000,
+            )
+        };
+        let mut oms = open();
+        let first = submit(&mut oms, "pending-first", 6).unwrap();
+        assert!(matches!(
+            submit(&mut oms, "pending-over-cap", 5),
+            Err(OmsError::RiskRejected(_, reason)) if reason.starts_with("ExceedsMaxExposure:")
+        ));
+        assert_eq!(oms.total_reserved(), Money(720));
+
+        oms.process_fill(first, symbol, Side::Buy, Price(100), Qty(2), 1_000_000_001)
+            .unwrap();
+        assert_eq!(oms.total_reserved(), Money(480));
+        drop(oms);
+
+        let mut reopened = open();
+        assert!(!reopened.is_recovery_blocked());
+        assert_eq!(reopened.ledger().cost_basis(symbol), Some(Money(240)));
+        assert_eq!(reopened.total_reserved(), Money(480));
+        assert!(matches!(
+            submit(&mut reopened, "pending-after-reopen", 3),
+            Err(OmsError::RiskRejected(_, reason)) if reason.starts_with("ExceedsMaxExposure:")
+        ));
+        reopened.cancel_order(first, 1_000_000_002).unwrap();
+        submit(&mut reopened, "pending-after-cancel", 5).unwrap();
+        assert_eq!(reopened.total_reserved(), Money(600));
+        drop(reopened);
+        cleanup_journal(&path);
+    }
+
+    #[test]
     fn versioned_fee_recovers_partial_buy_and_settles_exactly() {
         let path = tmp_journal("versioned-fee");
         let start = Money(1_505);
