@@ -105,7 +105,8 @@ fn start_ready_feed(svc: &mut ControlService, now_ms: u64) -> u64 {
     )
     .unwrap();
     svc.handle_command(
-        ControlCommand::ApplyMarketEvents {
+        ControlCommand::ApplyMarketFeedEvents {
+            generation,
             events: vec![snapshot("fake-feed", "TCS", now_ms, 100_00, 101_00)],
         },
         now_ms,

@@ -2131,11 +2131,9 @@ impl ControlService {
         }
         if let Some(generation) = feed_generation {
             if !self.feed_required
-                || !matches!(
-                    self.feed.status(),
-                    FeedStatus::Warming { generation: active }
-                        | FeedStatus::BookReady { generation: active } if active == generation
-                )
+                || !self.feed.accepts_market_batch(generation, now_ms)
+                || (!self.feed.book_ready_at(now_ms)
+                    && !matches!(events.first(), Some(SourceEvent::Snapshot(_))))
             {
                 return Err(AppError::InvalidTransition(
                     "market feed batch does not match an active generation".into(),
@@ -2146,6 +2144,13 @@ impl ControlService {
         // bindings and this batch; total bindings bounded.
         let mut planned: Vec<(String, String)> = self.mark_bindings.clone();
         for event in &events {
+            if feed_generation.is_some()
+                && now_ms.saturating_sub(event.source_time_ms()) >= market_data::BOOK_FRESHNESS_MS
+            {
+                return Err(AppError::InvalidTransition(
+                    "market feed batch contains stale observations".into(),
+                ));
+            }
             let stream_id = event.stream_id().to_string();
             let instrument_id = event.instrument_id().to_string();
             if let Some((stream, instrument)) = &self.feed_binding {
@@ -2189,7 +2194,6 @@ impl ControlService {
                         self.market_generation += 1;
                     }
                     applied += 1;
-                    self.observe_validated_marks_after_apply(now_ms)?;
                     if let Some(generation) = feed_generation {
                         let source_age_ms =
                             now_ms.saturating_sub(event.source_time_ms());
@@ -2204,8 +2208,14 @@ impl ControlService {
                                 0,
                             );
                             self.apply_feed_action(action, now_ms)?;
+                            if matches!(action, FeedAction::DisconnectAndReset { .. }) {
+                                return Err(AppError::InvalidTransition(
+                                    "market feed disconnected during batch application".into(),
+                                ));
+                            }
                         }
                     }
+                    self.observe_validated_marks_after_apply(now_ms)?;
                 }
                 Err(err) => {
                     let gap_invalidated =

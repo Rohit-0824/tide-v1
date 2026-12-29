@@ -218,6 +218,11 @@ impl ControlService {
         still_authorized: &dyn Fn() -> bool,
     ) -> Result<(), AppError> {
         self.check_not_blocked()?;
+        if self.feed_binding.is_some() {
+            return Err(AppError::InvalidTransition(
+                "stop the market feed before opening replay".into(),
+            ));
+        }
         if self.session.status != SessionStatus::Idle
             || self.oms.orders_sorted().iter().any(|order| {
                 order.state.is_active() || order.state == OrderState::Unknown
