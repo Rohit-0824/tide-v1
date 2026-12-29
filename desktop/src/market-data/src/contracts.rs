@@ -140,7 +140,7 @@ fn valid_id(value: &str, what: &'static str) -> Result<(), MarketDataError> {
     Ok(())
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub struct InstrumentId(String);
 
 impl InstrumentId {
