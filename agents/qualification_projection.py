@@ -270,9 +270,11 @@ def build_projection(
 
     else:
         for outcome in outcomes:
+            if not isinstance(outcome, Mapping):
+                continue
             experiment_id = str(outcome.get("experiment_id", ""))
             attempt_id = str(outcome.get("attempt_id", ""))
-            if not experiment_id or not isinstance(outcome, Mapping):
+            if not experiment_id:
                 continue
             loaded = attempts.get((experiment_id, attempt_id)) if attempt_id else None
             if loaded is None and not attempt_id:

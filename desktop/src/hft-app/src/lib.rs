@@ -4984,9 +4984,7 @@ mod tests {
         let projection_path = Path::new(&config.data_dir).join("qualification_status.json");
         let publication_path =
             Path::new(&config.data_dir).join("qualification_projection_publication.json");
-        fs::write(
-            &projection_path,
-            r#"{
+        let projection = r#"{
                 "schema_version": "v1",
                 "simulation_only": true,
                 "eligible_dataset_available": true,
@@ -4998,9 +4996,8 @@ mod tests {
                      "sample_info":{},"identity_resolved":true,
                      "simulation_only":true,"authorizes_live_trading":false,"mutates_oms_or_risk":false}
                 ]
-            }"#,
-        )
-        .unwrap();
+            }"#;
+        fs::write(&projection_path, projection).unwrap();
 
         let read = |svc: &ControlService| -> QualificationStatusView {
             match svc
@@ -5032,7 +5029,7 @@ mod tests {
             .as_str(),
         )
         .unwrap();
-        let svc = ControlService::open(config).unwrap();
+        let svc = ControlService::open(config.clone()).unwrap();
         let v = read(&svc);
         assert_eq!(v.state, "QUALIFIED");
         assert_eq!(v.qualified_strategy_count, 1);
