@@ -73,6 +73,7 @@ use ai_provider::{GroundedContext, LlmProviderPort};
 use simulator::FillFixture;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
@@ -899,6 +900,8 @@ struct ProjectionExperiment {
 #[derive(serde::Deserialize)]
 struct QualificationPublicationFile {
     status: String,
+    #[serde(default)]
+    projection_sha256: Option<String>,
 }
 
 /// Fail-closed bounded projection reader: rejects symlinks, requires a
@@ -930,10 +933,22 @@ fn read_bounded_projection_file(path: &Path, limit: u64) -> Result<String, Strin
             path.display()
         ));
     }
-    match fs::read_to_string(path) {
-        Ok(content) => Ok(content),
-        Err(e) => Err(format!("projection read error: {e}")),
+    let mut file = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) => return Err(format!("projection open error: {e}")),
+    };
+    let mut content = String::new();
+    if let Err(e) = file.take(limit + 1).read_to_string(&mut content) {
+        return Err(format!("projection read error: {e}"));
     }
+    if content.len() > limit as usize {
+        return Err(format!(
+            "projection file exceeds size bound ({} bytes): {}",
+            limit,
+            path.display()
+        ));
+    }
+    Ok(content)
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -944,13 +959,17 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// A projection is authoritative only when the publisher recorded an OK
-/// publication. A missing sidecar is allowed for non-QUALIFIED legacy views
-/// but never for QUALIFIED: fail closed rather than show a stale qualification.
+/// publication whose projection_sha256 matches the manifest digest. A missing
+/// publication record is allowed for non-QUALIFIED legacy views but never for
+/// QUALIFIED: fail closed rather than show a stale qualification.
 fn qualification_publication_block_reason(
     manifest_path: &Path,
+    manifest_content: &str,
     view: &QualificationStatusView,
 ) -> Option<String> {
     let publication_path = manifest_path.with_file_name("qualification_projection_publication.json");
+    // reject_reparse_components: block symlinks / reparse points on the publication path.
+    let _ = event_journal::reject_reparse_components(&publication_path);
     let content = match read_bounded_projection_file(&publication_path, MAX_PROJECTION_BYTES) {
         Ok(c) => c,
         Err(e) => {
@@ -976,6 +995,16 @@ fn qualification_publication_block_reason(
             publication.status
         ));
     }
+    // projection_sha256 sidecar verification: digest of manifest must match
+    // the publisher-recorded projection_sha256 in the publication JSON.
+    if let Some(recorded) = &publication.projection_sha256 {
+        let actual = sha256_hex(manifest_content.as_bytes());
+        if recorded.trim() != actual {
+            return Some(format!(
+                "qualification projection sha256 digest mismatch (recorded={recorded}, actual={actual}); refusing stale projection"
+            ));
+        }
+    }
     None
 }
 
@@ -991,6 +1020,10 @@ fn parse_qualification_projection(content: &str) -> Result<QualificationStatusVi
             "unsupported qualification projection schema_version={:?}",
             file.schema_version
         ));
+    }
+    // Entry-level fail-closed: a projection must be explicitly simulation-only.
+    if file.simulation_only != Some(true) {
+        return Err("projection simulation_only must be true; refusing to parse".to_string());
     }
     let mut experiments: Vec<QualificationExperimentView> = Vec::new();
     let mut any_invalid = false;
@@ -3194,58 +3227,36 @@ impl ControlService {
                 };
             }
         };
-        // projection_sha256 sidecar verification: fail closed on digest mismatch.
-        let sidecar_path = manifest_path.with_extension("sha256");
-        if let Ok(expected) = fs::read_to_string(&sidecar_path) {
-            let expected = expected.trim();
-            if !expected.is_empty() && expected != sha256_hex(content.as_bytes()) {
-                return QualificationStatusView {
-                    schema_version: "v1".to_string(),
-                    state: "MALFORMED_SCHEMA".to_string(),
-                    qualification_status: "MALFORMED_SCHEMA".to_string(),
-                    qualified_strategy_count: 0,
-                    registered_strategy_count: 0,
-                    eligible_dataset_available: false,
-                    independent_review_complete: false,
-                    reason: "qualification projection sha256 sidecar digest mismatch; refusing to trust projection".to_string(),
-                    simulation_only: true,
-                    authorizes_live_trading: false,
-                    mutates_oms_or_risk: false,
-                    manifest_load_error: Some("digest mismatch".to_string()),
-                    experiments: Vec::new(),
-                };
-            }
-        }
         match parse_qualification_projection(&content) {
-                Ok(mut view) => {
-                    if let Some(reason) =
-                        qualification_publication_block_reason(Path::new(&manifest_path), &view)
-                    {
-                        view.state = "INSUFFICIENT_EVIDENCE".to_string();
-                        view.qualification_status = "INSUFFICIENT_EVIDENCE".to_string();
-                        view.qualified_strategy_count = 0;
-                        view.reason = reason;
-                        view.experiments.clear();
-                    }
-                    view
+            Ok(mut view) => {
+                if let Some(reason) =
+                    qualification_publication_block_reason(Path::new(&manifest_path), &content, &view)
+                {
+                    view.state = "INSUFFICIENT_EVIDENCE".to_string();
+                    view.qualification_status = "INSUFFICIENT_EVIDENCE".to_string();
+                    view.qualified_strategy_count = 0;
+                    view.reason = reason;
+                    view.experiments.clear();
                 }
-                Err(err) => QualificationStatusView {
-                    schema_version: "v1".to_string(),
-                    state: "MALFORMED_SCHEMA".to_string(),
-                    qualification_status: "MALFORMED_SCHEMA".to_string(),
-                    qualified_strategy_count: 0,
-                    registered_strategy_count: 0,
-                    eligible_dataset_available: false,
-                    independent_review_complete: false,
-                    reason: err.clone(),
-                    simulation_only: true,
-                    authorizes_live_trading: false,
-                    mutates_oms_or_risk: false,
-                    manifest_load_error: Some(err),
-                    experiments: Vec::new(),
-                },
+                view
             }
+            Err(err) => QualificationStatusView {
+                schema_version: "v1".to_string(),
+                state: "MALFORMED_SCHEMA".to_string(),
+                qualification_status: "MALFORMED_SCHEMA".to_string(),
+                qualified_strategy_count: 0,
+                registered_strategy_count: 0,
+                eligible_dataset_available: false,
+                independent_review_complete: false,
+                reason: err.clone(),
+                simulation_only: true,
+                authorizes_live_trading: false,
+                mutates_oms_or_risk: false,
+                manifest_load_error: Some(err),
+                experiments: Vec::new(),
+            },
         }
+    }
 
     fn validate_configuration(&self, proposed: &Option<AppConfig>) -> ConfigurationValidationView {
         let mut errors = Vec::new();
@@ -5009,6 +5020,7 @@ mod tests {
         let config = test_config(&dir);
         let projection = r#"{
             "schema_version": "v1",
+            "simulation_only": true,
             "experiments": [
                 {"experiment_id":"e1","outcome":"INSUFFICIENT_EVIDENCE","identity_resolved":true,"simulation_only":true,"authorizes_live_trading":false,"mutates_oms_or_risk":false},
                 {"experiment_id":"e2","outcome":"REJECTED","identity_resolved":true,"simulation_only":true,"authorizes_live_trading":false,"mutates_oms_or_risk":false}

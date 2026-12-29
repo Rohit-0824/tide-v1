@@ -1320,7 +1320,10 @@ def _execute_batch_impl(
                 ) from exc
             except Exception as exc:  # noqa: BLE001 - publisher failure is fail-closed
                 try:
-                    import qualification_projection as _qproj
+                    try:
+                        from . import qualification_projection as _qproj
+                    except ImportError:
+                        import qualification_projection as _qproj
 
                     _qproj.archive_projection_failure(
                         Path(projection_out),

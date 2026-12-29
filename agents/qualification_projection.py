@@ -112,7 +112,9 @@ def _load_attempt(attempt_dir: Path) -> dict[str, Any] | None:
         return None
     result = _read_json_bounded(attempt_dir / "result.json", _MAX_RESULT_BYTES)
     if result is not None and not isinstance(result, dict):
-        return None
+        # Corrupt result.json is treated as missing: it only fails a QUALIFIED
+        # outcome downstream, never a non-QUALIFIED one.
+        result = None
     experiment_id = manifest.get("experiment_id")
     attempt_id = manifest.get("attempt_id")
     logical_trial_id = manifest.get("logical_trial_id")
@@ -273,8 +275,6 @@ def build_projection(
             manifest = loaded["manifest"] if loaded is not None else None
             result = loaded["result"] if loaded is not None else None
             identity_resolved = _validate_identity(experiment_id, manifest, outcome)
-            if identity_resolved and not isinstance(result, dict):
-                identity_resolved = False
             raw_outcome = outcome.get("qualification_outcome")
             outcome_kind = _classify_outcome(raw_outcome)
             failed_checks = list(outcome.get("failed_checks") or [])
@@ -308,7 +308,7 @@ def build_projection(
                     failed_checks=failed_checks,
                     reason=reason,
                     result=result,
-                    trial_count=outcome.get("trial_count") if outcome.get("trial_count") is not None else 0,
+                    trial_count=outcome.get("trial_count") if outcome.get("trial_count") is not None else _trial_count(manifest or {}),
                     identity_resolved=identity_resolved,
                 )
             )
@@ -708,20 +708,30 @@ def main(argv: Sequence[str] | None = None) -> int:
             print("error: outcomes-json must be a list or an object with an 'outcomes' list", file=__import__("sys").stderr)
             return 2
 
-    projection = refresh_projection(
+    record = publish_projection(
         args.registry,
         args.out,
         outcomes=outcomes,
         eligible_dataset_available=args.eligible_dataset,
         independent_review_complete=args.review_complete,
     )
+    if record.get("status") != "OK":
+        print(
+            "error: projection publication failed: "
+            + str(record.get("error") or record.get("status")),
+            file=__import__("sys").stderr,
+        )
+        return 1
+    projection = _read_json_bounded(args.out, _MAX_RESULT_BYTES)
+    if not isinstance(projection, dict):
+        projection = {}
     print(
         json.dumps(
             {
                 "out": str(args.out),
-                "qualification_status": projection["qualification_status"],
-                "registered_strategy_count": projection["registered_strategy_count"],
-                "qualified_strategy_count": projection["qualified_strategy_count"],
+                "qualification_status": record.get("qualification_status"),
+                "registered_strategy_count": projection.get("registered_strategy_count", 0),
+                "qualified_strategy_count": projection.get("qualified_strategy_count", 0),
             }
         )
     )

@@ -489,7 +489,7 @@ impl DemoApp {
                 }
                 if self.qualification_awaiting.map_or(false, |(aid, _)| aid == id) {
                     self.qualification_awaiting = None;
-                    self.qualification_error = Some(message);
+                    self.qualification_error = Some(message.clone());
                     self.qualification_retries = 0;
                 }
                 if let Some((aid, order_id, _)) = self.cancel_awaiting {
