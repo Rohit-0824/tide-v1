@@ -14,7 +14,6 @@ import os
 import sys
 import tempfile
 import unittest
-from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -33,7 +32,7 @@ class TestChronologicalSplit(unittest.TestCase):
             (dev / "a.csv").write_text(dev_csv, encoding="utf-8")
             (val / "b.csv").write_text(dev_csv, encoding="utf-8")
             (hold / "c.csv").write_text("now_ms,source_ms,bid_p,ask_p,bid_qty,ask_qty\n2000,2000,1,2,1,2\n", encoding="utf-8")
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, "chronological split overlap"):
                 exp.split_manifest(dev, val, hold)
 
     def test_duplicate_sha_across_splits_rejected(self):
@@ -122,8 +121,9 @@ class TestSimulationOnlyZeroOrderAuthority(unittest.TestCase):
         supervisor_path = agents_dir / "supervisor.py"
         with open(supervisor_path, encoding="utf-8") as f:
             src = f.read()
-        assert "submit_order" not in src.lower() or "simulation" in src.lower()
-        assert "broker" not in src.lower() or "simulation" in src.lower()
+        assert "submit_order(" not in src.lower()
+        assert "place_order(" not in src.lower()
+        assert "broker" not in src.lower()
 
     def test_experiments_no_order_authority(self):
         agents_dir = Path(__file__).resolve().parent
