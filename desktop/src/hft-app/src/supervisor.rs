@@ -33,6 +33,19 @@ pub struct PaperOrderIntent {
     pub reduce_only: bool,
 }
 
+/// A strategy admitted to the supervised session tick loop. Only
+/// `qualified && enabled` strategies are evaluated; unqualified strategies
+/// never emit an order intent (SIMULATION_ONLY paper trading).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QualifiedStrategy {
+    pub id: String,
+    pub symbol: String,
+    pub qualified: bool,
+    pub enabled: bool,
+    /// The strategy's current entry signal. `None` = flat / abstaining.
+    pub signal: Option<PaperOrderIntent>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SupervisorTickOutcome {
     pub session_status: SessionStatus,
@@ -441,7 +454,17 @@ impl ControlService {
         }
 
         let now_ns = now_ms.saturating_mul(1_000_000);
+        // Evaluate qualified strategies for SIMULATION_ONLY entry intents, then
+        // merge with any externally supplied intents. Dedup by idempotency key
+        // so the same signal is never evaluated or submitted twice in one tick.
+        let strategy_intents = self.evaluate_qualified_strategies(now_ms);
+        let mut all_intents: Vec<PaperOrderIntent> = strategy_intents;
         for intent in intents {
+            if !all_intents.iter().any(|existing| existing.idempotency_key == intent.idempotency_key) {
+                all_intents.push(intent.clone());
+            }
+        }
+        for intent in &all_intents {
             if !still_authorized() {
                 let _ = self.supervisor_pause(now_ms, Some("authorization revoked".into()))?;
                 auto_paused = true;
@@ -485,6 +508,46 @@ impl ControlService {
             orders_submitted,
             orders_canceled,
         })
+    }
+
+    /// Register a strategy for evaluation in the supervised tick loop.
+    pub fn register_strategy(&mut self, strategy: QualifiedStrategy) {
+        if let Some(existing) = self.strategies.iter_mut().find(|s| s.id == strategy.id) {
+            *existing = strategy;
+        } else {
+            self.strategies.push(strategy);
+        }
+    }
+
+    /// Unregister a strategy by id.
+    pub fn unregister_strategy(&mut self, id: &str) {
+        self.strategies.retain(|s| s.id != id);
+    }
+
+    /// Evaluate qualified, enabled strategies for SIMULATION_ONLY entry
+    /// intents. Stale market snapshots trigger abstention: a strategy whose
+    /// symbol has no fresh mark at `now_ms` is skipped. Duplicate intents
+    /// (same idempotency key) are collapsed to one per tick.
+    fn evaluate_qualified_strategies(&self, now_ms: u64) -> Vec<PaperOrderIntent> {
+        let mut seen = std::collections::HashSet::new();
+        let mut intents = Vec::new();
+        for strategy in &self.strategies {
+            if !strategy.qualified || !strategy.enabled {
+                continue;
+            }
+            let Some(signal) = &strategy.signal else {
+                continue;
+            };
+            // Stale-data rejection: abstain when the symbol's mark is not
+            // fresh at now_ms (quote_for returns None for stale/missing marks).
+            if self.quote_for(&strategy.symbol, now_ms).is_none() {
+                continue;
+            }
+            if seen.insert(signal.idempotency_key.clone()) {
+                intents.push(signal.clone());
+            }
+        }
+        intents
     }
 }
 
@@ -922,6 +985,135 @@ mod tests {
         assert!(svc.acknowledge_suspend_reauth(true, false).is_err());
         assert!(svc.acknowledge_suspend_reauth(true, true).is_ok());
         assert!(!svc.runtime_health_reauth_required());
+        drop(svc);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn k003_unqualified_strategy_never_emits_order_intent() {
+        let (dir, mut svc) = setup_service("k003-unqual");
+        start_ready_feed(&mut svc, 100);
+        svc.supervisor_start(100, &|| true, true).unwrap();
+        assert_eq!(svc.session.status, SessionStatus::Running);
+
+        svc.register_strategy(QualifiedStrategy {
+            id: "unqual-1".into(),
+            symbol: "TCS".into(),
+            qualified: false,
+            enabled: true,
+            signal: Some(PaperOrderIntent {
+                idempotency_key: "unqual-buy-1".into(),
+                symbol: "TCS".into(),
+                side: Side::Buy,
+                price: Price(100_00),
+                qty: Qty(2),
+                reduce_only: false,
+            }),
+        });
+
+        let out = svc.supervisor_tick(120, 0, &|| true, &[]).unwrap();
+        assert_eq!(out.orders_submitted, 0);
+        assert!(svc.oms.orders_sorted().is_empty());
+        drop(svc);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn k003_stale_market_snapshot_triggers_abstention() {
+        let (dir, mut svc) = setup_service("k003-stale");
+        start_ready_feed(&mut svc, 100);
+
+        svc.register_strategy(QualifiedStrategy {
+            id: "strat-stale".into(),
+            symbol: "TCS".into(),
+            qualified: true,
+            enabled: true,
+            signal: Some(PaperOrderIntent {
+                idempotency_key: "stale-buy-1".into(),
+                symbol: "TCS".into(),
+                side: Side::Buy,
+                price: Price(100_00),
+                qty: Qty(2),
+                reduce_only: false,
+            }),
+        });
+
+        // Fresh mark at 100: strategy emits its intent.
+        let fresh = svc.evaluate_qualified_strategies(100);
+        assert_eq!(fresh.len(), 1);
+        assert_eq!(fresh[0].idempotency_key, "stale-buy-1");
+
+        // Stale mark at 20_000 (past default 10_000 ms max_mark_age): abstention.
+        let stale = svc.evaluate_qualified_strategies(20_000);
+        assert!(stale.is_empty());
+        drop(svc);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn k003_duplicate_tick_does_not_emit_duplicate_intent() {
+        let (dir, mut svc) = setup_service("k003-dup");
+        start_ready_feed(&mut svc, 100);
+        svc.supervisor_start(100, &|| true, true).unwrap();
+
+        svc.register_strategy(QualifiedStrategy {
+            id: "strat-dup".into(),
+            symbol: "TCS".into(),
+            qualified: true,
+            enabled: true,
+            signal: Some(PaperOrderIntent {
+                idempotency_key: "dup-key-1".into(),
+                symbol: "TCS".into(),
+                side: Side::Buy,
+                price: Price(100_00),
+                qty: Qty(2),
+                reduce_only: false,
+            }),
+        });
+
+        // First tick submits the entry intent.
+        let t1 = svc.supervisor_tick(120, 0, &|| true, &[]).unwrap();
+        assert_eq!(t1.orders_submitted, 1);
+        assert_eq!(svc.oms.orders_sorted().len(), 1);
+
+        // Second tick with the same strategy signal: idempotency prevents a duplicate order.
+        let t2 = svc.supervisor_tick(130, 0, &|| true, &[]).unwrap();
+        assert_eq!(svc.oms.orders_sorted().len(), 1);
+        drop(svc);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn k003_emergency_lock_blocks_new_entry_intents() {
+        let (dir, mut svc) = setup_service("k003-emg");
+        let now = current_timestamp_ms();
+        svc.handle_command(ControlCommand::StartSimulation, now).unwrap();
+        svc.handle_command(ControlCommand::RunDemoScenario, now).unwrap();
+        svc.handle_command(ControlCommand::EngageEmergencyLock, now).unwrap();
+        assert!(svc.emergency_locked());
+
+        svc.register_strategy(QualifiedStrategy {
+            id: "strat-emg".into(),
+            symbol: DEMO_SYMBOL.into(),
+            qualified: true,
+            enabled: true,
+            signal: Some(PaperOrderIntent {
+                idempotency_key: "emg-entry-1".into(),
+                symbol: DEMO_SYMBOL.into(),
+                side: Side::Buy,
+                price: Price(2500_00),
+                qty: Qty(1),
+                reduce_only: false,
+            }),
+        });
+
+        let out = svc
+            .supervisor_tick(now, 0, &|| true, &[])
+            .unwrap();
+        // Emergency lock blocks the strategy entry intent entirely.
+        assert_eq!(out.orders_submitted, 0);
+        assert!(svc.oms.orders_sorted().is_empty());
+        assert!(svc.emergency_locked());
         drop(svc);
         let _ = std::fs::remove_dir_all(dir);
     }

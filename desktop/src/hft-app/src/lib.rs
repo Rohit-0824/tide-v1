@@ -62,7 +62,7 @@ mod replay_control;
 pub use replay_control::{ReplayCommand, ReplayRegistration, ReplayView};
 mod supervisor;
 pub use supervisor::{
-    PaperOrderIntent, RuntimeHealthConfig, RuntimeHealthGuard, RuntimeHealthState,
+    PaperOrderIntent, QualifiedStrategy, RuntimeHealthConfig, RuntimeHealthGuard, RuntimeHealthState,
     SupervisorDrainReport, SupervisorReadiness, SupervisorTickOutcome,
 };
 pub use market_data::replay::{ReplaySpeed, ReplayState};
@@ -1224,6 +1224,9 @@ pub struct ControlService {
     health_guard: RuntimeHealthGuard,
     last_monotonic_ms: Option<u64>,
     last_heartbeat_ms: Option<u64>,
+    /// Strategies admitted to the supervised tick loop. Only `qualified &&
+    /// enabled` strategies emit `PaperOrderIntent`s (SIMULATION_ONLY).
+    strategies: Vec<QualifiedStrategy>,
 }
 
 impl ControlService {
@@ -1286,6 +1289,7 @@ impl ControlService {
             health_guard: RuntimeHealthGuard::new(RuntimeHealthConfig::default()),
             last_monotonic_ms: None,
             last_heartbeat_ms: None,
+            strategies: Vec::new(),
         };
 
         svc.reconcile_emergency(current_timestamp_ms())?;
