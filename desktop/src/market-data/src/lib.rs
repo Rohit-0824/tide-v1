@@ -46,6 +46,7 @@ pub mod historical;
 pub mod instrument;
 pub mod port;
 pub mod replay;
+pub mod upstox_v3;
 
 pub use analytics::{
     compute_ask_depth, compute_bid_depth, compute_book_analytics, compute_imbalance,
@@ -79,4 +80,10 @@ pub use port::{
     FixtureMarketDataAdapter, MarketDataPort, MockMarketDataAdapter, PortConnectionState,
     PortEnvelope, PortError, PortHealth, PortNormalizerBridge, ProviderIdentity,
     MAX_PORT_QUEUE_CAPACITY, MAX_PROVIDER_ID_LEN,
+};
+pub use upstox_v3::{
+    UpstoxDepthPayload, UpstoxFeedEntry, UpstoxInstrumentKey, UpstoxLtpcPayload,
+    UpstoxNormalizedRecord, UpstoxOptionGreeksPayload, UpstoxV3Error, UpstoxV3FixtureAdapter,
+    UpstoxV3Frame, UpstoxV3Mode, UPSTOX_V3_MAX_DEPTH_D30, UPSTOX_V3_MAX_DEPTH_FULL,
+    UPSTOX_V3_MAX_FEEDS_PER_FRAME, UPSTOX_V3_MAX_FRAME_BYTES, UPSTOX_V3_PROVIDER_ID,
 };
