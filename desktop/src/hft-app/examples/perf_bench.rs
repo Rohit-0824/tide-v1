@@ -235,7 +235,13 @@ fn order_processing(dir: &Path) -> WorkloadReceipt {
 /// journal recreation. This isolates command-processing latency from SQLite
 /// durable-journal creation cost measured by W2_ORDER_PROCESSING.
 fn order_processing_cpu(dir: &Path) -> WorkloadReceipt {
-    let mut service = open(config(dir, "orders-cpu"));
+    // A single long-lived service accumulates position across all 1000 samples,
+    // so the benchmark-only cap is raised above the default so the synthetic
+    // scenario can run its full sample count (risk enforcement is exercised
+    // separately; this workload measures order-processing CPU latency).
+    let mut cfg = config(dir, "orders-cpu");
+    cfg.risk.max_position_exposure = Money(100_000_000_000);
+    let mut service = open(cfg);
     start_simulation(&mut service);
     let samples = measure(|i| {
         let start = Instant::now();
