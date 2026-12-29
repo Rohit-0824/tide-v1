@@ -455,10 +455,10 @@ fn subscription_manager_provenance_metadata() {
     }
     let err = mgr.subscribe(&inst_id("NSE_EQ|INE99999999999"), UpstoxV3Mode::FullD30, 2_000)
         .expect_err("full_d30 over cap must fail");
-    assert!(err.is_err());
+    assert!(matches!(err, market_data::UpstoxV3Error::SubscriptionLimitExceeded { .. }));
 
     let prov = mgr.provenance();
-    assert_eq!(prov.total_subscriptions, 2);
+    assert_eq!(prov.total_subscriptions, 52);
     assert_eq!(prov.total_rejections, 1);
     assert!(prov.simulated);
     assert_eq!(prov.source, "upstox-v3-read-only");
@@ -500,16 +500,16 @@ fn session_state_future_timestamp_rejected() {
 fn session_state_within_future_tolerance_accepted() {
     let mut state = market_data::UpstoxV3MarketSessionState::new(1);
     state.observe_tick(1_000, 1_000).expect("first tick must pass");
-    // 1 second future is within the 1-second tolerance (tick <= now + tolerance).
-    state.observe_tick(2_000, 1_000).expect("tick within future tolerance must pass");
+    // 100ms future is within the tightened 100ms tolerance (tick <= now + tolerance).
+    state.observe_tick(1_050, 1_000).expect("tick within future tolerance must pass");
 }
 
 #[test]
 fn session_state_stale_timestamp_rejected() {
     let mut state = market_data::UpstoxV3MarketSessionState::new(1);
     state.observe_tick(10_000, 10_000).expect("first tick must pass");
-    // Tick more than max_staleness_ms (30s) in the past.
-    let err = state.observe_tick(1, 10_000).expect_err("stale timestamp must fail");
+    // Tick more than max_staleness_ms (30s) in the past relative to now.
+    let err = state.observe_tick(1, 40_000).expect_err("stale timestamp must fail");
     assert!(err.to_string().contains("stale timestamp"));
     assert_eq!(state.status(), UpstoxV3SessionStatus::Stale);
 }
@@ -518,8 +518,8 @@ fn session_state_stale_timestamp_rejected() {
 fn session_state_drift_rejected() {
     let mut state = market_data::UpstoxV3MarketSessionState::new(1);
     state.observe_tick(1_000, 1_000).expect("first tick must pass");
-    // Drift > max_drift_ms (5000).
-    let err = state.observe_tick(7_000, 7_000).expect_err("drift must fail");
+    // Drift > max_drift_ms (5000) relative to now.
+    let err = state.observe_tick(1_000, 7_000).expect_err("drift must fail");
     assert!(err.to_string().contains("timestamp drift"));
     assert_eq!(state.status(), UpstoxV3SessionStatus::Drifted);
 }
