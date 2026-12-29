@@ -910,6 +910,8 @@ struct QualificationPublicationFile {
 const MAX_PROJECTION_BYTES: u64 = 16 * 1024 * 1024;
 
 fn read_bounded_projection_file(path: &Path, limit: u64) -> Result<String, String> {
+    event_journal::reject_reparse_components(path)
+        .map_err(|e| format!("unsafe projection path {}: {e}", path.display()))?;
     if path.is_symlink() {
         return Err(format!("projection path is a symlink; refusing {}", path.display()));
     }
@@ -968,8 +970,6 @@ fn qualification_publication_block_reason(
     view: &QualificationStatusView,
 ) -> Option<String> {
     let publication_path = manifest_path.with_file_name("qualification_projection_publication.json");
-    // reject_reparse_components: block symlinks / reparse points on the publication path.
-    let _ = event_journal::reject_reparse_components(&publication_path);
     let content = match read_bounded_projection_file(&publication_path, MAX_PROJECTION_BYTES) {
         Ok(c) => c,
         Err(e) => {
@@ -995,9 +995,19 @@ fn qualification_publication_block_reason(
             publication.status
         ));
     }
-    // projection_sha256 sidecar verification: digest of manifest must match
-    // the publisher-recorded projection_sha256 in the publication JSON.
-    if let Some(recorded) = &publication.projection_sha256 {
+    // projection_sha256 verification: when QUALIFIED, the publication must
+    // record a projection_sha256 that matches the manifest digest; a missing
+    // or mismatched digest fails closed (never trust a stale QUALIFIED).
+    if view.qualification_status == "QUALIFIED" {
+        let recorded = match &publication.projection_sha256 {
+            Some(r) => r,
+            None => {
+                return Some(
+                    "qualification publication missing projection_sha256; refusing to trust a QUALIFIED projection"
+                        .to_string(),
+                )
+            }
+        };
         let actual = sha256_hex(manifest_content.as_bytes());
         if recorded.trim() != actual {
             return Some(format!(
@@ -3238,6 +3248,18 @@ impl ControlService {
                     view.reason = reason;
                     view.experiments.clear();
                 }
+                // Fail-closed downgrade: QUALIFIED requires both eligible
+                // dataset and independent review to be present.
+                if view.qualification_status == "QUALIFIED"
+                    && (!view.eligible_dataset_available || !view.independent_review_complete)
+                {
+                    view.state = "INSUFFICIENT_EVIDENCE".to_string();
+                    view.qualification_status = "INSUFFICIENT_EVIDENCE".to_string();
+                    view.qualified_strategy_count = 0;
+                    view.reason = "Qualified projection requires eligible dataset plus independent review; not available."
+                        .to_string();
+                    view.experiments.clear();
+                }
                 view
             }
             Err(err) => QualificationStatusView {
@@ -4990,6 +5012,8 @@ mod tests {
             }
         };
 
+        let manifest_digest = sha256_hex(projection.as_bytes());
+
         // No publication record: a QUALIFIED projection is not trusted.
         let svc = ControlService::open(config.clone()).unwrap();
         let v = read(&svc);
@@ -4998,19 +5022,89 @@ mod tests {
         assert_eq!(v.qualified_strategy_count, 0);
         assert!(v.reason.contains("publication"));
 
-        // OK publication makes the authoritative QUALIFIED projection visible.
-        fs::write(&publication_path, r#"{"status":"OK"}"#).unwrap();
+        // OK publication with matching projection_sha256: trusted QUALIFIED.
+        fs::write(
+            &publication_path,
+            format!(
+                r#"{{"status":"OK","projection_sha256":"{}"}}"#,
+                manifest_digest
+            )
+            .as_str(),
+        )
+        .unwrap();
         let svc = ControlService::open(config).unwrap();
         let v = read(&svc);
         assert_eq!(v.state, "QUALIFIED");
         assert_eq!(v.qualified_strategy_count, 1);
 
-        // FAILED publication blocks even a QUALIFIED projection.
-        fs::write(&publication_path, r#"{"status":"FAILED"}"#).unwrap();
+        // Mismatched projection_sha256: fail closed, never trust a stale QUALIFIED.
+        fs::write(
+            &publication_path,
+            r#"{"status":"OK","projection_sha256":"0000000000000000000000000000000000000000000000000000000000000000"}"#,
+        )
+        .unwrap();
+        let svc = ControlService::open(config.clone()).unwrap();
+        let v = read(&svc);
+        assert_eq!(v.state, "INSUFFICIENT_EVIDENCE");
+        assert_eq!(v.qualified_strategy_count, 0);
+        assert!(v.reason.contains("digest mismatch"));
+
+        // Missing projection_sha256: fail closed when QUALIFIED.
+        fs::write(&publication_path, r#"{"status":"OK"}"#).unwrap();
         let svc = ControlService::open(config).unwrap();
         let v = read(&svc);
         assert_eq!(v.state, "INSUFFICIENT_EVIDENCE");
         assert_eq!(v.qualified_strategy_count, 0);
+        assert!(v.reason.contains("missing projection_sha256"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn qualification_projection_downgrades_qualified_without_eligible_and_review() {
+        let dir = test_dir("qualification-downgrade");
+        let config = test_config(&dir);
+        // QUALIFIED claim but missing eligible_dataset / independent_review -> downgraded.
+        let projection = r#"{
+            "schema_version": "v1",
+            "simulation_only": true,
+            "eligible_dataset_available": false,
+            "independent_review_complete": false,
+            "experiments": [
+                {"experiment_id":"e1","attempt_id":"a1","strategy_identity":{"strategy_id":"s1"},
+                 "candidate_sha256":"c1","stage":"validation","outcome":"QUALIFIED",
+                 "failed_checks":[],"reason":"authoritative qualified","trial_count":0,
+                 "sample_info":{},"identity_resolved":true,
+                 "simulation_only":true,"authorizes_live_trading":false,"mutates_oms_or_risk":false}
+            ]
+        }"#;
+        let manifest_path = Path::new(&config.data_dir).join("qualification_status.json");
+        let publication_path =
+            Path::new(&config.data_dir).join("qualification_projection_publication.json");
+        fs::write(&manifest_path, projection).unwrap();
+        let manifest_digest = sha256_hex(projection.as_bytes());
+        fs::write(
+            &publication_path,
+            format!(
+                r#"{{"status":"OK","projection_sha256":"{}"}}"#,
+                manifest_digest
+            )
+            .as_str(),
+        )
+        .unwrap();
+
+        let svc = ControlService::open(config).unwrap();
+        let v = match svc
+            .handle_command(ControlCommand::ReadQualificationStatus, current_timestamp_ms())
+            .unwrap()
+        {
+            ControlResponse::QualificationStatus(v) => v,
+            _ => panic!("expected QualificationStatus"),
+        };
+        // Downgraded to INSUFFICIENT_EVIDENCE: no eligible data / no review.
+        assert_eq!(v.state, "INSUFFICIENT_EVIDENCE");
+        assert_eq!(v.qualification_status, "INSUFFICIENT_EVIDENCE");
+        assert_eq!(v.qualified_strategy_count, 0);
+        assert!(v.reason.contains("eligible dataset plus independent review"));
         let _ = fs::remove_dir_all(&dir);
     }
 

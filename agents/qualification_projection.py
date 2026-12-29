@@ -69,15 +69,20 @@ def _utc_now() -> str:
 
 def _read_json_bounded(path: Path, limit: int) -> Any | None:
     try:
-        if not path.is_file() or path.is_symlink():
+        if path.is_symlink() or not path.is_file():
             return None
-        if path.stat().st_size > limit:
-            return None
-        raw = path.read_text(encoding="utf-8")
+        with path.open("rb") as handle:
+            raw = handle.read(limit + 1)
     except (OSError, UnicodeDecodeError):
         return None
+    if len(raw) > limit:
+        return None
     try:
-        value = json.loads(raw, parse_constant=_reject_constant)
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    try:
+        value = json.loads(text, parse_constant=_reject_constant)
     except (json.JSONDecodeError, ValueError):
         return None
     return value if isinstance(value, (dict, list)) else None
@@ -267,7 +272,7 @@ def build_projection(
         for outcome in outcomes:
             experiment_id = str(outcome.get("experiment_id", ""))
             attempt_id = str(outcome.get("attempt_id", ""))
-            if not experiment_id:
+            if not experiment_id or not isinstance(outcome, Mapping):
                 continue
             loaded = attempts.get((experiment_id, attempt_id)) if attempt_id else None
             if loaded is None and not attempt_id:
@@ -588,7 +593,10 @@ def publish_projection(
 
     if out_path is None:
         record = _build_publication("DISABLED", None, error="projection destination not configured")
-        _write_publication(paths, record)
+        try:
+            _write_publication(paths, record)
+        except OSError:
+            pass
         return record
 
     try:
@@ -606,7 +614,10 @@ def publish_projection(
             error=f"{type(exc).__name__}: {exc}",
             previous_path=previous,
         )
-        _write_publication(paths, record)
+        try:
+            _write_publication(paths, record)
+        except OSError:
+            pass
         return record
 
     try:
@@ -619,7 +630,10 @@ def publish_projection(
             error=f"{type(exc).__name__}: {exc}",
             previous_path=previous,
         )
-        _write_publication(paths, record)
+        try:
+            _write_publication(paths, record)
+        except OSError:
+            pass
         return record
 
     record = _build_publication("OK", out_path, projection=projection)
