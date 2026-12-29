@@ -4919,7 +4919,7 @@ mod tests {
             ]
         }"#;
         fs::write(Path::new(&config.data_dir).join("qualification_status.json"), projection).unwrap();
-        let svc = ControlService::open(config.clone()).unwrap();
+        let mut svc = ControlService::open(config.clone()).unwrap();
         let v = match svc
             .handle_command(ControlCommand::ReadQualificationStatus, current_timestamp_ms())
             .unwrap()
@@ -4960,7 +4960,7 @@ mod tests {
             "{ this is not json ]",
         )
         .unwrap();
-        let svc = ControlService::open(config.clone()).unwrap();
+        let mut svc = ControlService::open(config.clone()).unwrap();
         let v = match svc
             .handle_command(ControlCommand::ReadQualificationStatus, current_timestamp_ms())
             .unwrap()
@@ -4999,12 +4999,12 @@ mod tests {
             }"#;
         fs::write(&projection_path, projection).unwrap();
 
-        let read = |svc: &ControlService| -> QualificationStatusView {
+        let read = |svc: &mut ControlService| -> QualificationStatusView {
             match svc
                 .handle_command(ControlCommand::ReadQualificationStatus, current_timestamp_ms())
                 .unwrap()
             {
-                ControlResponse::QualificationStatus(v) => v,
+                ControlResponse::QualificationStatus(v) => *v,
                 _ => panic!("expected QualificationStatus"),
             }
         };
@@ -5012,8 +5012,8 @@ mod tests {
         let manifest_digest = sha256_hex(projection.as_bytes());
 
         // No publication record: a QUALIFIED projection is not trusted.
-        let svc = ControlService::open(config.clone()).unwrap();
-        let v = read(&svc);
+        let mut svc = ControlService::open(config.clone()).unwrap();
+        let v = read(&mut svc);
         assert_eq!(v.state, "INSUFFICIENT_EVIDENCE");
         assert_eq!(v.qualification_status, "INSUFFICIENT_EVIDENCE");
         assert_eq!(v.qualified_strategy_count, 0);
@@ -5029,8 +5029,8 @@ mod tests {
             .as_str(),
         )
         .unwrap();
-        let svc = ControlService::open(config.clone()).unwrap();
-        let v = read(&svc);
+        let mut svc = ControlService::open(config.clone()).unwrap();
+        let v = read(&mut svc);
         assert_eq!(v.state, "QUALIFIED");
         assert_eq!(v.qualified_strategy_count, 1);
 
@@ -5040,16 +5040,16 @@ mod tests {
             r#"{"status":"OK","projection_sha256":"0000000000000000000000000000000000000000000000000000000000000000"}"#,
         )
         .unwrap();
-        let svc = ControlService::open(config.clone()).unwrap();
-        let v = read(&svc);
+        let mut svc = ControlService::open(config.clone()).unwrap();
+        let v = read(&mut svc);
         assert_eq!(v.state, "INSUFFICIENT_EVIDENCE");
         assert_eq!(v.qualified_strategy_count, 0);
         assert!(v.reason.contains("digest mismatch"));
 
         // Missing projection_sha256: fail closed when QUALIFIED.
         fs::write(&publication_path, r#"{"status":"OK"}"#).unwrap();
-        let svc = ControlService::open(config).unwrap();
-        let v = read(&svc);
+        let mut svc = ControlService::open(config).unwrap();
+        let v = read(&mut svc);
         assert_eq!(v.state, "INSUFFICIENT_EVIDENCE");
         assert_eq!(v.qualified_strategy_count, 0);
         assert!(v.reason.contains("missing projection_sha256"));
@@ -5089,7 +5089,7 @@ mod tests {
         )
         .unwrap();
 
-        let svc = ControlService::open(config).unwrap();
+        let mut svc = ControlService::open(config).unwrap();
         let v = match svc
             .handle_command(ControlCommand::ReadQualificationStatus, current_timestamp_ms())
             .unwrap()
@@ -5118,7 +5118,7 @@ mod tests {
             ]
         }"#;
         fs::write(Path::new(&config.data_dir).join("qualification_status.json"), projection).unwrap();
-        let svc = ControlService::open(config.clone()).unwrap();
+        let mut svc = ControlService::open(config.clone()).unwrap();
         let v = match svc
             .handle_command(ControlCommand::ReadQualificationStatus, current_timestamp_ms())
             .unwrap()
