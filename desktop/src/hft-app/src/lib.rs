@@ -62,7 +62,7 @@ mod replay_control;
 pub use replay_control::{ReplayCommand, ReplayRegistration, ReplayView};
 mod supervisor;
 pub use supervisor::{
-    build_qualified_paper_intent, PaperOrderIntent, QualifiedPaperOrderIntent,
+    PaperOrderIntent, QualifiedPaperOrderIntent,
     RuntimeHealthConfig, RuntimeHealthGuard, RuntimeHealthState, StrategyIdentity,
     StrategySignal, StrategySignalMetadata, SupervisorDrainReport, SupervisorReadiness,
     SupervisorTickOutcome,
@@ -439,7 +439,7 @@ pub fn validate_virtual_capital(amount: Money, live_trading_enabled: bool) -> Re
 /// decimals) into checked integer paise. Negative, signed, malformed, trailing
 /// dot, zero, and overflow inputs are rejected fail-closed without panicking.
 pub fn parse_virtual_capital(input: &str) -> Result<Money, String> {
-    let input = input.trim();
+    // Reject leading/trailing whitespace strictly (matching core_types::parse_scaled_decimal).
     if input.is_empty() {
         return Err("Enter a positive INR amount.".into());
     }
@@ -5603,7 +5603,7 @@ mod tests {
         assert_eq!(parse_virtual_capital("1.2").unwrap(), Money(120));
         assert_eq!(parse_virtual_capital("0.01").unwrap(), Money(1));
         assert_eq!(parse_virtual_capital("92233720368547758.07").unwrap(), Money(i64::MAX));
-        for bad in ["", " ", "0", "-1", "-100", "+0", "+100", "1.", ".1", "1e3", "1.001", "1,000", "abc", "92233720368547758.08", "9223372036854775808"] {
+        for bad in ["", " ", " 100.00", "100.00 ", "0", "-1", "-100", "+0", "+100", "1.", ".1", "1e3", "1.001", "1,000", "abc", "92233720368547758.08", "9223372036854775808"] {
             assert!(parse_virtual_capital(bad).is_err(), "expected Err for {bad:?}");
         }
     }

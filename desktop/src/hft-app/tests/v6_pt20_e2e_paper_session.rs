@@ -273,6 +273,11 @@ fn run_deterministic_session(label: &str) -> SessionDigest {
     assert_eq!(fresh.trading_classification, TRADING_CLASSIFICATION_SIMULATION_ONLY);
     let net = fresh.net_pnl.expect("fresh net_pnl required");
     let fees = fresh.fees.expect("fresh fees required");
+    assert!(fees.0 > 0, "expected non-zero simulated fees");
+    assert!(
+        fresh.reserved_funds.expect("reserved_funds required").0 > 0,
+        "expected non-zero reservation for resting qualified TCS entry"
+    );
     assert_eq!(fresh.gross_pnl, net.checked_add(fees));
 
     let stale = svc.account_snapshot(FIXED_NOW_MS + 3_600_000);
