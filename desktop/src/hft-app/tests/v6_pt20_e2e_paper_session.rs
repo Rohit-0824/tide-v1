@@ -290,8 +290,16 @@ fn run_deterministic_session(label: &str) -> SessionDigest {
     else {
         panic!("expected ActivityAndAudit");
     };
-    assert!(!events.audit_events.is_empty());
+    assert!(!events.activity.is_empty());
     let mut audit_hasher = Sha256::new();
+    for act in &events.activity {
+        audit_hasher.update(format!("{:?}", act.kind).as_bytes());
+        audit_hasher.update(b"|");
+        audit_hasher.update(act.title.as_bytes());
+        audit_hasher.update(b"|");
+        audit_hasher.update(if act.critical { b"1" } else { b"0" });
+        audit_hasher.update(b"\n");
+    }
     for ev in &events.audit_events {
         audit_hasher.update(ev.event_type.as_bytes());
         audit_hasher.update(b"|");
