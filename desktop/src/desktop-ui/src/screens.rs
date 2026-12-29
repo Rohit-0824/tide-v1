@@ -600,16 +600,21 @@ pub fn render_returns(
 ) {
     ui.heading(RichText::new("Reports").color(tokens.on_surface));
     ui.add_space(8.0);
-    for (label, amount) in [
-        ("Cash balance", snapshot.cash_balance),
-        ("Reserved funds", snapshot.reserved_funds),
-        ("Available funds", snapshot.available_funds),
-        ("Realized P&L", snapshot.realized_pnl),
-        ("Unrealized P&L", snapshot.unrealized_pnl),
-        ("Net P&L", snapshot.net_pnl),
-        ("Fees", snapshot.fees),
+    for (label, amount, signed) in [
+        ("Cash balance", snapshot.cash_balance, false),
+        ("Reserved funds", snapshot.reserved_funds, false),
+        ("Available funds", snapshot.available_funds, false),
+        ("Gross P&L (hypothetical)", snapshot.gross_pnl, true),
+        ("Realized P&L (hypothetical)", snapshot.realized_pnl, true),
+        ("Unrealized P&L (hypothetical)", snapshot.unrealized_pnl, true),
+        ("Fees", snapshot.fees, false),
+        ("Net P&L (hypothetical)", snapshot.net_pnl, true),
     ] {
-        let value = amount.map(format_money_inr).unwrap_or_else(|| "Unavailable".to_string());
+        let value = match amount {
+            Some(v) if signed => format_pnl_inr(v),
+            Some(v) => format_money_inr(v),
+            None => "Unavailable".to_string(),
+        };
         ui.label(RichText::new(format!("{label}: {value}")).color(tokens.on_surface));
     }
     ui.add_space(8.0);
@@ -647,33 +652,24 @@ pub fn render_returns(
     }
 }
 
-/// Authoritative P&L waterfall table (`V6-26`): Starting Capital ->
-/// Realized P&L -> Unrealized P&L -> Cumulative Fees -> Net P&L.
-/// Missing values remain explicitly `Unavailable`, never inferred as zero.
+/// Authoritative P&L waterfall table (`V6-26` / `PT-15`): Starting Capital ->
+/// Gross P&L (hypothetical) -> Realized P&L -> Unrealized P&L -> Cumulative Fees -> Net P&L.
+/// Uses the current authoritative `AccountSnapshot` exclusively; missing values
+/// remain explicitly `Unavailable` (never inferred from stale history or zero).
 pub fn render_pnl_waterfall(
     ui: &mut egui::Ui,
     tokens: &DesignTokens,
     snapshot: &AccountSnapshot,
-    history: Option<&FinancialHistory>,
+    _history: Option<&FinancialHistory>,
 ) {
     ui.label(RichText::new("P&L Waterfall (authoritative)").strong().color(tokens.on_surface));
-    let starting = snapshot
-        .starting_capital
-        .or_else(|| history.and_then(|h| h.starting_capital));
-    let realized = snapshot
-        .realized_pnl
-        .or_else(|| history.and_then(|h| h.realized_pnl));
-    let unrealized = snapshot.unrealized_pnl;
-    let fees = snapshot
-        .fees
-        .or_else(|| history.and_then(|h| h.cumulative_fees));
-    let net = snapshot.net_pnl;
-    let rows: [(&str, Option<Money>, bool); 5] = [
-        ("Starting Capital", starting, false),
-        ("Realized P&L", realized, true),
-        ("Unrealized P&L", unrealized, true),
-        ("Cumulative Fees", fees, false),
-        ("Net P&L", net, true),
+    let rows: [(&str, Option<Money>, bool); 6] = [
+        ("Starting Capital", snapshot.starting_capital, false),
+        ("Gross P&L (hypothetical)", snapshot.gross_pnl, true),
+        ("Realized P&L (hypothetical)", snapshot.realized_pnl, true),
+        ("Unrealized P&L (hypothetical)", snapshot.unrealized_pnl, true),
+        ("Cumulative Fees", snapshot.fees, false),
+        ("Net P&L (hypothetical)", snapshot.net_pnl, true),
     ];
     egui::Grid::new("pnl_waterfall_table")
         .striped(true)
@@ -2455,6 +2451,7 @@ mod tests {
             realized_pnl: Some(Money(100_000)),
             unrealized_pnl: Some(Money(200_000)),
             net_pnl: Some(Money(-555_00)),
+            gross_pnl: Some(Money(-53_500)),
             fees: Some(Money(2_000)),
             risk_status: "healthy".to_string(),
             emergency_lock: false,
@@ -2826,5 +2823,47 @@ mod tests {
         assert!(text.contains("P&L Waterfall"));
         assert!(text.contains("Financial News & Filings"));
         assert!(text.contains("View Disposition Matrix (22 Targets)"));
+    }
+
+    #[test]
+    fn pt15_pnl_waterfall_renders_unavailable_without_history_fallback() {
+        let mut snap = test_snapshot();
+        snap.gross_pnl = None;
+        snap.realized_pnl = None;
+        snap.unrealized_pnl = None;
+        snap.fees = None;
+        snap.net_pnl = None;
+        let mut hist = test_history();
+        hist.realized_pnl = Some(Money(999_900));
+        hist.cumulative_fees = Some(Money(12_300));
+        let text = collect_ui_text(|ui| {
+            render_pnl_waterfall(ui, &crate::theme::DARK_TOKENS, &snap, Some(&hist));
+        });
+        assert!(text.contains("Gross P&L (hypothetical)"));
+        assert!(text.contains("Realized P&L (hypothetical)"));
+        assert!(text.contains("Unrealized P&L (hypothetical)"));
+        assert!(text.contains("Cumulative Fees"));
+        assert!(text.contains("Net P&L (hypothetical)"));
+        assert_eq!(text.matches("Unavailable").count(), 5);
+        assert!(!text.contains("9,999.00"));
+        assert!(!text.contains("123.00"));
+    }
+
+    #[test]
+    fn pt15_pnl_waterfall_shows_exact_gross_realized_unrealized_fees_and_net() {
+        let mut snap = test_snapshot();
+        snap.realized_pnl = Some(Money(600));
+        snap.unrealized_pnl = Some(Money(250));
+        snap.fees = Some(Money(400));
+        snap.net_pnl = Some(Money(850));
+        snap.gross_pnl = Some(Money(1_250));
+        let text = collect_ui_text(|ui| {
+            render_pnl_waterfall(ui, &crate::theme::DARK_TOKENS, &snap, None);
+        });
+        assert!(text.contains(&crate::format::format_pnl_inr(Money(1_250))));
+        assert!(text.contains(&crate::format::format_pnl_inr(Money(600))));
+        assert!(text.contains(&crate::format::format_pnl_inr(Money(250))));
+        assert!(text.contains(&crate::format::format_money_inr(Money(400))));
+        assert!(text.contains(&crate::format::format_pnl_inr(Money(850))));
     }
 }
