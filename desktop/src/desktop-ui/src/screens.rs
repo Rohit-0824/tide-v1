@@ -2844,7 +2844,7 @@ mod tests {
         assert!(text.contains("Unrealized P&L (hypothetical)"));
         assert!(text.contains("Cumulative Fees"));
         assert!(text.contains("Net P&L (hypothetical)"));
-        assert_eq!(text.matches("Unavailable").count(), 5);
+        assert_eq!(text.matches("Unavailable").count(), 15); // 5 rows x 3 frames in collect_ui_text
         assert!(!text.contains("9,999.00"));
         assert!(!text.contains("123.00"));
     }
