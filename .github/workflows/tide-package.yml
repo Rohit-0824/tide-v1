@@ -107,7 +107,7 @@ jobs:
             throw 'perf_bench invariant failed.'
           }
           $expectedWorkloads = @(
-            'W1_MARKET_DATA_INGESTION', 'W2_ORDER_PROCESSING', 'W3_RISK_CHECK',
+            'W1_MARKET_DATA_INGESTION', 'W2_ORDER_PROCESSING', 'W2A_ORDER_PROCESSING_CPU', 'W3_RISK_CHECK',
             'W4_VALUATION_MTM_READ', 'W5_READ_AUDIT_PATH', 'W6_SERVICE_LIFECYCLE',
             'W7_TIER0_AI_EXPLANATION'
           )
