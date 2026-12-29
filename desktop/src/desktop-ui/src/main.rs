@@ -6,6 +6,7 @@ use desktop_ui::{
     ActivityItem, DesignTokens, ShellState, StatusKind, ThemeMode,
 };
 use desktop_ui::evaluation::{EvaluationHandle, EvaluationResult, EvaluationStatus};
+use desktop_ui::ohlc_chart::{OhlcPoint, OhlcSeries};
 use desktop_ui::screens::{
     render_advanced_mode, render_ai_explanation, render_audit_records_filtered, render_connections,
     render_emergency_recovery, render_experiment_registry_cached, render_financial_news,
@@ -143,6 +144,9 @@ struct DemoApp {
     ai: AiExplanationState,
     qualification: Option<hft_app::QualificationStatusView>,
     qualification_requested: bool,
+    ohlc_series: Option<OhlcSeries>,
+    ohlc_in_flight: Option<u64>,
+    ohlc_generation: Option<u64>,
     emergency_awaiting: Option<(u64, Instant)>,
     /// Correlation sentinel for the explicit offline-feed-demo action,
     /// mirroring the other sentinels: a reply is stored only when its id
@@ -309,6 +313,27 @@ impl DemoApp {
             BridgeReply::QualificationStatus { id: _, view } => {
                 self.qualification = Some(view);
                 self.qualification_requested = false;
+            }
+            BridgeReply::OhlcSeries { id, series } => {
+                if self.ohlc_in_flight == Some(id) {
+                    self.ohlc_in_flight = None;
+                    if series.available && !series.bars.is_empty() {
+                        let mut converted = OhlcSeries::new(series.symbol);
+                        for bar in series.bars {
+                            converted.push(OhlcPoint {
+                                timestamp_ns: bar.bucket_start_ms.saturating_mul(1_000_000),
+                                open_paise: bar.open_paise,
+                                high_paise: bar.high_paise,
+                                low_paise: bar.low_paise,
+                                close_paise: bar.close_paise,
+                                volume_qty: bar.volume_qty,
+                            });
+                        }
+                        self.ohlc_series = Some(converted);
+                    } else {
+                        self.ohlc_series = None;
+                    }
+                }
             }
             BridgeReply::OfflineFeedDemo { id, result } => {
                 // Explicit user action result; store for display only when
@@ -709,6 +734,9 @@ impl DemoApp {
         self.experiment_cache = ExperimentRegistryCache::default();
         self.news_cache = FinancialNewsCache::default();
         self.ai.clear();
+        self.ohlc_series = None;
+        self.ohlc_in_flight = None;
+        self.ohlc_generation = None;
         self.awaiting_offline_feed_demo = None;
         self.unlock_awaiting = None;
         self.ro_awaiting = None;
@@ -878,6 +906,9 @@ impl DemoApp {
             ai: AiExplanationState::default(),
             qualification: None,
             qualification_requested: false,
+            ohlc_series: None,
+            ohlc_in_flight: None,
+            ohlc_generation: None,
             emergency_awaiting: None,
             awaiting_offline_feed_demo: None,
             unlock_awaiting: None,
@@ -1072,12 +1103,29 @@ impl eframe::App for DemoApp {
                     }
                     View::Primary(i) => match *i {
                         0 => {
+                            if self.ohlc_in_flight.is_none() {
+                                if let Some(m) = market {
+                                    if self.ohlc_generation != Some(m.market_generation) {
+                                        if let Some((_, symbol)) = m.mark_bindings.first() {
+                                            if let Some(id) = self.bridge.send_request(
+                                                BridgeRequest::ReadOhlcSeries {
+                                                    symbol: symbol.clone(),
+                                                },
+                                            ) {
+                                                self.ohlc_in_flight = Some(id);
+                                                self.ohlc_generation = Some(m.market_generation);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             run_offline_demo = render_home(
                                 ui,
                                 tokens,
                                 &snapshot,
                                 Some(risk),
                                 market,
+                                self.ohlc_series.as_ref(),
                                 self.offline_feed_demo.as_ref(),
                                 self.awaiting_offline_feed_demo.is_some()
                                     || emergency_requested,

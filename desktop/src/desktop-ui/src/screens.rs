@@ -27,6 +27,7 @@ pub fn render_home(
     snap: &AccountSnapshot,
     risk: Option<&RiskStateView>,
     market: Option<&GenerationSnapshot>,
+    ohlc: Option<&OhlcSeries>,
     demo: Option<&OfflineFeedDemoResult>,
     demo_pending: bool,
     activity: &[ActivityItem],
@@ -79,7 +80,7 @@ pub fn render_home(
         status_indicator(ui, tokens, StatusKind::Info, &format!("Feed: {feed_label}"));
     });
     ui.add_space(8.0);
-    render_market_visual(ui, tokens, market);
+    render_market_visual(ui, tokens, market, ohlc);
     render_market_status(ui, tokens, market);
     ui.add_space(8.0);
     render_offline_feed_demo(ui, tokens, demo);
@@ -215,6 +216,7 @@ pub fn render_market_visual(
     ui: &mut egui::Ui,
     tokens: &DesignTokens,
     market: Option<&GenerationSnapshot>,
+    ohlc: Option<&OhlcSeries>,
 ) {
     ui.add_space(4.0);
     ui.label(
@@ -322,17 +324,29 @@ pub fn render_market_visual(
             .color(tokens.on_surface_variant),
         );
     }
-    ui.label(
-        RichText::new(
-            "Candlestick chart: Unavailable - no OHLC history contract; no candles are fabricated.",
-        )
-        .color(tokens.on_surface_variant),
-    );
-    // OHLC/LTTB chart contract (V6-44): renders observed OHLC data only;
-    // nothing is synthesized or extrapolated. An empty series shows the
-    // empty-state message until historical OHLC data is bound.
-    let empty_series = OhlcSeries::new("UNBOUND".to_string());
-    render_ohlc_chart(ui, tokens, &empty_series, 300);
+    match ohlc.filter(|s| !s.is_empty()) {
+        Some(series) => {
+            ui.label(
+                RichText::new(format!(
+                    "Candlestick chart: {} observed bar(s) ({})",
+                    series.len(),
+                    series.symbol
+                ))
+                .color(tokens.on_surface_variant),
+            );
+            render_ohlc_chart(ui, tokens, series, 300);
+        }
+        None => {
+            ui.label(
+                RichText::new(
+                    "Candlestick chart: Unavailable - no observed trade OHLC bars; no candles are fabricated.",
+                )
+                .color(tokens.on_surface_variant),
+            );
+            let empty_series = OhlcSeries::new("UNBOUND".to_string());
+            render_ohlc_chart(ui, tokens, &empty_series, 300);
+        }
+    }
 }
 
 /// Dedicated market depth screen (V05): separates observed liquidity from
@@ -2365,6 +2379,7 @@ mod tests {
                         snap,
                         None,
                         market,
+                        None,
                         demo,
                         false,
                         &[],

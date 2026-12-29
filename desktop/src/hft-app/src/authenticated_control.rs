@@ -161,6 +161,7 @@ impl AuthenticatedControlService {
                 | ControlCommand::ReadFinancialHistory { .. }
                 | ControlCommand::ReadRiskState
                 | ControlCommand::ReadQualificationStatus
+                | ControlCommand::ReadOhlcSeries { .. }
                 | ControlCommand::ReadActivityAndAuditEvents { .. }
                 | ControlCommand::Replay(crate::ReplayCommand::Inspect)
         );

@@ -71,7 +71,7 @@ use risk_engine::{MarketDataSnapshot, RiskConfig};
 use serde::{Deserialize, Serialize};
 use ai_provider::{GroundedContext, LlmProviderPort};
 use simulator::FillFixture;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
@@ -763,6 +763,34 @@ pub struct RiskStateView {
     pub positions_count: usize,
 }
 
+/// Upper bound on distinct symbols tracked for observed-trade OHLC bars.
+pub const MAX_OHLC_SYMBOLS: usize = 64;
+/// Upper bound on retained OHLC bars per symbol (oldest evicted first).
+pub const MAX_OHLC_BARS_PER_SYMBOL: usize = 1024;
+/// Default OHLC bucket width (1 minute).
+pub const DEFAULT_OHLC_BUCKET_MS: u64 = 60_000;
+
+/// One observed-trade OHLC bar aggregated from accepted `SourceEvent::Trade`
+/// events. Never fabricated from quotes, mid-prices, or snapshots without trades.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OhlcBarView {
+    pub bucket_start_ms: u64,
+    pub open_paise: i64,
+    pub high_paise: i64,
+    pub low_paise: i64,
+    pub close_paise: i64,
+    pub volume_qty: i64,
+}
+
+/// Immutable read-only projection of observed-trade OHLC bars for one symbol.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OhlcSeriesView {
+    pub symbol: String,
+    pub bucket_ms: u64,
+    pub bars: Vec<OhlcBarView>,
+    pub available: bool,
+}
+
 /// Honest qualification status projection (V6-18 / Goal K screen).
 ///
 /// This build has no eligible real NSE dataset and no independently reviewed
@@ -1042,6 +1070,10 @@ pub enum ControlCommand {
     ReadRiskState,
     /// Read-only honest qualification status (V6-18/Goal K). Never authorizes.
     ReadQualificationStatus,
+    /// Read-only observed-trade OHLC series projection for `symbol`.
+    ReadOhlcSeries {
+        symbol: String,
+    },
     ReadActivityAndAuditEvents {
         limit: usize,
     },
@@ -1137,6 +1169,7 @@ pub enum ControlResponse {
     FinancialHistory(Box<FinancialHistory>),
     RiskState(Box<RiskStateView>),
     QualificationStatus(Box<QualificationStatusView>),
+    OhlcSeries(Box<OhlcSeriesView>),
     ActivityAndAudit(Box<ActivityAndAuditEvents>),
     ConfigurationValidation(ConfigurationValidationView),
     DemoScenario(Box<DemoResult>),
@@ -1171,6 +1204,8 @@ pub struct ControlService {
     /// mode). Empty/no marks at open; never seeded with a demo mark.
     normalizer: Normalizer,
     market_observations: HashMap<String, (BoundedPriceHistory, BoundedUpdateRate)>,
+    /// Bounded observed-trade OHLC bars keyed by instrument id.
+    ohlc_bars: BTreeMap<String, VecDeque<OhlcBarView>>,
     /// Exactly one `(stream_id, instrument_id)` per bound instrument.
     mark_bindings: Vec<(String, String)>,
     /// Bumps on every successful register/apply and on a batch failure
@@ -1235,6 +1270,7 @@ impl ControlService {
             emergency_reconciled: false,
             normalizer,
             market_observations: HashMap::new(),
+            ohlc_bars: BTreeMap::new(),
             mark_bindings: Vec::new(),
             market_generation: 0,
             activity: VecDeque::new(),
@@ -2195,6 +2231,7 @@ impl ControlService {
                 Ok(outcome) => {
                     self.commit_bindings_for(std::slice::from_ref(&event));
                     self.record_market_observation(&event);
+                    self.record_ohlc_trade(&event);
                     if applied == 0 {
                         self.market_generation += 1;
                     }
@@ -2656,6 +2693,64 @@ impl ControlService {
         }
     }
 
+    fn record_ohlc_trade(&mut self, event: &SourceEvent) {
+        let SourceEvent::Trade(trade) = event else {
+            return;
+        };
+        if trade.price_paise <= 0 || trade.qty_shares <= 0 {
+            return;
+        }
+        let symbol = trade.instrument_id.as_str();
+        if !self.ohlc_bars.contains_key(symbol) && self.ohlc_bars.len() >= MAX_OHLC_SYMBOLS {
+            return;
+        }
+        let bucket_start_ms =
+            (trade.source_time_ms / DEFAULT_OHLC_BUCKET_MS) * DEFAULT_OHLC_BUCKET_MS;
+        let bars = self.ohlc_bars.entry(symbol.to_owned()).or_default();
+        if let Some(last) = bars.back_mut() {
+            if last.bucket_start_ms == bucket_start_ms {
+                if trade.price_paise > last.high_paise {
+                    last.high_paise = trade.price_paise;
+                }
+                if trade.price_paise < last.low_paise {
+                    last.low_paise = trade.price_paise;
+                }
+                last.close_paise = trade.price_paise;
+                last.volume_qty = last.volume_qty.saturating_add(trade.qty_shares);
+                return;
+            }
+            if trade.source_time_ms < last.bucket_start_ms {
+                return;
+            }
+        }
+        if bars.len() >= MAX_OHLC_BARS_PER_SYMBOL {
+            bars.pop_front();
+        }
+        bars.push_back(OhlcBarView {
+            bucket_start_ms,
+            open_paise: trade.price_paise,
+            high_paise: trade.price_paise,
+            low_paise: trade.price_paise,
+            close_paise: trade.price_paise,
+            volume_qty: trade.qty_shares,
+        });
+    }
+
+    fn ohlc_series_view(&self, symbol: &str) -> OhlcSeriesView {
+        let bars: Vec<OhlcBarView> = self
+            .ohlc_bars
+            .get(symbol)
+            .map(|q| q.iter().copied().collect())
+            .unwrap_or_default();
+        let available = !bars.is_empty();
+        OhlcSeriesView {
+            symbol: symbol.to_string(),
+            bucket_ms: DEFAULT_OHLC_BUCKET_MS,
+            bars,
+            available,
+        }
+    }
+
     fn book_analytics(
         &self,
         stream_id: &str,
@@ -3063,6 +3158,9 @@ impl ControlService {
             ))),
             ControlCommand::ReadQualificationStatus => Ok(ControlResponse::QualificationStatus(
                 Box::new(self.qualification_status_view()),
+            )),
+            ControlCommand::ReadOhlcSeries { symbol } => Ok(ControlResponse::OhlcSeries(
+                Box::new(self.ohlc_series_view(&symbol)),
             )),
             ControlCommand::ReadActivityAndAuditEvents { limit } => {
                 let bounded = limit.clamp(1, MAX_AUDIT_EVENTS_PER_READ);
@@ -4356,6 +4454,102 @@ mod tests {
         assert!(!v.authorizes_live_trading);
         assert!(!v.mutates_oms_or_risk);
         assert_eq!(v.schema_version, "v1");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ohlc_producer_aggregates_observed_trades_and_stays_unavailable_without_trades() {
+        let dir = test_dir("ohlc-producer");
+        let config = test_config(&dir);
+        let base_ms = (current_timestamp_ms() / DEFAULT_OHLC_BUCKET_MS) * DEFAULT_OHLC_BUCKET_MS;
+        let mut svc = ControlService::open(config).unwrap();
+
+        svc.handle_command(
+            ControlCommand::RegisterMarketInstrument {
+                metadata: offline_metadata("INFY"),
+            },
+            base_ms,
+        )
+        .unwrap();
+        svc.handle_command(
+            ControlCommand::RegisterMarketInstrument {
+                metadata: offline_metadata("TCS"),
+            },
+            base_ms,
+        )
+        .unwrap();
+
+        // Snapshot only (no trades) for TCS -> OHLC must remain unavailable.
+        svc.handle_command(
+            ControlCommand::ApplyMarketEvents {
+                events: vec![offline_snapshot("s-tcs", "TCS", base_ms + 100, 10_000)],
+            },
+            base_ms + 100,
+        )
+        .unwrap();
+        let tcs_view = match svc
+            .handle_command(
+                ControlCommand::ReadOhlcSeries {
+                    symbol: "TCS".to_string(),
+                },
+                base_ms + 100,
+            )
+            .unwrap()
+        {
+            ControlResponse::OhlcSeries(v) => v,
+            _ => panic!("expected OhlcSeries"),
+        };
+        assert!(!tcs_view.available);
+        assert!(tcs_view.bars.is_empty());
+
+        // Four observed trades in one valid bucket for INFY (preceded by a valid snapshot).
+        let mut events = vec![offline_snapshot("s-infy", "INFY", base_ms, 10_000)];
+        let trades: Vec<SourceEvent> = [
+            (10_000_i64, 2_i64, 1_000_u64),
+            (10_200, 3, 2_000),
+            (9_900, 1, 3_000),
+            (10_100, 4, 4_000),
+        ]
+        .into_iter()
+        .map(|(price_paise, qty_shares, offset_ms)| {
+            SourceEvent::Trade(RawTrade {
+                stream_id: StreamId::new("s-infy").unwrap(),
+                instrument_id: InstrumentId::new("INFY").unwrap(),
+                source_class: SourceClass::Synthetic,
+                sequence: None,
+                source_time_ms: base_ms + offset_ms,
+                price_paise,
+                qty_shares,
+            })
+        })
+        .collect();
+        events.extend(trades);
+        svc.handle_command(ControlCommand::ApplyMarketEvents { events }, base_ms + 4_000)
+            .unwrap();
+
+        let infy_view = match svc
+            .handle_command(
+                ControlCommand::ReadOhlcSeries {
+                    symbol: "INFY".to_string(),
+                },
+                base_ms + 4_000,
+            )
+            .unwrap()
+        {
+            ControlResponse::OhlcSeries(v) => v,
+            _ => panic!("expected OhlcSeries"),
+        };
+        assert!(infy_view.available);
+        assert_eq!(infy_view.bucket_ms, DEFAULT_OHLC_BUCKET_MS);
+        assert_eq!(infy_view.bars.len(), 1);
+        let bar = infy_view.bars[0];
+        assert_eq!(bar.bucket_start_ms, base_ms);
+        assert_eq!(bar.open_paise, 10_000);
+        assert_eq!(bar.high_paise, 10_200);
+        assert_eq!(bar.low_paise, 9_900);
+        assert_eq!(bar.close_paise, 10_100);
+        assert_eq!(bar.volume_qty, 10);
+
         let _ = fs::remove_dir_all(&dir);
     }
 
