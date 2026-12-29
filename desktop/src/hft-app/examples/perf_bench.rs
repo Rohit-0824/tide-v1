@@ -104,7 +104,7 @@ fn summarize_with_phases(
         meets_10ms_p99_target: p99_us <= P99_TARGET_US,
         phase_breakdown: Some(json!({
             "phases": phase_values,
-            "note": "Public validation/risk-read/journal-read phases are measured separately. Internal journal append/fsync and OMS transitions are inside the oms_demo composite (W2A top level) and are not separately exposed by the public ControlCommand API; W2_ORDER_PROCESSING covers durable journal creation. synchronous=FULL and safety checks are preserved.",
+            "note": "Public validation/risk-read/journal-read phases are measured separately. Internal journal append/fsync and OMS transitions are inside the oms_demo composite (W2A top level) and are not separately exposed by the public ControlCommand API; both W2_ORDER_PROCESSING and W2A open a fresh journal per batch (ORDERS_PER_JOURNAL=10) outside the timed block and measure RunDemoScenario. synchronous=FULL and safety checks are preserved.",
         })),
     }
 }
@@ -282,8 +282,9 @@ fn order_processing(dir: &Path) -> WorkloadReceipt {
 /// W2A: Public phase spans for order processing on a long-lived service.
 /// The top-level samples are the full validated demo order path, including the
 /// OMS transition, journal append/fsync; validation, risk-read and journal-read
-/// are measured separately in `phase_breakdown`. Per-batch journal rotation
-/// amortizes journal creation; synchronous=FULL and safety checks are preserved.
+/// are measured separately in `phase_breakdown`. Both W2 and W2A open each
+/// batch journal outside the timed block (ORDERS_PER_JOURNAL = 10);
+/// synchronous=FULL and safety checks are preserved.
 fn order_processing_cpu(dir: &Path) -> WorkloadReceipt {
     // W2A keeps a long-lived journal per batch and measures the public phases
     // separately. The top-level samples are the full validated demo order path
@@ -311,18 +312,20 @@ fn order_processing_cpu(dir: &Path) -> WorkloadReceipt {
             let response = service
                 .handle_command(ControlCommand::ReadRiskState, now_ms)
                 .expect("read risk state");
+            let elapsed = elapsed_us(start);
             let ControlResponse::RiskState(risk) = response else {
                 panic!("expected risk state");
             };
             assert!(!risk.live_trading_enabled);
-            risk_samples.push(elapsed_us(start));
+            risk_samples.push(elapsed);
 
             let start = Instant::now();
             let response = service
                 .handle_command(ControlCommand::RunDemoScenario, now_ms)
                 .expect("run synthetic order scenario");
+            let elapsed = elapsed_us(start);
             samples_push_check(&response);
-            samples.push(elapsed_us(start));
+            samples.push(elapsed);
 
             let start = Instant::now();
             let response = service
