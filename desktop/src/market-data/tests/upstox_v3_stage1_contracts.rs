@@ -1,7 +1,8 @@
 use market_data::{
-    BookSide, InstrumentId, MarketDataPort, PortEnvelope, PortError, SourceClass, SourceEvent,
-    UpstoxInstrumentKey, UpstoxNormalizedRecord, UpstoxV3Error, UpstoxV3FixtureAdapter,
-    UpstoxV3Mode, UPSTOX_V3_MAX_DEPTH_D30, UPSTOX_V3_MAX_DEPTH_FULL, UPSTOX_V3_MAX_FRAME_BYTES,
+    BookSide, InstrumentId, MarketDataConfig, MarketDataPort, Normalizer, PortEnvelope, PortError,
+    PortNormalizerBridge, SourceClass, SourceEvent, UpstoxInstrumentKey, UpstoxNormalizedRecord,
+    UpstoxV3Error, UpstoxV3FixtureAdapter, UpstoxV3Mode, UPSTOX_V3_MAX_DEPTH_D30,
+    UPSTOX_V3_MAX_DEPTH_FULL, UPSTOX_V3_MAX_FRAME_BYTES,
 };
 
 fn adapter(capacity: usize) -> UpstoxV3FixtureAdapter {
@@ -254,4 +255,106 @@ fn continuity_generation_reset_malformed_and_crossed_book_guards() {
             best_ask_paise: 104,
         })
     );
+}
+
+#[test]
+fn locked_book_backpressure_validation_serde_and_bridge_e2e() {
+    // UpstoxInstrumentKey custom Deserialize rejects invalid keys.
+    assert!(serde_json::from_str::<UpstoxInstrumentKey>(r#""BAD|KEY""#).is_err());
+    assert!(serde_json::from_str::<UpstoxInstrumentKey>(r#""NSE_EQ|RELIANCE""#).is_ok());
+
+    // u64::MAX sequence rejected to match Normalizer::apply_snapshot_inner.
+    let seq_max = format!(
+        r#"{{"feed_generation":1,"sequence":{},"frame_time_ms":1000,"feeds":{{"NSE_EQ|RELIANCE":{{"mode":"ltpc","payload":{{"ltp_paise":100,"ltt_ms":900,"ltq_shares":1,"cp_paise":99}}}}}}}}"#,
+        u64::MAX
+    );
+    assert_eq!(
+        UpstoxV3FixtureAdapter::parse_frame_json(&seq_max),
+        Err(UpstoxV3Error::InvalidSequence(u64::MAX))
+    );
+
+    // Unknown top-level field rejected by deny_unknown_fields.
+    let extra_field = r#"{"feed_generation":1,"sequence":1,"frame_time_ms":1000,"extra":true,"feeds":{"NSE_EQ|RELIANCE":{"mode":"ltpc","payload":{"ltp_paise":100,"ltt_ms":900,"ltq_shares":1,"cp_paise":99}}}}"#;
+    assert!(matches!(
+        UpstoxV3FixtureAdapter::parse_frame_json(extra_field),
+        Err(UpstoxV3Error::MalformedJson(_))
+    ));
+
+    let mut a = adapter(1);
+    a.subscribe(inst_id("NSE_EQ|RELIANCE")).unwrap();
+
+    // Locked book (bid == ask) rejected fail-closed.
+    let locked = r#"{"feed_generation":1,"sequence":1,"frame_time_ms":1000,"feeds":{"NSE_EQ|RELIANCE":{"mode":"full","payload":{"ltpc":{"ltp_paise":100,"ltt_ms":900,"ltq_shares":1,"cp_paise":99},"bids":[{"price_paise":100,"qty_shares":1}],"asks":[{"price_paise":100,"qty_shares":1}],"total_buy_qty":1,"total_sell_qty":1,"atp_paise":null,"volume_traded_today":null,"oi_shares":null}}}}"#;
+    assert_eq!(
+        a.ingest_frame_json(locked),
+        Err(UpstoxV3Error::CrossedDepthBook {
+            best_bid_paise: 100,
+            best_ask_paise: 100,
+        })
+    );
+
+    // Duplicate depth level (including qty_shares == 0) rejected.
+    let dup_zero = r#"{"feed_generation":1,"sequence":1,"frame_time_ms":1000,"feeds":{"NSE_EQ|RELIANCE":{"mode":"full","payload":{"ltpc":{"ltp_paise":100,"ltt_ms":900,"ltq_shares":1,"cp_paise":99},"bids":[{"price_paise":99,"qty_shares":0},{"price_paise":99,"qty_shares":2}],"asks":[],"total_buy_qty":2,"total_sell_qty":0,"atp_paise":null,"volume_traded_today":null,"oi_shares":null}}}}"#;
+    assert_eq!(
+        a.ingest_frame_json(dup_zero),
+        Err(UpstoxV3Error::DuplicateDepthLevel {
+            side: BookSide::Bid,
+            price_paise: 99,
+        })
+    );
+
+    // Ask-side FullD30 limit (> 30) and negative depth qty rejected.
+    let ask_31: Vec<String> = (0..(UPSTOX_V3_MAX_DEPTH_D30 + 1) as i64)
+        .map(|i| format!(r#"{{"price_paise":{},"qty_shares":1}}"#, 200 + i))
+        .collect();
+    let ask_too_deep = format!(
+        r#"{{"feed_generation":1,"sequence":1,"frame_time_ms":1000,"feeds":{{"NSE_EQ|RELIANCE":{{"mode":"full_d30","payload":{{"ltpc":{{"ltp_paise":100,"ltt_ms":900,"ltq_shares":1,"cp_paise":99}},"bids":[],"asks":[{}],"total_buy_qty":0,"total_sell_qty":31,"atp_paise":null,"volume_traded_today":null,"oi_shares":null}}}}}}}}"#,
+        ask_31.join(",")
+    );
+    assert_eq!(
+        a.ingest_frame_json(&ask_too_deep),
+        Err(UpstoxV3Error::DepthLimitExceeded {
+            mode: UpstoxV3Mode::FullD30,
+            side: BookSide::Ask,
+            count: 31,
+            limit: UPSTOX_V3_MAX_DEPTH_D30,
+        })
+    );
+    let neg_qty = r#"{"feed_generation":1,"sequence":1,"frame_time_ms":1000,"feeds":{"NSE_EQ|RELIANCE":{"mode":"full","payload":{"ltpc":{"ltp_paise":100,"ltt_ms":900,"ltq_shares":1,"cp_paise":99},"bids":[{"price_paise":99,"qty_shares":-1}],"asks":[],"total_buy_qty":0,"total_sell_qty":0,"atp_paise":null,"volume_traded_today":null,"oi_shares":null}}}}"#;
+    assert_eq!(
+        a.ingest_frame_json(neg_qty),
+        Err(UpstoxV3Error::InvalidDepthLevel {
+            side: BookSide::Bid,
+            price_paise: 99,
+            qty_shares: -1,
+        })
+    );
+
+    // Invalid LTPC/Greeks/summary fail closed.
+    let bad_ltpc = r#"{"feed_generation":1,"sequence":1,"frame_time_ms":1000,"feeds":{"NSE_EQ|RELIANCE":{"mode":"ltpc","payload":{"ltp_paise":0,"ltt_ms":900,"ltq_shares":1,"cp_paise":99}}}}"#;
+    assert!(matches!(a.ingest_frame_json(bad_ltpc), Err(UpstoxV3Error::InvalidLtpc(_))));
+    let bad_greeks = r#"{"feed_generation":1,"sequence":1,"frame_time_ms":1000,"feeds":{"NSE_FO|OPT":{"mode":"option_greeks","payload":{"ltpc":{"ltp_paise":100,"ltt_ms":900,"ltq_shares":1,"cp_paise":99},"delta_e6":0,"gamma_e6":0,"theta_e6":0,"vega_e6":0,"iv_bps":-1}}}}"#;
+    assert!(matches!(a.ingest_frame_json(bad_greeks), Err(UpstoxV3Error::InvalidGreeks(_))));
+    let bad_summary = r#"{"feed_generation":1,"sequence":1,"frame_time_ms":1000,"feeds":{"NSE_EQ|RELIANCE":{"mode":"full","payload":{"ltpc":{"ltp_paise":100,"ltt_ms":900,"ltq_shares":1,"cp_paise":99},"bids":[],"asks":[],"total_buy_qty":-1,"total_sell_qty":0,"atp_paise":null,"volume_traded_today":null,"oi_shares":null}}}}"#;
+    assert!(matches!(a.ingest_frame_json(bad_summary), Err(UpstoxV3Error::InvalidDepthSummary(_))));
+
+    // Happy-path Full (<= 5) fills capacity=1; second snapshot hits QueueFull without Malformed or sequence advance.
+    let full1 = r#"{"feed_generation":1,"sequence":1,"frame_time_ms":1000,"feeds":{"NSE_EQ|RELIANCE":{"mode":"full","payload":{"ltpc":{"ltp_paise":10000,"ltt_ms":900,"ltq_shares":1,"cp_paise":9950},"bids":[{"price_paise":9995,"qty_shares":10}],"asks":[{"price_paise":10005,"qty_shares":10}],"total_buy_qty":10,"total_sell_qty":10,"atp_paise":10000,"volume_traded_today":100,"oi_shares":null}}}}"#;
+    let full2 = r#"{"feed_generation":1,"sequence":2,"frame_time_ms":1100,"feeds":{"NSE_EQ|RELIANCE":{"mode":"full","payload":{"ltpc":{"ltp_paise":10010,"ltt_ms":1050,"ltq_shares":1,"cp_paise":9950},"bids":[{"price_paise":10000,"qty_shares":5}],"asks":[{"price_paise":10010,"qty_shares":5}],"total_buy_qty":5,"total_sell_qty":5,"atp_paise":10005,"volume_traded_today":105,"oi_shares":null}}}}"#;
+    assert!(a.ingest_frame_json(full1).is_ok());
+    assert_eq!(
+        a.ingest_or_record_malformed(full2, 1100),
+        Err(UpstoxV3Error::Port(PortError::QueueFull { capacity: 1 }))
+    );
+    assert_eq!(a.last_sequence(), 1);
+    assert_eq!(a.health().dropped_overflow, 0);
+    assert_eq!(a.health().queued, 1);
+
+    // End-to-end PortNormalizerBridge consumes the validated snapshot into a fresh RiskMarkSnapshot.
+    let mut bridge = PortNormalizerBridge::new(a, Normalizer::new(MarketDataConfig::default()));
+    let outcome = bridge.step(1050).expect("bridge step ok").expect("outcome");
+    assert!(outcome.usable_mark_available);
+    assert!(bridge
+        .risk_snapshot_at("upstox-v3-stream", "NSE_EQ:RELIANCE", 1050)
+        .is_some());
 }

@@ -56,8 +56,18 @@ impl UpstoxV3Mode {
 }
 
 /// Validated Upstox V3 instrument key (e.g., `NSE_EQ|INE002A01018`).
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub struct UpstoxInstrumentKey(String);
+
+impl<'de> Deserialize<'de> for UpstoxInstrumentKey {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Self::new(&raw).map_err(serde::de::Error::custom)
+    }
+}
 
 impl UpstoxInstrumentKey {
     pub fn new(raw: &str) -> Result<Self, UpstoxV3Error> {
@@ -372,8 +382,8 @@ impl UpstoxV3FixtureAdapter {
         if frame.feed_generation == 0 {
             return Err(UpstoxV3Error::InvalidFeedGeneration(0));
         }
-        if frame.sequence == 0 {
-            return Err(UpstoxV3Error::InvalidSequence(0));
+        if frame.sequence == 0 || frame.sequence == u64::MAX {
+            return Err(UpstoxV3Error::InvalidSequence(frame.sequence));
         }
         if frame.frame_time_ms == 0 {
             return Err(UpstoxV3Error::InvalidTimestamp(0));
@@ -497,7 +507,7 @@ impl UpstoxV3FixtureAdapter {
                     let best_ask =
                         validate_depth_side(mode, BookSide::Ask, &depth.asks, max_depth)?;
                     if let (Some(bid), Some(ask)) = (best_bid, best_ask) {
-                        if bid > ask {
+                        if bid >= ask {
                             return Err(UpstoxV3Error::CrossedDepthBook {
                                 best_bid_paise: bid,
                                 best_ask_paise: ask,
@@ -554,6 +564,7 @@ impl UpstoxV3FixtureAdapter {
     }
 
     /// Ingest a raw JSON frame and emit a `PortEnvelope::Malformed` envelope if validation fails.
+    /// Backpressure (`PortError::QueueFull`) is returned directly without pushing `Malformed`.
     pub fn ingest_or_record_malformed(
         &mut self,
         raw_json: &str,
@@ -562,11 +573,13 @@ impl UpstoxV3FixtureAdapter {
         match self.ingest_frame_json(raw_json) {
             Ok(records) => Ok(records),
             Err(err) => {
-                let _ = self.inner.push_envelope(PortEnvelope::Malformed {
-                    instrument_id: None,
-                    reason: err.to_string(),
-                    received_at_ms,
-                });
+                if !matches!(err, UpstoxV3Error::Port(PortError::QueueFull { .. })) {
+                    let _ = self.inner.push_envelope(PortEnvelope::Malformed {
+                        instrument_id: None,
+                        reason: err.to_string(),
+                        received_at_ms,
+                    });
+                }
                 Err(err)
             }
         }
