@@ -387,7 +387,7 @@ fn pt20_e2e_emergency_lock_blocks_qualified_entries_and_persists_across_restart(
         .unwrap();
     assert_eq!(out.orders_submitted, 0);
     assert_eq!(out.session_status, SessionStatus::Paused);
-    assert!(svc.emergency_locked());
+    assert!(svc.account_snapshot(FIXED_NOW_MS + 30).emergency_lock);
     assert_eq!(
         svc.account_snapshot(FIXED_NOW_MS + 30).positions.len(),
         before_positions.len()
@@ -398,7 +398,7 @@ fn pt20_e2e_emergency_lock_blocks_qualified_entries_and_persists_across_restart(
 
     // Restart preserves emergency lock latch and confirmed positions.
     let mut reopened = ControlService::open(config).unwrap();
-    assert!(reopened.emergency_locked());
+    assert!(reopened.account_snapshot(FIXED_NOW_MS + 50).emergency_lock);
     assert_eq!(
         reopened.account_snapshot(FIXED_NOW_MS + 50).positions.len(),
         before_positions.len()
@@ -412,7 +412,7 @@ fn pt20_e2e_emergency_lock_blocks_qualified_entries_and_persists_across_restart(
             FIXED_NOW_MS + 60,
         )
         .is_err());
-    assert!(reopened.emergency_locked());
+    assert!(reopened.account_snapshot(FIXED_NOW_MS + 60).emergency_lock);
 
     drop(reopened);
     let _ = std::fs::remove_dir_all(&dir);
