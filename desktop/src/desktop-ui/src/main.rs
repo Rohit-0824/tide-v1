@@ -1166,7 +1166,7 @@ impl eframe::App for DemoApp {
                             }
                         }
                         if let Some(err) = &self.qualification_error {
-                            ui.label(RichText::new(err).color(tokens.error));
+                            ui.label(egui::RichText::new(err).color(tokens.error));
                             if ui.button("Retry").clicked() {
                                 self.qualification_error = None;
                                 self.qualification_retries = 0;
@@ -1811,7 +1811,7 @@ fn export_audit_csv(
             .open(path)
         {
             Ok(mut file) => std::io::Write::write_all(&mut file, out.as_bytes()),
-            Err(e) => {
+            Err(_e) => {
                 return format!(
                     "Audit export refused: {} already exists. Enable overwrite or choose another file.",
                     path.display()
