@@ -612,6 +612,51 @@ fn pt20_autonomous_scheduler_filters_unqualified_abstains_on_stale_and_honors_em
 }
 
 #[test]
+fn pt20_autonomous_scheduler_checks_suspend_before_evaluating_fresh_data() {
+    let dir = make_test_dir("autonomous-suspend");
+    let capital = parse_virtual_capital("1000000.00").unwrap();
+    write_qualified_projection(&dir, "pt20.alpha", "1.0.0", TEST_CANDIDATE_SHA);
+    let mut svc = ControlService::open(make_config(&dir, capital)).unwrap();
+    svc.supervisor_tick(FIXED_NOW_MS - 20_000, 0, &|| true, &[])
+        .unwrap();
+    let generation = start_ready_feed(&mut svc, FIXED_NOW_MS);
+    svc.supervisor_start(FIXED_NOW_MS, &|| true, true).unwrap();
+    let signal = qualified_signal("pt20.alpha", "1.0.0", "wake", 1);
+    let mut evaluator = TestEvaluator {
+        identity: signal.identity.clone(),
+        decision: Some(PaperStrategyDecision::Signal(signal)),
+        calls: 0,
+    };
+
+    let report = svc
+        .autonomous_paper_tick(
+            FIXED_NOW_MS + 20,
+            0,
+            &|| true,
+            "TCS",
+            &mut [&mut evaluator],
+        )
+        .unwrap();
+
+    assert_eq!(
+        report.tick_outcome.feed_status,
+        FeedStatus::BookReady { generation }
+    );
+    assert_eq!(report.tick_outcome.session_status, SessionStatus::Paused);
+    assert!(report.tick_outcome.auto_paused);
+    assert_eq!(report.evaluated_count, 0);
+    assert_eq!(evaluator.calls, 0);
+    assert_eq!(report.signals_emitted, 0);
+    assert!(report.abstentions.contains(&(
+        "pt20.alpha".into(),
+        StrategyAbstentionReason::ReauthRequired,
+    )));
+    assert!(svc.order_manager().orders_sorted().is_empty());
+    drop(svc);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn pt20_unverified_statutory_fee_registry_fails_closed_never_zero() {
     let registry = ChargeRuleRegistry::new();
     let res = registry.evaluate_single(&ChargeQuery {

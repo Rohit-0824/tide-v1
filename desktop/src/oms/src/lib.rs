@@ -1482,6 +1482,7 @@ impl OrderManager {
             fee: Money,
             cash_delta: Money,
             realized_pnl_delta: Money,
+            risk_position: Option<risk_engine::Position>,
             fill: FillRecord,
             ledger: LedgerEntry,
             order_update: OrderStateUpdate,
@@ -1651,6 +1652,9 @@ impl OrderManager {
                 fee: effects.fee,
                 cash_delta: effects.cash_delta,
                 realized_pnl_delta: effects.realized_pnl_delta,
+                risk_position: preview_ledger
+                    .position(input.symbol)
+                    .map(|position| risk_position_from_snapshot(&position)),
                 fill: fill_rec,
                 ledger: ledger_rec,
                 order_update: upd,
@@ -1706,7 +1710,8 @@ impl OrderManager {
             .insert((input.run_id, input.cohort_seq), cohort_record);
 
         let mut filled_order_ids = Vec::with_capacity(staged.len());
-        for s in &staged {
+        let fills_committed = staged.len();
+        for s in staged {
             filled_order_ids.push(s.order_id);
             if s.side == Side::Buy && s.release.0 > 0 {
                 if let Err(error) = self.risk_engine.release_reservation(s.release) {
@@ -1716,16 +1721,13 @@ impl OrderManager {
                     return Err(OmsError::RiskEngine(error));
                 }
             }
-            let risk_pos = self
-                .ledger
-                .position(input.symbol)
-                .map(|p| risk_position_from_snapshot(&p));
+            // Cash and position must describe the same committed fill prefix.
             if let Err(error) = self.risk_engine.apply_ledger_fill(
                 input.symbol,
                 s.fee,
                 s.cash_delta,
                 s.realized_pnl_delta,
-                risk_pos,
+                s.risk_position,
             ) {
                 self.recovery_blocked = true;
                 self.recovery_error =
@@ -1738,7 +1740,7 @@ impl OrderManager {
             run_id: input.run_id,
             cohort_seq: input.cohort_seq,
             already_committed: false,
-            fills_committed: staged.len(),
+            fills_committed,
             filled_order_ids,
         })
     }
@@ -6668,7 +6670,27 @@ mod tests {
         assert_eq!(oms.get_order(id3).unwrap().filled_qty, Qty(0));
         assert_eq!(oms.ledger().position("RELIANCE").unwrap().quantity, Qty(7));
         assert_eq!(oms.max_matcher_run_id(), 1);
+        // Each buy converts cash into cost basis, including its fee.
+        assert_eq!(
+            oms.risk_engine().get_session_state().max_cost_basis_equity,
+            START
+        );
         drop(oms);
+        let recovered = OrderManager::new_with_account(
+            ledger_config(),
+            Some(path.clone()),
+            201,
+            6101,
+            START,
+            200_000_000,
+        )
+        .unwrap();
+        assert!(!recovered.is_recovery_blocked());
+        assert_eq!(
+            recovered.risk_engine().get_session_state().max_cost_basis_equity,
+            START
+        );
+        drop(recovered);
         cleanup_journal(&path);
     }
 
