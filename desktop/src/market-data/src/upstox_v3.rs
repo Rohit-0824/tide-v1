@@ -36,7 +36,7 @@ const ALLOWED_KEY_PREFIXES: &[&str] = &[
 ];
 
 /// Upstox Market Data Feed V3 subscription/payload modes.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UpstoxV3Mode {
     Ltpc,
@@ -1164,6 +1164,10 @@ impl UpstoxV3MarketSessionState {
         if generation <= self.generation {
             return; // generation must advance monotonically
         }
+        // NeedsOperator is a locked state: authorization does NOT clear it.
+        if self.status == UpstoxV3SessionStatus::NeedsOperator {
+            return; // operator must explicitly authorize recovery
+        }
         self.generation = generation;
         self.status = UpstoxV3SessionStatus::Authorizing;
     }
@@ -1178,8 +1182,19 @@ impl UpstoxV3MarketSessionState {
         if generation <= self.generation {
             return; // generation must advance monotonically
         }
+        // Reject now_ms regression without mutating state.
+        if let Some(last_now) = self.last_now_ms {
+            if now_ms < last_now {
+                return; // now_ms must not regress
+            }
+        }
+        // NeedsOperator is a locked state: reconnect does NOT clear it.
+        if self.status == UpstoxV3SessionStatus::NeedsOperator {
+            return; // operator must explicitly authorize recovery
+        }
         self.generation = generation;
-        self.last_good_tick_ms = Some(now_ms);
+        // Do NOT overwrite last_good_tick_ms with now_ms: keep the real
+        // last good tick so valid ticks within max_drift_ms are accepted.
         self.last_now_ms = Some(now_ms);
         self.status = UpstoxV3SessionStatus::Streaming;
     }

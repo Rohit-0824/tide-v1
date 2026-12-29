@@ -592,12 +592,35 @@ fn session_state_reset_after_reconnect() {
     state
         .observe_tick(1_000, 1_000)
         .expect("first tick must pass");
-    state.require_operator();
-    assert_eq!(state.status(), UpstoxV3SessionStatus::NeedsOperator);
     state.reset_after_reconnect(3, 10_000);
     assert_eq!(state.status(), UpstoxV3SessionStatus::Streaming);
     assert_eq!(state.generation(), 3);
-    assert_eq!(state.last_good_tick_ms(), Some(10_000));
+    assert_eq!(state.last_good_tick_ms(), Some(1_000));
+}
+
+#[test]
+fn session_state_reset_after_reconnect_needs_operator_stays_locked() {
+    let mut state = market_data::UpstoxV3MarketSessionState::new(1);
+    state
+        .observe_tick(1_000, 1_000)
+        .expect("first tick must pass");
+    state.require_operator();
+    assert_eq!(state.status(), UpstoxV3SessionStatus::NeedsOperator);
+    state.reset_after_reconnect(3, 10_000);
+    assert_eq!(state.status(), UpstoxV3SessionStatus::NeedsOperator);
+    assert_eq!(state.generation(), 1);
+}
+
+#[test]
+fn session_state_reset_after_reconnect_now_ms_regression() {
+    let mut state = market_data::UpstoxV3MarketSessionState::new(1);
+    state
+        .observe_tick(1_000, 5_000)
+        .expect("first tick must pass");
+    state.reset_after_reconnect(3, 10_000);
+    assert_eq!(state.generation(), 3);
+    state.reset_after_reconnect(5, 8_000);
+    assert_eq!(state.generation(), 3);
 }
 
 // ============================================================================
