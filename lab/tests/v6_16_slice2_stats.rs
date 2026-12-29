@@ -406,6 +406,11 @@ fn min_trl_and_min_btl_are_distinct_and_exact() {
         MetricOutcome::Available(v) => assert_rel(v, 2.0 * 100.0_f64.ln(), 1e-13, "min_btl_100"),
         other => panic!("expected Available, got {other:?}"),
     }
+    // Regression: N=2, target=1e155 must not overflow intermediate (target*target).
+    match min_btl(2, 1e155).unwrap() {
+        MetricOutcome::Available(v) => assert_rel(v, 1.3862943611198906188344642429163531361510002687205e-310, 1e-300, "min_btl_overflow_regression"),
+        other => panic!("expected Available, got {other:?}"),
+    }
     assert_eq!(
         min_btl(1, 1.0).unwrap(),
         MetricOutcome::Unavailable(UnavailableReason::InsufficientObservations {
