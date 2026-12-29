@@ -487,6 +487,11 @@ impl DemoApp {
                     self.session_awaiting = None;
                     self.session_result = Some(format!("Command rejected: {message}"));
                 }
+                if self.qualification_awaiting.map_or(false, |(aid, _)| aid == id) {
+                    self.qualification_awaiting = None;
+                    self.qualification_error = Some(message);
+                    self.qualification_retries = 0;
+                }
                 if let Some((aid, order_id, _)) = self.cancel_awaiting {
                     if aid == id {
                         self.cancel_awaiting = None;
@@ -627,17 +632,19 @@ impl DemoApp {
         // Qualification read timeout: bounded automatic retry, then a controlled
         // error. Only one request is in flight; a late reply no longer matches
         // the sent id and is discarded.
-        if let Some((_, sent_at)) = self.qualification_awaiting {
-            if sent_at.elapsed() >= COMMAND_AWAIT_TIMEOUT {
-                if self.qualification_retries < MAX_QUALIFICATION_RETRIES {
-                    self.qualification_retries += 1;
-                    if let Some(id) = self.bridge.send_request(BridgeRequest::ReadQualificationStatus) {
-                        self.qualification_awaiting = Some((id, Instant::now()));
+        if matches!(self.view, View::Qualification) {
+            if let Some((_, sent_at)) = self.qualification_awaiting {
+                if sent_at.elapsed() >= COMMAND_AWAIT_TIMEOUT {
+                    if self.qualification_retries < MAX_QUALIFICATION_RETRIES {
+                        if let Some(id) = self.bridge.send_request(BridgeRequest::ReadQualificationStatus) {
+                            self.qualification_awaiting = Some((id, Instant::now()));
+                            self.qualification_retries += 1;
+                        }
+                    } else {
+                        self.qualification_awaiting = None;
+                        self.qualification_error = Some("Qualification status did not respond after retries.".to_string());
+                        self.qualification_retries = MAX_QUALIFICATION_RETRIES;
                     }
-                } else {
-                    self.qualification_awaiting = None;
-                    self.qualification_error = Some("Qualification status did not respond after retries.".to_string());
-                    self.qualification_retries = MAX_QUALIFICATION_RETRIES;
                 }
             }
         }
@@ -795,6 +802,10 @@ impl DemoApp {
         self.risk_generation = None;
         self.history_generation = None;
         self.audit_generation = None;
+        self.qualification = None;
+        self.qualification_awaiting = None;
+        self.qualification_error = None;
+        self.qualification_retries = 0;
         self.last_snapshot_generation = 0;
         self.order_filter = OrderFilter::All;
         self.selected_order = None;
@@ -1144,6 +1155,11 @@ impl eframe::App for DemoApp {
                         }
                         if let Some(err) = &self.qualification_error {
                             ui.label(RichText::new(err).color(tokens.error));
+                            if ui.button("Retry").clicked() {
+                                self.qualification_error = None;
+                                self.qualification_retries = 0;
+                                self.qualification_awaiting = None;
+                            }
                         }
                         render_qualification(ui, tokens, self.qualification.as_ref())
                     }

@@ -174,6 +174,8 @@ class QualificationProjectionPublisherTests(unittest.TestCase):
                         "failed_checks": [],
                     },
                 ],
+                eligible_dataset_available=True,
+                independent_review_complete=True,
             )
 
             self.assertEqual(projection["qualification_status"], "INVALID_EXPERIMENT")
@@ -206,7 +208,7 @@ class QualificationProjectionPublisherTests(unittest.TestCase):
                 _make_experiment(registry, "e1", "INSUFFICIENT_EVIDENCE"),
             ]
 
-            projection = qproj.build_projection(registry, outcomes=outcomes)
+            projection = qproj.build_projection(registry, outcomes=outcomes, eligible_dataset_available=True, independent_review_complete=True)
 
             self.assertNotEqual(projection["qualification_status"], "QUALIFIED")
             self.assertEqual(projection["qualification_status"], "INSUFFICIENT_EVIDENCE")
@@ -229,6 +231,8 @@ class QualificationProjectionPublisherTests(unittest.TestCase):
                 out,
                 publication_path=publication,
                 outcomes=[outcome],
+                eligible_dataset_available=True,
+                independent_review_complete=True,
             )
             self.assertEqual(first["status"], "OK")
             self.assertEqual(_read(out)["qualification_status"], "QUALIFIED")
@@ -266,12 +270,16 @@ class QualificationProjectionPublisherTests(unittest.TestCase):
                 out,
                 publication_path=publication,
                 outcomes=[outcome],
+                eligible_dataset_available=True,
+                independent_review_complete=True,
             )
             second = qproj.publish_projection(
                 registry,
                 out,
                 publication_path=publication,
                 outcomes=[outcome],
+                eligible_dataset_available=True,
+                independent_review_complete=True,
             )
 
             self.assertEqual(first["status"], "OK")

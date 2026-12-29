@@ -901,6 +901,48 @@ struct QualificationPublicationFile {
     status: String,
 }
 
+/// Fail-closed bounded projection reader: rejects symlinks, requires a
+/// regular file, bounds size (limit+1), and distinguishes ErrorKind::NotFound
+/// from other I/O errors.
+const MAX_PROJECTION_BYTES: u64 = 16 * 1024 * 1024;
+
+fn read_bounded_projection_file(path: &Path, limit: u64) -> Result<String, String> {
+    if path.is_symlink() {
+        return Err(format!("projection path is a symlink; refusing {}", path.display()));
+    }
+    let metadata = match fs::metadata(path) {
+        Ok(m) => m,
+        Err(e) => {
+            return if e.kind() == std::io::ErrorKind::NotFound {
+                Err(format!("projection file not found: {}", path.display()))
+            } else {
+                Err(format!("projection I/O error: {e}"))
+            };
+        }
+    };
+    if !metadata.file_type().is_file() {
+        return Err(format!("projection path is not a regular file: {}", path.display()));
+    }
+    if metadata.len() > limit {
+        return Err(format!(
+            "projection file exceeds size bound ({} bytes): {}",
+            limit,
+            path.display()
+        ));
+    }
+    match fs::read_to_string(path) {
+        Ok(content) => Ok(content),
+        Err(e) => Err(format!("projection read error: {e}")),
+    }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    format!("{:x}", hasher.finalize())
+}
+
 /// A projection is authoritative only when the publisher recorded an OK
 /// publication. A missing sidecar is allowed for non-QUALIFIED legacy views
 /// but never for QUALIFIED: fail closed rather than show a stale qualification.
@@ -909,16 +951,18 @@ fn qualification_publication_block_reason(
     view: &QualificationStatusView,
 ) -> Option<String> {
     let publication_path = manifest_path.with_file_name("qualification_projection_publication.json");
-    let content = match fs::read_to_string(&publication_path) {
-        Ok(content) => content,
-        Err(_) => {
-            return if view.qualification_status == "QUALIFIED" {
+    let content = match read_bounded_projection_file(&publication_path, MAX_PROJECTION_BYTES) {
+        Ok(c) => c,
+        Err(e) => {
+            return if e.starts_with("projection file not found") && view.qualification_status == "QUALIFIED" {
                 Some(
                     "qualification publication record missing; refusing to trust a QUALIFIED projection"
                         .to_string(),
                 )
-            } else {
+            } else if e.starts_with("projection file not found") {
                 None
+            } else {
+                Some(format!("qualification publication unavailable: {e}"))
             };
         }
     };
@@ -953,8 +997,10 @@ fn parse_qualification_projection(content: &str) -> Result<QualificationStatusVi
     let mut any_insufficient = false;
     let mut any_rejected = false;
     let mut any_qualified = false;
+    let projection_simulation_only = file.simulation_only.unwrap_or(false);
     for pe in &file.experiments {
-        let identity_resolved = pe.identity_resolved.unwrap_or(true);
+        let identity_resolved = pe.identity_resolved.unwrap_or(false);
+        let experiment_simulation_only = pe.simulation_only.unwrap_or(false);
         let mut failed = pe.failed_checks.clone();
         let mut reason = pe.reason.clone().unwrap_or_default();
         let mut effective = pe.outcome.clone();
@@ -962,6 +1008,18 @@ fn parse_qualification_projection(content: &str) -> Result<QualificationStatusVi
             effective = "INVALID_EXPERIMENT".to_string();
             failed.push("identity_unresolved".to_string());
             reason = "Qualified claim without resolved experiment identity; invalidated.".to_string();
+            any_invalid = true;
+        }
+        if !experiment_simulation_only {
+            effective = "INVALID_EXPERIMENT".to_string();
+            failed.push("simulation_only_not_true".to_string());
+            reason = "Experiment is not simulation-only; invalidated.".to_string();
+            any_invalid = true;
+        }
+        if !projection_simulation_only {
+            effective = "INVALID_EXPERIMENT".to_string();
+            failed.push("projection_simulation_only_not_true".to_string());
+            reason = "Projection is not simulation-only; invalidated.".to_string();
             any_invalid = true;
         }
         match effective.as_str() {
@@ -990,7 +1048,7 @@ fn parse_qualification_projection(content: &str) -> Result<QualificationStatusVi
             trial_count: pe.trial_count.unwrap_or(0),
             cost_assumptions: pe.cost_assumptions.clone(),
             identity_resolved,
-            simulation_only: pe.simulation_only.unwrap_or(true),
+            simulation_only: experiment_simulation_only,
             // A projection is descriptive only; it can never authorize live
             // trading or mutate OMS/risk, regardless of its claims.
             authorizes_live_trading: false,
@@ -1029,7 +1087,7 @@ fn parse_qualification_projection(content: &str) -> Result<QualificationStatusVi
         eligible_dataset_available: file.eligible_dataset_available.unwrap_or(false),
         independent_review_complete: file.independent_review_complete.unwrap_or(false),
         reason,
-        simulation_only: file.simulation_only.unwrap_or(true),
+        simulation_only: projection_simulation_only,
         authorizes_live_trading: false, // a projection never authorizes live trading
         mutates_oms_or_risk: false,
         manifest_load_error: None,
@@ -3098,8 +3156,67 @@ impl ControlService {
     /// EMPTY/MALFORMED_SCHEMA, never QUALIFIED.
     fn qualification_status_view(&self) -> QualificationStatusView {
         let manifest_path = Path::new(&self.config.data_dir).join("qualification_status.json");
-        match fs::read_to_string(&manifest_path) {
-            Ok(content) => match parse_qualification_projection(&content) {
+        let content = match read_bounded_projection_file(&manifest_path, MAX_PROJECTION_BYTES) {
+            Ok(c) => c,
+            Err(e) => {
+                if e.starts_with("projection file not found") {
+                    return QualificationStatusView {
+                        schema_version: "v1".to_string(),
+                        state: "EMPTY".to_string(),
+                        qualification_status: "UNQUALIFIED".to_string(),
+                        qualified_strategy_count: 0,
+                        registered_strategy_count: 0,
+                        eligible_dataset_available: false,
+                        independent_review_complete: false,
+                        reason: "No eligible real NSE dataset is loaded; qualification requires eligible data plus independent review."
+                            .to_string(),
+                        simulation_only: true,
+                        authorizes_live_trading: false,
+                        mutates_oms_or_risk: false,
+                        manifest_load_error: None,
+                        experiments: Vec::new(),
+                    };
+                }
+                return QualificationStatusView {
+                    schema_version: "v1".to_string(),
+                    state: "MALFORMED_SCHEMA".to_string(),
+                    qualification_status: "MALFORMED_SCHEMA".to_string(),
+                    qualified_strategy_count: 0,
+                    registered_strategy_count: 0,
+                    eligible_dataset_available: false,
+                    independent_review_complete: false,
+                    reason: e.clone(),
+                    simulation_only: true,
+                    authorizes_live_trading: false,
+                    mutates_oms_or_risk: false,
+                    manifest_load_error: Some(e),
+                    experiments: Vec::new(),
+                };
+            }
+        };
+        // projection_sha256 sidecar verification: fail closed on digest mismatch.
+        let sidecar_path = manifest_path.with_extension("sha256");
+        if let Ok(expected) = fs::read_to_string(&sidecar_path) {
+            let expected = expected.trim();
+            if !expected.is_empty() && expected != sha256_hex(content.as_bytes()) {
+                return QualificationStatusView {
+                    schema_version: "v1".to_string(),
+                    state: "MALFORMED_SCHEMA".to_string(),
+                    qualification_status: "MALFORMED_SCHEMA".to_string(),
+                    qualified_strategy_count: 0,
+                    registered_strategy_count: 0,
+                    eligible_dataset_available: false,
+                    independent_review_complete: false,
+                    reason: "qualification projection sha256 sidecar digest mismatch; refusing to trust projection".to_string(),
+                    simulation_only: true,
+                    authorizes_live_trading: false,
+                    mutates_oms_or_risk: false,
+                    manifest_load_error: Some("digest mismatch".to_string()),
+                    experiments: Vec::new(),
+                };
+            }
+        }
+        match parse_qualification_projection(&content) {
                 Ok(mut view) => {
                     if let Some(reason) =
                         qualification_publication_block_reason(Path::new(&manifest_path), &view)
@@ -3127,26 +3244,8 @@ impl ControlService {
                     manifest_load_error: Some(err),
                     experiments: Vec::new(),
                 },
-            },
-            Err(_) => QualificationStatusView {
-                // Missing/unreadable projection: honest EMPTY/UNQUALIFIED.
-                schema_version: "v1".to_string(),
-                state: "EMPTY".to_string(),
-                qualification_status: "UNQUALIFIED".to_string(),
-                qualified_strategy_count: 0,
-                registered_strategy_count: 0,
-                eligible_dataset_available: false,
-                independent_review_complete: false,
-                reason: "No eligible real NSE dataset is loaded; qualification requires eligible data plus independent review."
-                    .to_string(),
-                simulation_only: true,
-                authorizes_live_trading: false,
-                mutates_oms_or_risk: false,
-                manifest_load_error: None,
-                experiments: Vec::new(),
-            },
+            }
         }
-    }
 
     fn validate_configuration(&self, proposed: &Option<AppConfig>) -> ConfigurationValidationView {
         let mut errors = Vec::new();

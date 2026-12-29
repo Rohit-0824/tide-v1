@@ -58,6 +58,7 @@ PUBLICATION_FILENAME = "qualification_projection_publication.json"
 PREVIOUS_SUFFIX = ".previous"
 
 _MAX_ATTEMPT_BYTES = 16 * 1024 * 1024
+_MAX_ATTEMPT_COUNT = 2000
 _MAX_MANIFEST_BYTES = 1024 * 1024
 _MAX_RESULT_BYTES = 16 * 1024 * 1024
 
@@ -66,9 +67,9 @@ def _utc_now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
-def _read_json_bounded(path: Path, limit: int) -> dict[str, Any] | None:
+def _read_json_bounded(path: Path, limit: int) -> Any | None:
     try:
-        if not path.is_file():
+        if not path.is_file() or path.is_symlink():
             return None
         if path.stat().st_size > limit:
             return None
@@ -79,7 +80,7 @@ def _read_json_bounded(path: Path, limit: int) -> dict[str, Any] | None:
         value = json.loads(raw, parse_constant=_reject_constant)
     except (json.JSONDecodeError, ValueError):
         return None
-    return value if isinstance(value, dict) else None
+    return value if isinstance(value, (dict, list)) else None
 
 
 def _reject_constant(token: str) -> None:
@@ -91,16 +92,39 @@ def _iter_attempt_dirs(registry_root: Path) -> Iterable[Path]:
         entries = sorted(registry_root.iterdir())
     except OSError:
         return
+    yielded = 0
     for entry in entries:
-        if entry.is_dir() and (entry / "manifest.json").is_file():
-            yield entry
+        if yielded >= _MAX_ATTEMPT_COUNT:
+            break
+        try:
+            if entry.is_symlink():
+                continue
+            if entry.is_dir() and (entry / "manifest.json").is_file():
+                yield entry
+                yielded += 1
+        except OSError:
+            continue
 
 
 def _load_attempt(attempt_dir: Path) -> dict[str, Any] | None:
     manifest = _read_json_bounded(attempt_dir / "manifest.json", _MAX_MANIFEST_BYTES)
-    if manifest is None:
+    if not isinstance(manifest, dict):
         return None
     result = _read_json_bounded(attempt_dir / "result.json", _MAX_RESULT_BYTES)
+    if result is not None and not isinstance(result, dict):
+        return None
+    experiment_id = manifest.get("experiment_id")
+    attempt_id = manifest.get("attempt_id")
+    logical_trial_id = manifest.get("logical_trial_id")
+    candidate_sha = manifest.get("candidate_sha256")
+    if not (isinstance(experiment_id, str) and experiment_id):
+        return None
+    if not (isinstance(attempt_id, str) and attempt_id):
+        return None
+    if not (isinstance(logical_trial_id, str) and logical_trial_id):
+        return None
+    if not (isinstance(candidate_sha, str) and candidate_sha):
+        return None
     return {"manifest": manifest, "result": result}
 
 
@@ -150,13 +174,23 @@ def _net_p(node: Any) -> int | None:
 def _validate_identity(
     experiment_id: str,
     manifest: Mapping[str, Any] | None,
+    outcome: Mapping[str, Any] | None = None,
 ) -> bool:
-    if not experiment_id:
+    if not experiment_id or not isinstance(manifest, Mapping):
         return False
-    if not isinstance(manifest, dict):
+    if manifest.get("experiment_id") != experiment_id:
         return False
-    manifest_experiment = manifest.get("experiment_id")
-    return manifest_experiment == experiment_id
+    if outcome is not None:
+        outcome_attempt = outcome.get("attempt_id")
+        if isinstance(outcome_attempt, str) and outcome_attempt and manifest.get("attempt_id") != outcome_attempt:
+            return False
+        outcome_logical = outcome.get("logical_trial_id")
+        if isinstance(outcome_logical, str) and outcome_logical and manifest.get("logical_trial_id") != outcome_logical:
+            return False
+        outcome_candidate = outcome.get("candidate_sha256")
+        if isinstance(outcome_candidate, str) and outcome_candidate and manifest.get("candidate_sha256") != outcome_candidate:
+            return False
+    return True
 
 
 def _classify_outcome(raw: Any) -> str:
@@ -182,24 +216,28 @@ def build_projection(
     INSUFFICIENT_EVIDENCE (a COMPLETED result is not treated as QUALIFIED).
     """
     registry_root = Path(registry_root)
-    attempts: dict[str, dict[str, Any]] = {}
+    attempts: dict[tuple[str, str], dict[str, Any]] = {}
+    experiments: dict[str, dict[str, Any]] = {}
     for attempt_dir in _iter_attempt_dirs(registry_root):
         loaded = _load_attempt(attempt_dir)
         if loaded is None:
             continue
         manifest = loaded["manifest"]
         experiment_id = manifest.get("experiment_id")
-        if isinstance(experiment_id, str) and experiment_id:
-            attempts[experiment_id] = loaded
+        attempt_id = manifest.get("attempt_id")
+        if isinstance(experiment_id, str) and experiment_id and isinstance(attempt_id, str) and attempt_id:
+            attempts[(experiment_id, attempt_id)] = loaded
+            experiments.setdefault(experiment_id, loaded)
 
     records: list[dict[str, Any]] = []
     used_attempt_ids: set[str] = set()
 
     if outcomes is None:
-        # Registry-only fallback: fine-grained outcomes unavailable. A COMPLETED
-        # result is not evidence of qualification, so every experiment is
-        # INSUFFICIENT_EVIDENCE and none is counted as qualified.
-        for experiment_id, loaded in attempts.items():
+        seen: set[str] = set()
+        for (experiment_id, _attempt_id), loaded in attempts.items():
+            if experiment_id in seen:
+                continue
+            seen.add(experiment_id)
             manifest = loaded["manifest"]
             result = loaded["result"]
             records.append(
@@ -213,68 +251,68 @@ def build_projection(
                     outcome="INSUFFICIENT_EVIDENCE",
                     failed_checks=["registry_only_outcome_unavailable"],
                     reason=(
-                        "Registry-only projection: fine-grained qualification outcome unavailable; not qualified."
+                        "Registry-only projection: authoritative qualification "
+                        "outcome unavailable; not treated as qualified."
                     ),
                     result=result,
-                    trial_count=_trial_count(manifest),
-                    identity_resolved=True,
-                )
-            )
-        # Fallback cannot express INSUFFICIENT/INVALID per experiment; with all
-        # records insufficient the overall is INSUFFICIENT_EVIDENCE.
-        overall = _overall_from_records(records, eligible_dataset_available, independent_review_complete)
-        if overall == OVERALL_QUALIFIED and not _has_outcome_detail(records):
-            overall = OVERALL_INSUFFICIENT
-        return _assemble(records, overall, eligible_dataset_available, independent_review_complete, registry_root)
-
-    # Authoritative outcomes path: join checkpoint outcomes with registry attempts.
-    for outcome in outcomes:
-        if not isinstance(outcome, Mapping):
-            continue
-        experiment_id = str(outcome.get("experiment_id") or "")
-        attempt_id = str(outcome.get("attempt_id") or "")
-        loaded = attempts.get(experiment_id)
-        manifest = loaded["manifest"] if loaded else None
-        result = loaded["result"] if loaded else None
-        identity_resolved = _validate_identity(experiment_id, manifest)
-        if not identity_resolved:
-            # Wrong/missing experiment identity -> INVALID_EXPERIMENT, never QUALIFIED.
-            records.append(
-                _make_record(
-                    experiment_id=experiment_id,
-                    attempt_id=attempt_id,
-                    logical_trial_id=str(outcome.get("logical_trial_id", "")),
-                    identity={},
-                    candidate_sha256=outcome.get("candidate_sha256"),
-                    stage=None,
-                    outcome="INVALID_EXPERIMENT",
-                    failed_checks=["experiment_identity_not_in_registry"],
-                    reason="Outcome references an experiment not present in the authoritative registry with a matching manifest.",
-                    result=None,
                     trial_count=0,
                     identity_resolved=False,
                 )
             )
-            continue
-        raw_outcome = outcome.get("qualification_outcome")
-        outcome_kind = _classify_outcome(raw_outcome)
-        records.append(
-            _make_record(
-                experiment_id=experiment_id,
-                attempt_id=attempt_id or str(manifest.get("attempt_id", "")),
-                logical_trial_id=str(outcome.get("logical_trial_id", "")),
-                identity=_identity_of(manifest) if manifest else {},
-                candidate_sha256=manifest.get("candidate_sha256") if manifest else None,
-                stage=manifest.get("stage") if manifest else None,
-                outcome=outcome_kind,
-                failed_checks=list(outcome.get("failed_checks") or []),
-                reason=_outcome_reason(outcome_kind, outcome),
-                result=result,
-                trial_count=_trial_count(manifest) if manifest else 0,
-                identity_resolved=True,
+            used_attempt_ids.add(str(manifest.get("attempt_id", "")))
+
+    else:
+        for outcome in outcomes:
+            experiment_id = str(outcome.get("experiment_id", ""))
+            attempt_id = str(outcome.get("attempt_id", ""))
+            if not experiment_id:
+                continue
+            loaded = attempts.get((experiment_id, attempt_id)) if attempt_id else None
+            if loaded is None and not attempt_id:
+                loaded = experiments.get(experiment_id)
+            manifest = loaded["manifest"] if loaded is not None else None
+            result = loaded["result"] if loaded is not None else None
+            identity_resolved = _validate_identity(experiment_id, manifest, outcome)
+            if identity_resolved and not isinstance(result, dict):
+                identity_resolved = False
+            raw_outcome = outcome.get("qualification_outcome")
+            outcome_kind = _classify_outcome(raw_outcome)
+            failed_checks = list(outcome.get("failed_checks") or [])
+            reason = str(outcome.get("reason", ""))
+            if not identity_resolved:
+                outcome_kind = "INVALID_EXPERIMENT"
+                if "identity_unresolved" not in failed_checks:
+                    failed_checks.append("identity_unresolved")
+                reason = "Qualified claim without resolved experiment identity; invalidated."
+            if outcome_kind == "QUALIFIED" and (not eligible_dataset_available or not independent_review_complete):
+                outcome_kind = "INSUFFICIENT_EVIDENCE"
+                if not eligible_dataset_available and "eligible_dataset_unavailable" not in failed_checks:
+                    failed_checks.append("eligible_dataset_unavailable")
+                if not independent_review_complete and "independent_review_incomplete" not in failed_checks:
+                    failed_checks.append("independent_review_incomplete")
+                reason = "Eligible dataset or independent review unavailable; not qualified."
+            if outcome_kind == "QUALIFIED" and not isinstance(result, dict):
+                outcome_kind = "INVALID_EXPERIMENT"
+                if "result_missing_or_corrupt" not in failed_checks:
+                    failed_checks.append("result_missing_or_corrupt")
+                reason = "Qualified claim without result evidence; invalidated."
+            records.append(
+                _make_record(
+                    experiment_id=experiment_id,
+                    attempt_id=attempt_id or str((manifest or {}).get("attempt_id", "")),
+                    logical_trial_id=str(outcome.get("logical_trial_id") or (manifest or {}).get("logical_trial_id", "")),
+                    identity=_identity_of(manifest) if isinstance(manifest, Mapping) else {},
+                    candidate_sha256=outcome.get("candidate_sha256") or (manifest or {}).get("candidate_sha256"),
+                    stage=outcome.get("stage") or (manifest or {}).get("stage"),
+                    outcome=outcome_kind,
+                    failed_checks=failed_checks,
+                    reason=reason,
+                    result=result,
+                    trial_count=outcome.get("trial_count") if outcome.get("trial_count") is not None else 0,
+                    identity_resolved=identity_resolved,
+                )
             )
-        )
-        used_attempt_ids.add(attempt_id or str(manifest.get("attempt_id", "")))
+            used_attempt_ids.add(attempt_id)
 
     overall = _overall_from_records(records, eligible_dataset_available, independent_review_complete)
     return _assemble(records, overall, eligible_dataset_available, independent_review_complete, registry_root)
@@ -521,7 +559,7 @@ def _write_publication(
             _write_json_atomic(path, record)
         except OSError as exc:
             errors.append(f"{path}: {exc}")
-    if errors and len(errors) == len(targets):
+    if errors:
         raise OSError("; ".join(errors))
     return dict(record)
 

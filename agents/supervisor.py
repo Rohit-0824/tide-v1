@@ -1300,7 +1300,10 @@ def _execute_batch_impl(
             # authoritative outcomes.
             active_outcomes = outcomes if final else None
             try:
-                import qualification_projection as _qproj
+                try:
+                    from . import qualification_projection as _qproj
+                except ImportError:
+                    import qualification_projection as _qproj
 
                 _qproj.publish_projection(
                     registry,
@@ -1310,6 +1313,11 @@ def _execute_batch_impl(
                     eligible_dataset_available=eligible_dataset_available,
                     independent_review_complete=independent_review_complete,
                 )
+            except ImportError as exc:
+                raise SupervisorError(
+                    "QUALIFICATION_IMPORT_FAILED",
+                    f"Unable to import qualification_projection: {exc}",
+                ) from exc
             except Exception as exc:  # noqa: BLE001 - publisher failure is fail-closed
                 try:
                     import qualification_projection as _qproj
@@ -1317,7 +1325,7 @@ def _execute_batch_impl(
                     _qproj.archive_projection_failure(
                         Path(projection_out),
                         publication_path,
-error=f"{type(exc).__name__}: {exc}",
+                        error=f"{type(exc).__name__}: {exc}",
                     )
                 except Exception:  # noqa: BLE001,S110 - archive attempt is best-effort
                     pass
