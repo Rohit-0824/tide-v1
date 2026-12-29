@@ -410,10 +410,70 @@ pub fn validate_config_errors(config: &AppConfig) -> Vec<String> {
         Err(other) => errors.push(other.to_string()),
         Ok(_) => {}
     }
-    if config.demo_capital.0 <= 0 {
-        errors.push("demo_capital must be positive".to_string());
+    match validate_virtual_capital(config.demo_capital, config.risk.live_trading_enabled) {
+        Err(AppError::Config(reason)) => errors.push(reason),
+        Err(other) => errors.push(other.to_string()),
+        Ok(_) => {}
     }
     errors
+}
+
+/// Validates user-defined virtual starting capital at the service boundary.
+/// Fail-closed: zero/negative capital is rejected, live trading is rejected
+/// (SIMULATION_ONLY), and the i64 paise bound is enforced by the checked parser.
+pub fn validate_virtual_capital(amount: Money, live_trading_enabled: bool) -> Result<Money, AppError> {
+    if live_trading_enabled {
+        return Err(AppError::Config(
+            "virtual capital is simulation-only: live trading must remain disabled".into(),
+        ));
+    }
+    if amount.0 <= 0 {
+        return Err(AppError::Config("virtual capital must be greater than zero".into()));
+    }
+    Ok(amount)
+}
+
+/// Parse a user-entered virtual capital string ("rupees.paise", up to two
+/// decimals) into checked integer paise. Negative, signed, malformed, trailing
+/// dot, zero, and overflow inputs are rejected fail-closed without panicking.
+pub fn parse_virtual_capital(input: &str) -> Result<Money, String> {
+    let input = input.trim();
+    if input.is_empty() {
+        return Err("Enter a positive INR amount.".into());
+    }
+    if input.starts_with('-') || input.starts_with('+') {
+        return Err("Enter a positive unsigned INR amount.".into());
+    }
+    let (rupees, fraction) = match input.split_once('.') {
+        Some((r, f)) if f.is_empty() => {
+            return Err("Enter at least one digit after the decimal point.".into());
+        }
+        Some((r, f)) => (r, f),
+        None => (input, ""),
+    };
+    if rupees.is_empty()
+        || !rupees.bytes().all(|byte| byte.is_ascii_digit())
+        || fraction.len() > 2
+        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return Err("Enter a positive INR amount with at most two decimal places.".into());
+    }
+    let rupees_val: i64 = rupees
+        .parse()
+        .map_err(|_| "virtual capital amount is too large".to_string())?;
+    let frac_paise: i64 = match fraction.len() {
+        0 => 0,
+        1 => fraction.parse::<i64>().map_err(|_| "invalid decimal digits".to_string())? * 10,
+        _ => fraction.parse::<i64>().map_err(|_| "invalid decimal digits".to_string())?,
+    };
+    let paise = rupees_val
+        .checked_mul(100)
+        .and_then(|r| r.checked_add(frac_paise))
+        .ok_or_else(|| "virtual capital exceeds the i64 paise bound".to_string())?;
+    if paise <= 0 {
+        return Err("virtual capital must be greater than zero".into());
+    }
+    Ok(Money(paise))
 }
 
 pub fn validate_config(config: &AppConfig) -> Result<(), AppError> {
@@ -5477,6 +5537,83 @@ mod tests {
         assert_eq!(after.state, OrderState::Canceled);
         assert_eq!(after.filled_qty, Qty(5), "confirmed fill is preserved");
         assert_eq!(after.reserved_capital, Money::ZERO, "remainder released");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn virtual_capital_persists_across_control_service_reopen() {
+        let dir = test_dir("vc-persist");
+        let mut config = test_config(&dir);
+        config.demo_capital = Money(120_005);
+        let path = dir.join("tide-desktop.json");
+        save_config(&config, &path).unwrap();
+        let loaded = load_config(&path).unwrap();
+        assert_eq!(loaded.demo_capital, Money(120_005));
+        let svc = ControlService::open(loaded.clone()).unwrap();
+        let now = current_timestamp_ms();
+        let snap = svc.account_snapshot(now);
+        assert_eq!(snap.trading_classification, "SIMULATION_ONLY");
+        assert_eq!(snap.cash_balance, Some(Money(120_005)));
+        assert_eq!(snap.available_funds, Some(Money(120_005)));
+        assert_eq!(snap.reserved_funds, Some(Money::ZERO));
+        assert_eq!(snap.account_equity, Some(Money(120_005)));
+        drop(svc);
+        let reloaded = load_config(&path).unwrap();
+        let svc = ControlService::open(reloaded).unwrap();
+        let snap = svc.account_snapshot(now);
+        assert_eq!(snap.cash_balance, Some(Money(120_005)));
+        assert_eq!(snap.available_funds, Some(Money(120_005)));
+        assert_eq!(snap.reserved_funds, Some(Money::ZERO));
+        assert_eq!(snap.account_equity, Some(Money(120_005)));
+        assert_eq!(snap.trading_classification, "SIMULATION_ONLY");
+        drop(svc);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn zero_and_negative_virtual_capital_rejected_fail_closed() {
+        for capital in [Money(0), Money(-1), Money(-250_000_00)] {
+            let dir = test_dir("vc-reject");
+            let mut config = test_config(&dir);
+            config.demo_capital = capital;
+            let path = dir.join("config.json");
+            save_config(&config, &path).unwrap();
+            assert!(load_config(&path).is_err(), "capital {capital:?} must be rejected");
+            assert!(ControlService::open(config.clone()).is_err(), "capital {capital:?} must fail closed");
+            let journal = Path::new(&config.journal_path).with_extension("sqlite");
+            assert!(!journal.exists(), "no journal may be created for rejected capital");
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn virtual_capital_parser_rejects_signs_trailing_dot_and_overflow() {
+        assert_eq!(parse_virtual_capital("1200.05").unwrap(), Money(120_005));
+        assert_eq!(parse_virtual_capital("1.2").unwrap(), Money(120));
+        assert_eq!(parse_virtual_capital("0.01").unwrap(), Money(1));
+        assert_eq!(parse_virtual_capital("92233720368547758.07").unwrap(), Money(i64::MAX));
+        for bad in ["", " ", "0", "-1", "-100", "+0", "+100", "1.", ".1", "1e3", "1.001", "1,000", "abc", "92233720368547758.08", "9223372036854775808"] {
+            assert!(parse_virtual_capital(bad).is_err(), "expected Err for {bad:?}");
+        }
+    }
+
+    #[test]
+    fn legacy_5000600_oracle_remains_untouched() {
+        assert_eq!(validate_virtual_capital(Money(5_000_600), false).unwrap(), Money(5_000_600));
+        let dir = test_dir("vc-oracle");
+        let mut config = test_config(&dir);
+        config.demo_capital = Money(5_000_600);
+        let path = dir.join("tide-desktop.json");
+        save_config(&config, &path).unwrap();
+        let svc = ControlService::open(load_config(&path).unwrap()).unwrap();
+        let now = current_timestamp_ms();
+        assert_eq!(svc.account_snapshot(now).cash_balance, Some(Money(5_000_600)));
+        assert_eq!(svc.account_snapshot(now).account_equity, Some(Money(5_000_600)));
+        drop(svc);
+        let reloaded = load_config(&path).unwrap();
+        let svc = ControlService::open(reloaded).unwrap();
+        assert_eq!(svc.account_snapshot(now).cash_balance, Some(Money(5_000_600)));
+        drop(svc);
         let _ = fs::remove_dir_all(&dir);
     }
 }
