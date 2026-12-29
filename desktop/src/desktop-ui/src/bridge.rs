@@ -78,6 +78,9 @@ pub enum BridgeRequest {
         limit: usize,
     },
     ReadQualificationStatus,
+    ReadOhlcSeries {
+        symbol: String,
+    },
     EngageEmergencyLock,
     UnlockEmergency {
         password: Passphrase,
@@ -191,6 +194,10 @@ pub enum BridgeReply {
     QualificationStatus {
         id: u64,
         view: hft_app::QualificationStatusView,
+    },
+    OhlcSeries {
+        id: u64,
+        series: hft_app::OhlcSeriesView,
     },
 }
 
@@ -509,6 +516,7 @@ fn request_to_command(
         BridgeRequest::ReadAccountSnapshot => ControlCommand::ReadAccountSnapshot,
         BridgeRequest::ReadRiskState => ControlCommand::ReadRiskState,
         BridgeRequest::ReadQualificationStatus => ControlCommand::ReadQualificationStatus,
+        BridgeRequest::ReadOhlcSeries { symbol } => ControlCommand::ReadOhlcSeries { symbol },
         BridgeRequest::StartSimulation => ControlCommand::StartSimulation,
         BridgeRequest::PauseSimulation => ControlCommand::PauseSimulation,
         BridgeRequest::ResumeSimulation => ControlCommand::ResumeSimulation,
@@ -677,6 +685,10 @@ fn map_response(id: u64, response: ControlResponse) -> BridgeReply {
         ControlResponse::QualificationStatus(view) => BridgeReply::QualificationStatus {
             id,
             view: *view,
+        },
+        ControlResponse::OhlcSeries(series) => BridgeReply::OhlcSeries {
+            id,
+            series: *series,
         },
         ControlResponse::FinancialHistory(history) => BridgeReply::FinancialHistory {
             id,
