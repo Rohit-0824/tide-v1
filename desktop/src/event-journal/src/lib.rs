@@ -2366,19 +2366,32 @@ mod tests {
         assert!(journal.load_fills().unwrap().is_empty());
         assert!(journal.load_matcher_cohorts().unwrap().is_empty());
 
+        // The external emergency transaction can win after this bundle was
+        // prepared and before the cohort obtains its write transaction.
+        let bundle = [CohortFillBundle {
+            fill: &fill1,
+            ledger: &ledger1,
+            order_update: &upd1,
+            account: &snap1,
+            lots_symbol: "TCS",
+            lots_for_symbol: std::slice::from_ref(&lot1),
+            risk: None,
+        }];
+        EventJournal::request_emergency_stop(&path).unwrap();
+        assert!(matches!(
+            journal.record_matcher_cohort_and_fills(&cohort, &bundle),
+            Err(JournalError::EmergencyLocked)
+        ));
+        assert!(journal.load_fills().unwrap().is_empty());
+        assert!(journal.load_matcher_cohorts().unwrap().is_empty());
+        assert_eq!(journal.load_orders().unwrap()[0].filled_qty, 0);
+        let account = journal.load_account().unwrap().unwrap();
+        assert_eq!(account.cash_balance, 100_000);
+        assert_eq!(account.reserved_funds, 1200);
+        journal.release_emergency_lock("reconciled synthetic test account").unwrap();
+
         let committed = journal
-            .record_matcher_cohort_and_fills(
-                &cohort,
-                &[CohortFillBundle {
-                    fill: &fill1,
-                    ledger: &ledger1,
-                    order_update: &upd1,
-                    account: &snap1,
-                    lots_symbol: "TCS",
-                    lots_for_symbol: &[lot1],
-                    risk: None,
-                }],
-            )
+            .record_matcher_cohort_and_fills(&cohort, &bundle)
             .unwrap();
         assert!(committed);
         assert_eq!(journal.max_matcher_run_id().unwrap(), 1);
