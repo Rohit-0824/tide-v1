@@ -287,9 +287,7 @@ pub enum UpstoxV3Error {
         now: SourceTimeMs,
         future_tolerance_ms: u64,
     },
-    #[error(
-        "stale timestamp: tick={tick} now={last_good} max_staleness_ms={max_staleness_ms}"
-    )]
+    #[error("stale timestamp: tick={tick} now={last_good} max_staleness_ms={max_staleness_ms}")]
     StaleTimestamp {
         tick: SourceTimeMs,
         /// Reference timestamp (now_ms) used for staleness check.
@@ -976,14 +974,18 @@ impl UpstoxV3SubscriptionManager {
                 mode: new_mode,
             });
         }
-        // Find any existing subscription for this instrument (for cap pre-check).
-        let old_mode = self.subscriptions.keys().find_map(|(id, mode)| {
-            if id == instrument_id {
-                Some(*mode)
-            } else {
-                None
-            }
-        });
+        // Collect ALL existing subscriptions for this instrument (deterministic).
+        let old_modes: Vec<UpstoxV3Mode> = self
+            .subscriptions
+            .keys()
+            .filter_map(|(id, mode)| {
+                if id == instrument_id {
+                    Some(*mode)
+                } else {
+                    None
+                }
+            })
+            .collect();
         // Pre-check cap for the new mode BEFORE mutating state.
         let count = self.mode_counts.get(&new_mode).copied().unwrap_or(0);
         let limit = upstox_v3_mode_cap(new_mode);
@@ -996,11 +998,11 @@ impl UpstoxV3SubscriptionManager {
                 limit,
             });
         }
-        // Remove old subscription if present.
-        if let Some(old) = old_mode {
-            let old_key = (instrument_id.clone(), old);
+        // Remove all old subscriptions for this instrument.
+        for old in &old_modes {
+            let old_key = (instrument_id.clone(), *old);
             self.subscriptions.remove(&old_key);
-            *self.mode_counts.get_mut(&old).unwrap() -= 1;
+            *self.mode_counts.get_mut(old).unwrap() -= 1;
         }
         // Insert new subscription.
         self.subscriptions.insert(new_key, ());
