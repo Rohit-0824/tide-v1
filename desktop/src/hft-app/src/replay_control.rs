@@ -266,6 +266,7 @@ impl ControlService {
             self.apply_market_events(
                 chunk.iter().map(|frame| frame.event.clone()).collect(),
                 batch.receive_ms,
+                None,
             )?;
         }
         replay.last_receive_ms = Some(batch.receive_ms);
