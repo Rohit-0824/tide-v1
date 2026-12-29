@@ -1709,44 +1709,107 @@ fn export_audit_csv(
     }
 }
 
-/// Desktop configuration comes from `TIDE_DESKTOP_CONFIG`, else the per-user
-/// `%APPDATA%\Tide\tide-desktop.json`. On first launch the default is persisted
-/// so the session identity (and therefore the durable account) is stable
-/// across restarts instead of being regenerated per process.
-fn load_desktop_config() -> Result<AppConfig, String> {
-    let path = std::env::var_os("TIDE_DESKTOP_CONFIG")
+fn desktop_config_path() -> std::path::PathBuf {
+    std::env::var_os("TIDE_DESKTOP_CONFIG")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(default_config_path);
-    let mut config = if path.exists() {
-        hft_app::load_config(&path).map_err(|e| {
-            format!(
-                "Configuration could not be loaded from {}: {e}",
-                path.display()
-            )
-        })?
-    } else {
-        let config = AppConfig::default();
-        let json = serde_json::to_string_pretty(&config)
-            .map_err(|e| format!("Default configuration could not be serialized: {e}"))?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                format!(
-                    "Configuration folder {} could not be created: {e}",
-                    parent.display()
-                )
-            })?;
-        }
-        std::fs::write(&path, json).map_err(|e| {
-            format!(
-                "Default configuration could not be saved to {}: {e}",
-                path.display()
-            )
-        })?;
-        config
+        .unwrap_or_else(default_config_path)
+}
+
+fn parse_virtual_capital(input: &str) -> Option<core_types::Money> {
+    let input = input.trim();
+    let (rupees, fraction) = input.split_once('.').unwrap_or((input, ""));
+    if rupees.is_empty()
+        || !rupees.bytes().all(|byte| byte.is_ascii_digit())
+        || (input.contains('.') && !(1..=2).contains(&fraction.len()))
+        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let paise = match fraction.len() {
+        0 => 0,
+        1 => fraction.parse::<i64>().ok()? * 10,
+        _ => fraction.parse::<i64>().ok()?,
     };
-    hft_app::resolve_desktop_data_paths(&mut config, &path)
-        .map_err(|e| format!("Configuration paths could not be resolved: {e}"))?;
-    Ok(config)
+    let amount = rupees.parse::<i64>().ok()?.checked_mul(100)?.checked_add(paise)?;
+    (amount > 0).then_some(core_types::Money(amount))
+}
+
+fn create_desktop_config(path: &std::path::Path, capital: core_types::Money) -> Result<(), String> {
+    use std::io::Write;
+
+    let mut config = AppConfig::default();
+    if capital.0 <= 0 || capital > config.risk.max_capital {
+        return Err("Enter an amount above zero and at most ₹10,000,000.".into());
+    }
+    config.demo_capital = capital;
+    hft_app::validate_config(&config).map_err(|error| error.to_string())?;
+    let contents = serde_json::to_vec_pretty(&config).map_err(|error| error.to_string())?;
+    let destination = std::path::absolute(path).map_err(|error| error.to_string())?;
+    let directory = destination.parent().ok_or("Configuration directory is missing.")?;
+    std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+
+    // Publish only a complete configuration, without allowing a second
+    // launcher to overwrite the identity or capital chosen by the first.
+    let staged = directory.join(format!(".tide-config-{}.tmp", config.risk.session_id));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&staged)
+        .map_err(|error| error.to_string())?;
+    let written = file.write_all(&contents).and_then(|()| file.sync_all());
+    drop(file);
+    let published = written.and_then(|()| std::fs::hard_link(&staged, destination));
+    let _ = std::fs::remove_file(staged);
+    published.map_err(|error| error.to_string())
+}
+
+fn open_desktop_account(path: &std::path::Path) -> Result<DemoApp, String> {
+    let config = hft_app::load_desktop_account_config(path).map_err(|error| {
+        format!("Configuration could not be loaded from {}: {error}", path.display())
+    })?;
+    let data_dir = config.data_dir.clone();
+    let bridge = GuiBridge::open(config)
+        .map_err(|error| format!("The simulation backend could not start: {error}"))?;
+    Ok(DemoApp::with_bridge(bridge, data_dir))
+}
+
+struct CapitalSetupApp {
+    path: std::path::PathBuf,
+    amount: String,
+    error: Option<String>,
+    account: Option<DemoApp>,
+}
+
+impl eframe::App for CapitalSetupApp {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if let Some(account) = &mut self.account {
+            eframe::App::ui(account, ui, frame);
+            return;
+        }
+        let tokens = DesignTokens::for_mode(ThemeMode::Dark);
+        tokens.apply(ui.ctx(), ThemeMode::Dark);
+        ui.heading("Set up your simulation account");
+        ui.label("Virtual starting capital (INR)");
+        ui.add(egui::TextEdit::singleline(&mut self.amount).char_limit(24));
+        ui.label("Enter up to two decimal places. Maximum ₹10,000,000.");
+        if ui.button("Create simulation account").clicked() {
+            let result = parse_virtual_capital(&self.amount)
+                .ok_or_else(|| "Enter a positive INR amount with at most two decimal places.".to_string())
+                .and_then(|capital| create_desktop_config(&self.path, capital))
+                .and_then(|()| open_desktop_account(&self.path));
+            match result {
+                Ok(account) => {
+                    self.account = Some(account);
+                    self.error = None;
+                    ui.ctx().request_repaint();
+                }
+                Err(error) => self.error = Some(error),
+            }
+        }
+        if let Some(error) = &self.error {
+            ui.colored_label(tokens.error, error);
+        }
+    }
 }
 
 /// Rendered instead of the trading shell when startup cannot be done safely.
@@ -1780,25 +1843,56 @@ fn main() -> eframe::Result<()> {
             .with_maximized(true),
         ..Default::default()
     };
-    let config = load_desktop_config();
+    let config_path = desktop_config_path();
     eframe::run_native(
         "Tide Paper Trading - Simulation UI",
         options,
         Box::new(move |cc| {
             DesignTokens::for_mode(ThemeMode::Dark).apply(&cc.egui_ctx, ThemeMode::Dark);
-            let app: Box<dyn eframe::App> = match config {
-                Ok(config) => {
-                    let data_dir = config.data_dir.clone();
-                    match GuiBridge::open(config) {
-                        Ok(bridge) => Box::new(DemoApp::with_bridge(bridge, data_dir)),
-                        Err(e) => Box::new(StartupErrorApp {
-                            message: format!("The trading backend could not start: {e}"),
-                        }),
-                    }
-                }
-                Err(e) => Box::new(StartupErrorApp { message: e }),
+            let app: Box<dyn eframe::App> = match config_path.try_exists() {
+                Ok(false) => Box::new(CapitalSetupApp {
+                    path: config_path,
+                    amount: String::new(),
+                    error: None,
+                    account: None,
+                }),
+                Ok(true) => match open_desktop_account(&config_path) {
+                    Ok(account) => Box::new(account),
+                    Err(message) => Box::new(StartupErrorApp { message }),
+                },
+                Err(error) => Box::new(StartupErrorApp {
+                    message: format!("Could not check {}: {error}", config_path.display()),
+                }),
             };
             Ok(app)
         }),
     )
+}
+
+#[cfg(test)]
+mod capital_setup_tests {
+    use super::*;
+
+    #[test]
+    fn virtual_capital_parses_exact_paise() {
+        assert_eq!(parse_virtual_capital("1200.05"), Some(core_types::Money(120_005)));
+        assert_eq!(parse_virtual_capital("1.2"), Some(core_types::Money(120)));
+        assert_eq!(parse_virtual_capital("0.01"), Some(core_types::Money(1)));
+        for invalid in ["0", "-1", "+1", "1e3", "1.001", "1.", ".1", "1,000", "92233720368547758.08"] {
+            assert_eq!(parse_virtual_capital(invalid), None, "{invalid}");
+        }
+    }
+
+    #[test]
+    fn virtual_capital_creation_does_not_replace_existing_account() {
+        let id = AppConfig::default().risk.session_id;
+        let dir = std::env::temp_dir().join(format!("tide-capital-setup-{id}"));
+        let path = dir.join("tide-desktop.json");
+        create_desktop_config(&path, core_types::Money(120_005)).unwrap();
+        assert!(create_desktop_config(&path, core_types::Money(200_000)).is_err());
+        let stored = hft_app::load_config(&path).unwrap();
+        assert_eq!(stored.demo_capital, core_types::Money(120_005));
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
 }
