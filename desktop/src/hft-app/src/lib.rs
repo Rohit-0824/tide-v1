@@ -5018,6 +5018,7 @@ mod tests {
         assert_eq!(v.qualification_status, "INSUFFICIENT_EVIDENCE");
         assert_eq!(v.qualified_strategy_count, 0);
         assert!(v.reason.contains("publication"));
+        drop(svc);
 
         // OK publication with matching projection_sha256: trusted QUALIFIED.
         fs::write(
@@ -5033,6 +5034,7 @@ mod tests {
         let v = read(&mut svc);
         assert_eq!(v.state, "QUALIFIED");
         assert_eq!(v.qualified_strategy_count, 1);
+        drop(svc);
 
         // Mismatched projection_sha256: fail closed, never trust a stale QUALIFIED.
         fs::write(
@@ -5045,6 +5047,7 @@ mod tests {
         assert_eq!(v.state, "INSUFFICIENT_EVIDENCE");
         assert_eq!(v.qualified_strategy_count, 0);
         assert!(v.reason.contains("digest mismatch"));
+        drop(svc);
 
         // Missing projection_sha256: fail closed when QUALIFIED.
         fs::write(&publication_path, r#"{"status":"OK"}"#).unwrap();
