@@ -14,8 +14,8 @@ use ledger::{LedgerAccount, LedgerError, PositionSnapshot, PositionValuationStat
 #[cfg(test)]
 use ledger::{FinancialSummary, MarkSnapshot};
 use risk_engine::{
-    MarketDataSnapshot, OrderIntent, OrderSide, RejectionReason, RiskDecision, RiskEngine,
-    SessionStatus, ValidatedMtmEvidence,
+    MarketDataSnapshot, OrderIntent, OrderSide, PendingBuyExposure, RejectionReason,
+    RiskDecision, RiskEngine, SessionStatus, ValidatedMtmEvidence,
 };
 use serde::{Deserialize, Serialize};
 use simulator::{ExecutionEvent, FillFixture, Simulator};
@@ -2093,6 +2093,22 @@ impl OrderManager {
             }
         }
 
+        let pending_for_instrument = if side == Side::Buy {
+            self.orders
+                .values()
+                .filter(|order| {
+                    order.side == Side::Buy
+                        && order.symbol == symbol
+                        && matches!(
+                            order.state,
+                            OrderState::Accepted | OrderState::PartiallyFilled | OrderState::Unknown
+                        )
+                })
+                .try_fold(Money::ZERO, |total, order| total.checked_add(order.reserved_capital))
+                .ok_or(OmsError::Overflow)?
+        } else {
+            Money::ZERO
+        };
         let mut order = Order {
             order_id,
             idempotency_key: idempotency_key.to_string(),
@@ -2119,8 +2135,16 @@ impl OrderManager {
             price,
             timestamp_ms: now_ns / 1_000_000,
         };
-        let decision = self.risk_engine.evaluate_order_with_validated_mtm_and_fees(
-            &intent, quote.as_ref(), &evidence, risk_now_ms, self.validated_fee_policy,
+        let decision = self.risk_engine.evaluate_order_with_pending_buys(
+            &intent,
+            quote.as_ref(),
+            &evidence,
+            risk_now_ms,
+            self.validated_fee_policy,
+            Some(PendingBuyExposure {
+                for_instrument: pending_for_instrument,
+                total: self.total_reserved,
+            }),
         );
 
         match decision {
@@ -2174,6 +2198,7 @@ impl OrderManager {
                     self.record_intent_audit(idempotency_key, &symbol, side, qty, price, now_ns, audit_outcome);
                     return Err(e);
                 }
+                self.risk_engine.record_validated_admission(idempotency_key, risk_now_ms);
                 if let Some(o) = self.orders.get_mut(&order_id) {
                     o.state = OrderState::Accepted;
                     o.reserved_capital = reserved_this;
@@ -5018,7 +5043,8 @@ mod tests {
     #[test]
     fn unknown_status_remains_unknown_after_recovery() {
         let path = tmp_journal("unknown");
-        let cfg = ledger_config();
+        let mut cfg = ledger_config();
+        cfg.max_position_exposure = Money(3_000_000);
         let pending_id: u64;
         {
             let mut oms = OrderManager::new_with_account(
@@ -5066,6 +5092,17 @@ mod tests {
                 oms.get_order(pending_id).unwrap().state,
                 OrderState::Unknown
             );
+            assert_eq!(oms.total_reserved(), Money(10 * 2500_20));
+            oms.set_session_status(SessionStatus::Open);
+            let normalizer = normalizer_with_mark("RELIANCE", 1_000, 2499_00, 2500_00);
+            let bindings = [("s1".to_string(), "RELIANCE".to_string())];
+            assert!(matches!(
+                oms.submit_order_validated(
+                    "unk-pending-exposure", "RELIANCE".into(), Side::Buy, Price(2500_00),
+                    Qty(3), 1_000_000_000, &normalizer, &bindings, 1_000,
+                ),
+                Err(OmsError::RiskRejected(_, reason)) if reason.starts_with("ExceedsMaxExposure:")
+            ));
             assert_eq!(oms.total_reserved(), Money(10 * 2500_20));
             let fill_err = oms
                 .process_simulation_events(
@@ -5894,6 +5931,105 @@ mod tests {
         });
         n.normalize(event, ts_ms).unwrap();
         n
+    }
+
+    #[test]
+    fn validated_exposure_counts_resting_buys_across_partial_fill_and_reopen() {
+        let path = tmp_journal("pending-buy-exposure");
+        let mut config = ledger_config();
+        config.max_position_exposure = Money(1_000);
+        let open = || {
+            let mut oms = OrderManager::new_with_account(
+                config.clone(), Some(path.clone()), 207, 6107, START, 1_000_000_000,
+            )
+            .unwrap();
+            oms.set_session_status(SessionStatus::Open);
+            oms
+        };
+        let symbol = "RELIANCE";
+        let normalizer = normalizer_with_mark(symbol, 1_000, 99, 100);
+        let bindings = [("s1".to_string(), symbol.to_string())];
+        let submit = |oms: &mut OrderManager, key, qty| {
+            oms.submit_order_validated(
+                key, symbol.into(), Side::Buy, Price(100), Qty(qty),
+                1_000_000_000, &normalizer, &bindings, 1_000,
+            )
+        };
+        let mut oms = open();
+        let first = submit(&mut oms, "pending-first", 6).unwrap();
+        assert!(matches!(
+            submit(&mut oms, "pending-over-cap", 5),
+            Err(OmsError::RiskRejected(_, reason)) if reason.starts_with("ExceedsMaxExposure:")
+        ));
+        assert_eq!(oms.total_reserved(), Money(720));
+
+        oms.process_fill(first, symbol, Side::Buy, Price(100), Qty(2), 1_000_000_001)
+            .unwrap();
+        assert_eq!(oms.total_reserved(), Money(480));
+        drop(oms);
+
+        let mut reopened = open();
+        assert!(!reopened.is_recovery_blocked());
+        assert_eq!(reopened.ledger().cost_basis(symbol), Some(Money(240)));
+        assert_eq!(reopened.total_reserved(), Money(480));
+        assert!(matches!(
+            submit(&mut reopened, "pending-after-reopen", 3),
+            Err(OmsError::RiskRejected(_, reason)) if reason.starts_with("ExceedsMaxExposure:")
+        ));
+        reopened.cancel_order(first, 1_000_000_002).unwrap();
+        submit(&mut reopened, "pending-after-cancel", 5).unwrap();
+        assert_eq!(reopened.total_reserved(), Money(600));
+        drop(reopened);
+        cleanup_journal(&path);
+    }
+
+    #[test]
+    fn failed_validated_admission_does_not_consume_an_order_rate_slot() {
+        let path = tmp_journal("validated-admission-rate");
+        let mut config = ledger_config();
+        config.max_order_rate_per_sec = 1;
+        let mut oms = OrderManager::new_with_account(
+            config, Some(path.clone()), 208, 6108, START, 1_000_000_000,
+        )
+        .unwrap();
+        oms.set_session_status(SessionStatus::Open);
+        let normalizer = normalizer_with_mark("RELIANCE", 1_000, 99, 100);
+        let bindings = [("s1".to_string(), "RELIANCE".to_string())];
+        let submit = |oms: &mut OrderManager, key| {
+            oms.submit_order_validated(
+                key, "RELIANCE".into(), Side::Buy, Price(100), Qty(1),
+                1_000_000_000, &normalizer, &bindings, 1_000,
+            )
+        };
+        let conn = rusqlite::Connection::open(path.with_extension("sqlite")).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER reject_test_admission BEFORE INSERT ON orders \
+             BEGIN SELECT RAISE(ABORT, 'test admission write failed'); END;",
+        )
+        .unwrap();
+        assert!(matches!(
+            submit(&mut oms, "retry-rate"),
+            Err(OmsError::JournalError(message)) if message.contains("test admission write failed")
+        ));
+        assert_eq!(oms.total_reserved(), Money::ZERO);
+        assert!(oms.journal().unwrap().load_orders().unwrap().is_empty());
+        assert!(!oms.risk_engine().get_session_state().processed_idempotency_keys.contains_key("retry-rate"));
+
+        conn.execute_batch("DROP TRIGGER reject_test_admission;").unwrap();
+        let accepted = submit(&mut oms, "retry-rate").unwrap();
+        assert_eq!(
+            oms.risk_engine().get_session_state().processed_idempotency_keys.get("retry-rate"),
+            Some(&RiskDecision::Approved)
+        );
+        assert_eq!(submit(&mut oms, "retry-rate").unwrap(), accepted);
+        assert!(matches!(
+            submit(&mut oms, "retry-rate-other"),
+            Err(OmsError::RiskRejected(_, reason)) if reason.starts_with("OrderRateLimitExceeded:")
+        ));
+        assert_eq!(oms.total_reserved(), Money(120));
+        drop(conn);
+        drop(oms);
+        cleanup_journal(&path);
     }
 
     #[test]
