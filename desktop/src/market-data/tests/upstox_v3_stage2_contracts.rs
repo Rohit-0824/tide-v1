@@ -619,8 +619,13 @@ fn session_state_reset_after_reconnect_now_ms_regression() {
         .expect("first tick must pass");
     state.reset_after_reconnect(3, 10_000);
     assert_eq!(state.generation(), 3);
+    assert_eq!(state.status(), UpstoxV3SessionStatus::Streaming);
+    assert_eq!(state.last_good_tick_ms(), Some(1_000));
+    // now_ms regression (8_000 < 10_000) must not mutate state.
     state.reset_after_reconnect(5, 8_000);
     assert_eq!(state.generation(), 3);
+    assert_eq!(state.status(), UpstoxV3SessionStatus::Streaming);
+    assert_eq!(state.last_good_tick_ms(), Some(1_000));
 }
 
 // ============================================================================
@@ -689,6 +694,31 @@ fn change_mode_success_and_limit_rollback() {
         .expect("change_mode back must succeed");
     assert_eq!(mgr.mode_count(UpstoxV3Mode::Ltpc), 1);
     assert_eq!(mgr.mode_count(UpstoxV3Mode::Full), 0);
+    // Rollback: fill Full to cap, then change_mode Ltpc->Full must fail and
+    // leave the Ltpc subscription (and all other state) untouched.
+    let cap = upstox_v3_mode_cap(UpstoxV3Mode::Full);
+    let rollback_inst = inst_id("NSE_EQ|INE002A01019");
+    mgr.subscribe(&rollback_inst, UpstoxV3Mode::Ltpc, 1_003)
+        .expect("rollback ltpc subscribe must pass");
+    for i in 0..cap {
+        mgr.subscribe(
+            &inst_id(&format!("NSE_EQ|INE{i:011}")),
+            UpstoxV3Mode::Full,
+            1_004 + i as u64,
+        )
+        .expect("full subscribe under cap must pass");
+    }
+    assert_eq!(mgr.mode_count(UpstoxV3Mode::Full), cap);
+    let err = mgr
+        .change_mode(&rollback_inst, UpstoxV3Mode::Full, 9_999)
+        .expect_err("change_mode over Full cap must fail");
+    assert!(matches!(
+        err,
+        market_data::UpstoxV3Error::SubscriptionLimitExceeded { .. }
+    ));
+    // State unchanged: rollback_inst still in Ltpc, Full count at cap.
+    assert_eq!(mgr.mode_count(UpstoxV3Mode::Ltpc), 2);
+    assert_eq!(mgr.mode_count(UpstoxV3Mode::Full), cap);
 }
 
 #[test]
@@ -702,7 +732,10 @@ fn change_mode_duplicate_target_rejected() {
     let err = mgr
         .change_mode(&inst, UpstoxV3Mode::Ltpc, 1_002)
         .expect_err("duplicate change must fail");
-    assert!(err.to_string().contains("duplicate subscription"));
+    assert!(matches!(
+        err,
+        market_data::UpstoxV3Error::DuplicateSubscription { .. }
+    ));
 }
 
 #[test]
@@ -716,7 +749,10 @@ fn session_state_needs_operator_blocks_observe_tick() {
     let err = state
         .observe_tick(2_000, 2_000)
         .expect_err("NeedsOperator must block ticks");
-    assert!(err.to_string().contains("NeedsOperator"));
+    assert!(matches!(
+        err,
+        market_data::UpstoxV3Error::NeedsOperatorLocked { .. }
+    ));
     assert_eq!(state.status(), UpstoxV3SessionStatus::NeedsOperator);
 }
 
@@ -729,7 +765,10 @@ fn session_state_now_ms_regression_rejected() {
     let err = state
         .observe_tick(2_000, 3_000)
         .expect_err("now_ms regression must fail");
-    assert!(err.to_string().contains("session timestamp regression"));
+    assert!(matches!(
+        err,
+        market_data::UpstoxV3Error::SessionTimestampRegression { .. }
+    ));
 }
 
 #[test]
@@ -744,6 +783,16 @@ fn session_state_begin_authorization_non_monotonic_noop() {
 }
 
 #[test]
+fn session_state_begin_authorization_needs_operator_stays_locked() {
+    let mut state = market_data::UpstoxV3MarketSessionState::new(1);
+    state.require_operator();
+    assert_eq!(state.status(), UpstoxV3SessionStatus::NeedsOperator);
+    state.begin_authorization(10);
+    assert_eq!(state.status(), UpstoxV3SessionStatus::NeedsOperator);
+    assert_eq!(state.generation(), 1);
+}
+
+#[test]
 fn session_state_reset_after_reconnect_monotonic_gen_and_now() {
     let mut state = market_data::UpstoxV3MarketSessionState::new(1);
     state
@@ -751,8 +800,8 @@ fn session_state_reset_after_reconnect_monotonic_gen_and_now() {
         .expect("first tick must pass");
     state.reset_after_reconnect(5, 10_000);
     assert_eq!(state.generation(), 5);
-    assert_eq!(state.last_good_tick_ms(), Some(10_000));
+    assert_eq!(state.last_good_tick_ms(), Some(1_000));
     state.reset_after_reconnect(3, 20_000);
     assert_eq!(state.generation(), 5);
-    assert_eq!(state.last_good_tick_ms(), Some(10_000));
+    assert_eq!(state.last_good_tick_ms(), Some(1_000));
 }
