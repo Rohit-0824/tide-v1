@@ -1,6 +1,7 @@
 //! Versioned integer fee policies for one NSE cash-equity paper order.
 //! The original legacy fee remains the default. An estimated fee policy must
 //! be bound to a new simulated order explicitly.
+use crate::rules::EffectiveDate;
 use crate::{simulated_fee_for_qty, Money, Price, Qty, Side};
 use serde::{Deserialize, Serialize};
 
@@ -182,6 +183,560 @@ fn round_paise(numerator: i128, denominator: i128) -> Option<Money> {
     i64::try_from(numerator.checked_add(denominator / 2)? / denominator)
         .ok()
         .map(Money)
+}
+
+/// Fail-closed status code returned whenever a charge rule is absent,
+/// unverified, malformed, ambiguous, or lacks valid source provenance.
+pub const FEE_MODEL_UNVERIFIED: &str = "FEE_MODEL_UNVERIFIED";
+
+/// Exchange venue identifier for versioned statutory/exchange charge rules.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ChargeExchange {
+    Nse,
+    Bse,
+}
+
+/// Market segment identifier for versioned charge rules.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ChargeSegment {
+    EquityCash,
+    EquityDerivatives,
+    CurrencyDerivatives,
+    CommodityDerivatives,
+}
+
+/// Instrument classification for versioned charge rules.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum InstrumentClass {
+    EquityIntraday,
+    EquityDelivery,
+    Futures,
+    Options,
+    ExchangeTradedFund,
+    Other,
+}
+
+/// Side applicability declared by a verified charge rule.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ChargeSideScope {
+    BuyOnly,
+    SellOnly,
+    BothSides,
+}
+
+impl ChargeSideScope {
+    pub const fn applies_to(self, side: Side) -> bool {
+        match (self, side) {
+            (Self::BothSides, _) => true,
+            (Self::BuyOnly, Side::Buy) => true,
+            (Self::SellOnly, Side::Sell) => true,
+            _ => false,
+        }
+    }
+}
+
+/// Calculation base to which a rule's exact rational rate is applied.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ChargeBasis {
+    TurnoverPaise,
+    QuantityShares,
+    OptionPremiumPaise,
+    FlatPerUnitPaise,
+}
+
+/// Aggregation boundary at which exact rational accruals are rounded once.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum AssessmentUnit {
+    Trade,
+    Order,
+    Leg,
+    ContractNote,
+}
+
+/// Explicit rounding rule bound per charge rule (no universal rounding policy).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum RoundingMethod {
+    HalfUp,
+    HalfEven,
+    Floor,
+    Ceiling,
+}
+
+mod serde_i128_str {
+    use serde::{de::Error, Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(value: &i128, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&value.to_string())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i128, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse::<i128>().map_err(D::Error::custom)
+    }
+}
+
+/// Exact non-negative rational multiplier (`numerator / denominator`) in paise per base unit.
+/// Serialized as decimal strings so JSON transports (`serde_json`, JS, Python) preserve full `i128` precision.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ExactRate {
+    #[serde(with = "serde_i128_str")]
+    pub numerator: i128,
+    #[serde(with = "serde_i128_str")]
+    pub denominator: i128,
+}
+
+impl ExactRate {
+    pub const fn is_valid(self) -> bool {
+        self.numerator >= 0 && self.denominator > 0
+    }
+}
+
+/// Exact rational paise value (`numerator / denominator`).
+/// Always reduced to lowest terms with `denominator > 0` when constructed via `new`;
+/// derived `PartialEq`/`Eq` compares raw `(numerator, denominator)` fields.
+/// Serialized as decimal strings so JSON transports preserve full `i128` precision.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ExactRationalPaise {
+    #[serde(with = "serde_i128_str")]
+    pub numerator: i128,
+    #[serde(with = "serde_i128_str")]
+    pub denominator: i128,
+}
+
+impl ExactRationalPaise {
+    pub const ZERO: Self = Self {
+        numerator: 0,
+        denominator: 1,
+    };
+
+    pub fn new(numerator: i128, denominator: i128) -> Option<Self> {
+        if denominator <= 0 {
+            return None;
+        }
+        if numerator == 0 {
+            return Some(Self::ZERO);
+        }
+        let g = gcd_u128(numerator.unsigned_abs(), denominator.unsigned_abs());
+        let g_i128 = i128::try_from(g).ok()?;
+        Some(Self {
+            numerator: numerator / g_i128,
+            denominator: denominator / g_i128,
+        })
+    }
+
+    pub fn checked_add(self, rhs: Self) -> Option<Self> {
+        if self.denominator <= 0 || rhs.denominator <= 0 {
+            return None;
+        }
+        let g = gcd_u128(self.denominator as u128, rhs.denominator as u128);
+        let scale_self = i128::try_from((rhs.denominator as u128) / g).ok()?;
+        let scale_rhs = i128::try_from((self.denominator as u128) / g).ok()?;
+        let num = self
+            .numerator
+            .checked_mul(scale_self)?
+            .checked_add(rhs.numerator.checked_mul(scale_rhs)?)?;
+        let den = self.denominator.checked_mul(scale_self)?;
+        Self::new(num, den)
+    }
+}
+
+fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
+    while b != 0 {
+        let rem = a % b;
+        a = b;
+        b = rem;
+    }
+    a
+}
+
+fn is_valid_sha256_hex(text: &str) -> bool {
+    // Canonical lowercase 64-character SHA-256 hex digest only (fail closed on uppercase).
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Round a non-negative exact rational paise amount to a multiple of `rounding_quantum_paise`
+/// using the rule's explicit `RoundingMethod`, avoiding intermediate overflow on half-way checks.
+pub fn round_rational_to_quantum(
+    exact: ExactRationalPaise,
+    rounding_quantum_paise: i64,
+    method: RoundingMethod,
+) -> Option<Money> {
+    if exact.numerator < 0 || exact.denominator <= 0 || rounding_quantum_paise <= 0 {
+        return None;
+    }
+    let quantum = i128::from(rounding_quantum_paise);
+    let den = exact.denominator.checked_mul(quantum)?;
+    let quot = exact.numerator / den;
+    let rem = exact.numerator % den;
+    let half = den / 2;
+    let cmp_half = if den % 2 == 0 {
+        rem.cmp(&half)
+    } else if rem <= half {
+        std::cmp::Ordering::Less
+    } else {
+        std::cmp::Ordering::Greater
+    };
+    let rounded_units = match method {
+        RoundingMethod::Floor => quot,
+        RoundingMethod::Ceiling => {
+            if rem > 0 {
+                quot.checked_add(1)?
+            } else {
+                quot
+            }
+        }
+        RoundingMethod::HalfUp => match cmp_half {
+            std::cmp::Ordering::Greater | std::cmp::Ordering::Equal => quot.checked_add(1)?,
+            std::cmp::Ordering::Less => quot,
+        },
+        RoundingMethod::HalfEven => match cmp_half {
+            std::cmp::Ordering::Greater => quot.checked_add(1)?,
+            std::cmp::Ordering::Less => quot,
+            std::cmp::Ordering::Equal => {
+                if quot % 2 != 0 {
+                    quot.checked_add(1)?
+                } else {
+                    quot
+                }
+            }
+        },
+    };
+    let paise = rounded_units.checked_mul(quantum)?;
+    i64::try_from(paise).ok().map(Money)
+}
+
+/// Versioned, provenance-backed charge rule definition.
+/// Production exchange rates must NOT be registered with `verified: true`
+/// unless backed by archived primary-source PDFs and matching SHA-256 digests.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct VersionedChargeRule {
+    pub rule_id: String,
+    pub charge_type: String,
+    pub exchange: ChargeExchange,
+    pub segment: ChargeSegment,
+    pub instrument_class: InstrumentClass,
+    pub side: ChargeSideScope,
+    pub effective_from: EffectiveDate,
+    pub effective_to: Option<EffectiveDate>,
+    pub basis: ChargeBasis,
+    pub exact_rate: ExactRate,
+    pub exclusions: Vec<String>,
+    pub assessment_unit: AssessmentUnit,
+    pub rounding_quantum_paise: i64,
+    pub rounding_method: RoundingMethod,
+    pub source: String,
+    pub source_sha256: String,
+    pub verified: bool,
+}
+
+impl VersionedChargeRule {
+    fn is_effective_on(&self, date: EffectiveDate) -> bool {
+        if date < self.effective_from {
+            return false;
+        }
+        match self.effective_to {
+            Some(end) => date <= end,
+            None => true,
+        }
+    }
+
+    fn validate_ready(&self) -> Result<(), ChargeUnverifiedReason> {
+        if self.rule_id.trim().is_empty()
+            || self.charge_type.trim().is_empty()
+            || !self.exact_rate.is_valid()
+            || self.rounding_quantum_paise <= 0
+        {
+            return Err(ChargeUnverifiedReason::InvalidRuleDefinition);
+        }
+        if let Some(end) = self.effective_to {
+            if end < self.effective_from {
+                return Err(ChargeUnverifiedReason::InvalidRuleDefinition);
+            }
+        }
+        if !self.verified {
+            return Err(ChargeUnverifiedReason::RuleNotVerified);
+        }
+        if self.source.trim().is_empty() || !is_valid_sha256_hex(&self.source_sha256) {
+            return Err(ChargeUnverifiedReason::InvalidProvenance);
+        }
+        Ok(())
+    }
+
+    fn matched_exclusion(&self, query: &ChargeQuery) -> Option<String> {
+        for group in &query.instrument_groups {
+            if self.exclusions.iter().any(|ex| ex == group) {
+                return Some(group.clone());
+            }
+        }
+        if !self.side.applies_to(query.side) {
+            return Some("side_excluded".to_owned());
+        }
+        None
+    }
+
+    fn compute_exact(&self, query: &ChargeQuery) -> Result<ExactRationalPaise, ChargeUnverifiedReason> {
+        let base: i128 = match self.basis {
+            ChargeBasis::TurnoverPaise => {
+                let value = query.turnover.ok_or(ChargeUnverifiedReason::InvalidInput)?;
+                if value.0 < 0 {
+                    return Err(ChargeUnverifiedReason::InvalidInput);
+                }
+                i128::from(value.0)
+            }
+            ChargeBasis::QuantityShares => {
+                let value = query.quantity.ok_or(ChargeUnverifiedReason::InvalidInput)?;
+                if value.0 < 0 {
+                    return Err(ChargeUnverifiedReason::InvalidInput);
+                }
+                i128::from(value.0)
+            }
+            ChargeBasis::OptionPremiumPaise => {
+                let value = query
+                    .option_premium
+                    .ok_or(ChargeUnverifiedReason::InvalidInput)?;
+                if value.0 < 0 {
+                    return Err(ChargeUnverifiedReason::InvalidInput);
+                }
+                i128::from(value.0)
+            }
+            ChargeBasis::FlatPerUnitPaise => {
+                let value = query
+                    .unit_count
+                    .ok_or(ChargeUnverifiedReason::InvalidInput)?;
+                if value < 0 {
+                    return Err(ChargeUnverifiedReason::InvalidInput);
+                }
+                i128::from(value)
+            }
+        };
+        let numerator = base
+            .checked_mul(self.exact_rate.numerator)
+            .ok_or(ChargeUnverifiedReason::ArithmeticOverflow)?;
+        ExactRationalPaise::new(numerator, self.exact_rate.denominator)
+            .ok_or(ChargeUnverifiedReason::ArithmeticOverflow)
+    }
+}
+
+/// Input observation for evaluating a single trade/order/leg/contract-note charge.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ChargeQuery {
+    pub exchange: ChargeExchange,
+    pub segment: ChargeSegment,
+    pub instrument_class: InstrumentClass,
+    pub side: Side,
+    pub charge_type: String,
+    pub trade_date: EffectiveDate,
+    pub turnover: Option<Money>,
+    pub quantity: Option<Qty>,
+    pub option_premium: Option<Money>,
+    pub unit_count: Option<i64>,
+    pub instrument_groups: Vec<String>,
+}
+
+/// Specific fail-closed reason code accompanying `FEE_MODEL_UNVERIFIED`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ChargeUnverifiedReason {
+    MissingRule,
+    RuleNotVerified,
+    InvalidProvenance,
+    AmbiguousOverlappingRules,
+    InvalidRuleDefinition,
+    InvalidInput,
+    ArithmeticOverflow,
+}
+
+/// Result of evaluating a charge rule query or accrual batch.
+/// Missing or unverified rules NEVER return `Money::ZERO`; they fail closed
+/// with `Unverified { code: FEE_MODEL_UNVERIFIED, reason }`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ChargeEvaluationResult {
+    Evaluated {
+        rule_id: String,
+        charge_type: String,
+        assessment_unit: AssessmentUnit,
+        exact_unrounded: ExactRationalPaise,
+        rounded_paise: Money,
+        rounding_quantum_paise: i64,
+        rounding_method: RoundingMethod,
+        source: String,
+        source_sha256: String,
+    },
+    Excluded {
+        rule_id: String,
+        matched_exclusion: String,
+    },
+    Unverified {
+        code: String,
+        reason: ChargeUnverifiedReason,
+    },
+}
+
+impl ChargeEvaluationResult {
+    pub fn unverified(reason: ChargeUnverifiedReason) -> Self {
+        Self::Unverified {
+            code: FEE_MODEL_UNVERIFIED.to_owned(),
+            reason,
+        }
+    }
+}
+
+/// Pure, empty-by-default registry of versioned charge rules.
+/// Does NOT bundle unverified NSE/BSE production rates.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ChargeRuleRegistry {
+    rules: Vec<VersionedChargeRule>,
+}
+
+impl ChargeRuleRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn rules(&self) -> &[VersionedChargeRule] {
+        &self.rules
+    }
+
+    pub fn register(&mut self, rule: VersionedChargeRule) {
+        self.rules.push(rule);
+    }
+
+    fn resolve_rule<'a>(
+        &'a self,
+        query: &ChargeQuery,
+    ) -> Result<&'a VersionedChargeRule, ChargeUnverifiedReason> {
+        let mut matched: Option<&'a VersionedChargeRule> = None;
+        for rule in &self.rules {
+            if rule.exchange == query.exchange
+                && rule.segment == query.segment
+                && rule.instrument_class == query.instrument_class
+                && rule.charge_type == query.charge_type
+            {
+                if let Some(end) = rule.effective_to {
+                    if end < rule.effective_from {
+                        return Err(ChargeUnverifiedReason::InvalidRuleDefinition);
+                    }
+                }
+                if rule.is_effective_on(query.trade_date) {
+                    if matched.is_some() {
+                        return Err(ChargeUnverifiedReason::AmbiguousOverlappingRules);
+                    }
+                    matched = Some(rule);
+                }
+            }
+        }
+        let rule = matched.ok_or(ChargeUnverifiedReason::MissingRule)?;
+        rule.validate_ready()?;
+        Ok(rule)
+    }
+
+    fn validate_query_non_negative(query: &ChargeQuery) -> Result<(), ChargeUnverifiedReason> {
+        if query.turnover.is_some_and(|v| v.0 < 0)
+            || query.quantity.is_some_and(|v| v.0 < 0)
+            || query.option_premium.is_some_and(|v| v.0 < 0)
+            || query.unit_count.is_some_and(|v| v < 0)
+        {
+            return Err(ChargeUnverifiedReason::InvalidInput);
+        }
+        Ok(())
+    }
+
+    pub fn evaluate_single(&self, query: &ChargeQuery) -> ChargeEvaluationResult {
+        self.evaluate_accrual(std::slice::from_ref(query))
+    }
+
+    /// Accrue exact unrounded rational charges across all queries belonging to the
+    /// same verified rule instance, trade date, and `AssessmentUnit`, then round once.
+    pub fn evaluate_accrual(&self, queries: &[ChargeQuery]) -> ChargeEvaluationResult {
+        if queries.is_empty() {
+            return ChargeEvaluationResult::unverified(ChargeUnverifiedReason::InvalidInput);
+        }
+        let first_rule = match self.resolve_rule(&queries[0]) {
+            Ok(rule) => rule,
+            Err(reason) => return ChargeEvaluationResult::unverified(reason),
+        };
+        if queries.len() > 1 && first_rule.assessment_unit == AssessmentUnit::Trade {
+            return ChargeEvaluationResult::unverified(ChargeUnverifiedReason::InvalidInput);
+        }
+        let mut exact_total = ExactRationalPaise::ZERO;
+        let mut any_included = false;
+        let mut first_exclusion: Option<String> = None;
+
+        for query in queries {
+            if let Err(reason) = Self::validate_query_non_negative(query) {
+                return ChargeEvaluationResult::unverified(reason);
+            }
+            let rule = match self.resolve_rule(query) {
+                Ok(rule) => rule,
+                Err(reason) => return ChargeEvaluationResult::unverified(reason),
+            };
+            if !std::ptr::eq(rule, first_rule) || query.trade_date != queries[0].trade_date {
+                return ChargeEvaluationResult::unverified(ChargeUnverifiedReason::InvalidInput);
+            }
+            if let Some(reason) = rule.matched_exclusion(query) {
+                if first_exclusion.is_none() {
+                    first_exclusion = Some(reason);
+                }
+                continue;
+            }
+            let contribution = match rule.compute_exact(query) {
+                Ok(value) => value,
+                Err(reason) => return ChargeEvaluationResult::unverified(reason),
+            };
+            exact_total = match exact_total.checked_add(contribution) {
+                Some(sum) => sum,
+                None => {
+                    return ChargeEvaluationResult::unverified(
+                        ChargeUnverifiedReason::ArithmeticOverflow,
+                    )
+                }
+            };
+            any_included = true;
+        }
+
+        if !any_included {
+            return ChargeEvaluationResult::Excluded {
+                rule_id: first_rule.rule_id.clone(),
+                matched_exclusion: first_exclusion.unwrap_or_else(|| "excluded".to_owned()),
+            };
+        }
+
+        let rounded_paise = match round_rational_to_quantum(
+            exact_total,
+            first_rule.rounding_quantum_paise,
+            first_rule.rounding_method,
+        ) {
+            Some(value) => value,
+            None => {
+                return ChargeEvaluationResult::unverified(
+                    ChargeUnverifiedReason::ArithmeticOverflow,
+                )
+            }
+        };
+
+        ChargeEvaluationResult::Evaluated {
+            rule_id: first_rule.rule_id.clone(),
+            charge_type: first_rule.charge_type.clone(),
+            assessment_unit: first_rule.assessment_unit,
+            exact_unrounded: exact_total,
+            rounded_paise,
+            rounding_quantum_paise: first_rule.rounding_quantum_paise,
+            rounding_method: first_rule.rounding_method,
+            source: first_rule.source.clone(),
+            source_sha256: first_rule.source_sha256.clone(),
+        }
+    }
 }
 
 #[cfg(test)]
