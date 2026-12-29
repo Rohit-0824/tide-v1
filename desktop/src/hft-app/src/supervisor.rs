@@ -33,6 +33,289 @@ pub struct PaperOrderIntent {
     pub reduce_only: bool,
 }
 
+/// Authoritative identity linking a strategy signal to a V6-18 qualified
+/// experiment record (`PT-11-INTENT-001`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StrategyIdentity {
+    pub strategy_id: String,
+    pub strategy_version: String,
+    pub experiment_id: String,
+    pub attempt_id: String,
+    pub candidate_sha256: String,
+}
+
+/// Metadata attached to a strategy-emitted simulation-only signal.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StrategySignalMetadata {
+    pub signal_id: String,
+    pub classification: String,
+    pub generated_at_ms: u64,
+    pub reduce_only: bool,
+    #[serde(default)]
+    pub rationale: Option<String>,
+}
+
+/// Read-only strategy signal input. Carries ZERO execution or broker authority;
+/// it must pass qualification and independent `RiskEngine` admission.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StrategySignal {
+    pub identity: StrategyIdentity,
+    pub metadata: StrategySignalMetadata,
+    pub symbol: String,
+    pub side: Side,
+    pub price: Price,
+    pub qty: Qty,
+}
+
+/// Typed `SIMULATION_ONLY` paper order intent constructed exclusively through
+/// [`build_qualified_paper_intent`]. Private fields prevent bypassing
+/// qualification/identity checks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QualifiedPaperOrderIntent {
+    intent: PaperOrderIntent,
+    identity: StrategyIdentity,
+    metadata: StrategySignalMetadata,
+    simulation_only: bool,
+}
+
+impl QualifiedPaperOrderIntent {
+    pub fn intent(&self) -> &PaperOrderIntent {
+        &self.intent
+    }
+
+    pub fn into_paper_intent(self) -> PaperOrderIntent {
+        self.intent
+    }
+
+    pub fn identity(&self) -> &StrategyIdentity {
+        &self.identity
+    }
+
+    pub fn metadata(&self) -> &StrategySignalMetadata {
+        &self.metadata
+    }
+
+    pub fn simulation_only(&self) -> bool {
+        self.simulation_only
+    }
+}
+
+/// Matches `lab/src/strategy.rs::is_valid_strategy_id`:
+/// 1..=64 ASCII chars from `[a-z0-9._-]`, starting and ending with `[a-z0-9]`.
+fn is_valid_strategy_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    if bytes.is_empty() || bytes.len() > 64 {
+        return false;
+    }
+    let is_alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    if !is_alnum(bytes[0]) || !is_alnum(bytes[bytes.len() - 1]) {
+        return false;
+    }
+    bytes
+        .iter()
+        .all(|&b| is_alnum(b) || b == b'.' || b == b'_' || b == b'-')
+}
+
+fn is_valid_semver(version: &str) -> bool {
+    if version.is_empty() || version.len() > 20 {
+        return false;
+    }
+    let mut parts = version.split('.');
+    let mut count = 0usize;
+    for part in &mut parts {
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        if part.parse::<u16>().is_err() {
+            return false;
+        }
+        count += 1;
+    }
+    count == 3
+}
+
+fn is_valid_token(value: &str, max_len: usize, allow_colon: bool) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.is_empty() || bytes.len() > max_len {
+        return false;
+    }
+    bytes.iter().all(|&b| {
+        b.is_ascii_alphanumeric()
+            || b == b'.'
+            || b == b'_'
+            || b == b'-'
+            || (allow_colon && b == b':')
+    })
+}
+
+fn is_valid_sha256_hex(digest: &str) -> bool {
+    digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn validate_strategy_signal(signal: &StrategySignal) -> Result<(), AppError> {
+    if !is_valid_strategy_id(&signal.identity.strategy_id) {
+        return Err(AppError::InvalidTransition(
+            "invalid strategy_id in signal identity".into(),
+        ));
+    }
+    if !is_valid_semver(&signal.identity.strategy_version) {
+        return Err(AppError::InvalidTransition(
+            "invalid strategy_version in signal identity (expected major.minor.patch)".into(),
+        ));
+    }
+    if !is_valid_token(&signal.identity.experiment_id, 64, false) {
+        return Err(AppError::InvalidTransition(
+            "invalid or missing experiment_id in signal identity".into(),
+        ));
+    }
+    if !is_valid_token(&signal.identity.attempt_id, 64, false) {
+        return Err(AppError::InvalidTransition(
+            "invalid or missing attempt_id in signal identity".into(),
+        ));
+    }
+    if !is_valid_sha256_hex(&signal.identity.candidate_sha256) {
+        return Err(AppError::InvalidTransition(
+            "invalid candidate_sha256 in signal identity (expected 64 lowercase hex chars)".into(),
+        ));
+    }
+    if signal.metadata.classification != TRADING_CLASSIFICATION_SIMULATION_ONLY {
+        return Err(AppError::InvalidTransition(
+            "strategy signal classification must be SIMULATION_ONLY".into(),
+        ));
+    }
+    if !is_valid_token(&signal.metadata.signal_id, 64, true) {
+        return Err(AppError::InvalidTransition(
+            "invalid or missing signal_id in signal metadata".into(),
+        ));
+    }
+    if let Some(rationale) = &signal.metadata.rationale {
+        if rationale.len() > 256 || rationale.chars().any(|c| c.is_control()) {
+            return Err(AppError::InvalidTransition(
+                "signal rationale exceeds 256 bytes or contains control characters".into(),
+            ));
+        }
+    }
+    if !is_valid_token(&signal.symbol, 32, true) {
+        return Err(AppError::InvalidTransition(
+            "invalid or missing symbol in strategy signal".into(),
+        ));
+    }
+    if signal.price.0 <= 0 {
+        return Err(AppError::InvalidTransition(
+            "strategy signal price must be positive".into(),
+        ));
+    }
+    if signal.qty.0 <= 0 {
+        return Err(AppError::InvalidTransition(
+            "strategy signal qty must be positive".into(),
+        ));
+    }
+    if signal.metadata.reduce_only && signal.side != Side::Sell {
+        return Err(AppError::InvalidTransition(
+            "reduce-only strategy signal must be a Sell exit".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Validates a strategy signal against the authoritative `QualificationStatusView`
+/// and constructs a typed `SIMULATION_ONLY` [`QualifiedPaperOrderIntent`].
+///
+/// Fails closed on missing/invalid strategy identity, version mismatch,
+/// digest mismatch, non-`SIMULATION_ONLY` classification, or non-`QUALIFIED`
+/// aggregate/experiment state. Never authorizes live trading or bypasses `RiskEngine`.
+pub fn build_qualified_paper_intent(
+    qualification: &QualificationStatusView,
+    signal: &StrategySignal,
+) -> Result<QualifiedPaperOrderIntent, AppError> {
+    validate_strategy_signal(signal)?;
+
+    if !qualification.simulation_only
+        || qualification.authorizes_live_trading
+        || qualification.mutates_oms_or_risk
+    {
+        return Err(AppError::InvalidTransition(
+            "qualification projection violates SIMULATION_ONLY isolation boundary".into(),
+        ));
+    }
+    if qualification.state != "QUALIFIED" || qualification.qualification_status != "QUALIFIED" {
+        return Err(AppError::InvalidTransition(format!(
+            "qualification state is {} (QUALIFIED required to emit paper order intent)",
+            qualification.state
+        )));
+    }
+    if !qualification.eligible_dataset_available || !qualification.independent_review_complete {
+        return Err(AppError::InvalidTransition(
+            "qualification lacks eligible dataset or completed independent review".into(),
+        ));
+    }
+
+    let matched = qualification.experiments.iter().any(|exp| {
+        if exp.outcome != "QUALIFIED"
+            || !exp.identity_resolved
+            || !exp.simulation_only
+            || exp.authorizes_live_trading
+            || exp.mutates_oms_or_risk
+        {
+            return false;
+        }
+        if exp.experiment_id != signal.identity.experiment_id
+            || exp.attempt_id != signal.identity.attempt_id
+            || exp.candidate_sha256.as_deref() != Some(signal.identity.candidate_sha256.as_str())
+        {
+            return false;
+        }
+        let Some(obj) = exp.strategy_identity.as_object() else {
+            return false;
+        };
+        let id_ok = obj.get("strategy_id").and_then(|v| v.as_str())
+            == Some(signal.identity.strategy_id.as_str());
+        let version_value = obj
+            .get("strategy_version")
+            .or_else(|| obj.get("version"))
+            .and_then(|v| v.as_str());
+        let ver_ok = version_value == Some(signal.identity.strategy_version.as_str());
+        id_ok && ver_ok
+    });
+
+    if !matched {
+        return Err(AppError::InvalidTransition(format!(
+            "strategy {}:{} (exp={}, attempt={}) is not matched by a QUALIFIED resolved experiment",
+            signal.identity.strategy_id,
+            signal.identity.strategy_version,
+            signal.identity.experiment_id,
+            signal.identity.attempt_id
+        )));
+    }
+
+    let idempotency_key = format!(
+        "strat:{}:{}:{}:{}",
+        signal.identity.strategy_id,
+        signal.identity.strategy_version,
+        signal.identity.experiment_id,
+        signal.metadata.signal_id
+    );
+    if idempotency_key.len() > 224 {
+        return Err(AppError::InvalidTransition(
+            "derived strategy idempotency_key exceeds 224 bytes".into(),
+        ));
+    }
+
+    Ok(QualifiedPaperOrderIntent {
+        intent: PaperOrderIntent {
+            idempotency_key,
+            symbol: signal.symbol.clone(),
+            side: signal.side,
+            price: signal.price,
+            qty: signal.qty,
+            reduce_only: signal.metadata.reduce_only,
+        },
+        identity: signal.identity.clone(),
+        metadata: signal.metadata.clone(),
+        simulation_only: true,
+    })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SupervisorTickOutcome {
     pub session_status: SessionStatus,
@@ -486,6 +769,63 @@ impl ControlService {
             orders_canceled,
         })
     }
+
+    /// Evaluates strategy signals against the single authoritative
+    /// `QualificationStatusView`, constructs typed `SIMULATION_ONLY`
+    /// [`QualifiedPaperOrderIntent`] values atomically (fail-closed if ANY
+    /// signal is invalid or unqualified), and routes them strictly through
+    /// `self.supervisor_tick` -> `self.oms` (independent `RiskEngine`).
+    pub fn submit_qualified_strategy_signals(
+        &mut self,
+        now_ms: u64,
+        jitter_ms: u64,
+        still_authorized: &dyn Fn() -> bool,
+        signals: &[StrategySignal],
+    ) -> Result<SupervisorTickOutcome, AppError> {
+        if signals.is_empty() {
+            return self.supervisor_tick(now_ms, jitter_ms, still_authorized, &[]);
+        }
+        let qualification = self.qualification_status_view();
+        let mut qualified_intents = Vec::with_capacity(signals.len());
+        for signal in signals {
+            match build_qualified_paper_intent(&qualification, signal) {
+                Ok(qintent) => qualified_intents.push(qintent),
+                Err(err) => {
+                    self.push_activity(
+                        ControlEventKind::SimulatorTick,
+                        "Strategy signal rejected fail-closed (SIMULATION_ONLY)".to_string(),
+                        Some(format!(
+                            "strategy={}:{} signal={} err={}",
+                            signal.identity.strategy_id,
+                            signal.identity.strategy_version,
+                            signal.metadata.signal_id,
+                            err
+                        )),
+                        true,
+                        now_ms,
+                    );
+                    return Err(err);
+                }
+            }
+        }
+        let paper_intents: Vec<PaperOrderIntent> = qualified_intents
+            .into_iter()
+            .map(QualifiedPaperOrderIntent::into_paper_intent)
+            .collect();
+        let outcome = self.supervisor_tick(now_ms, jitter_ms, still_authorized, &paper_intents)?;
+        self.push_activity(
+            ControlEventKind::SimulatorTick,
+            "Qualified strategy signals routed to supervisor (SIMULATION_ONLY)".to_string(),
+            Some(format!(
+                "signals={} submitted={}",
+                signals.len(),
+                outcome.orders_submitted
+            )),
+            false,
+            now_ms,
+        );
+        Ok(outcome)
+    }
 }
 
 /// Configuration bounds for runtime heartbeat, drift, queue, and suspend checks (`V6-40`).
@@ -922,6 +1262,147 @@ mod tests {
         assert!(svc.acknowledge_suspend_reauth(true, false).is_err());
         assert!(svc.acknowledge_suspend_reauth(true, true).is_ok());
         assert!(!svc.runtime_health_reauth_required());
+        drop(svc);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    const TEST_CANDIDATE_SHA: &str =
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn write_qualified_projection(dir: &Path, strategy_id: &str, version: &str, sha: &str) {
+        let projection = format!(
+            r#"{{
+                "schema_version": "v1",
+                "simulation_only": true,
+                "eligible_dataset_available": true,
+                "independent_review_complete": true,
+                "experiments": [
+                    {{"experiment_id":"exp-pt11","attempt_id":"att-1",
+                      "strategy_identity":{{"strategy_id":"{strategy_id}","strategy_version":"{version}"}},
+                      "candidate_sha256":"{sha}","stage":"validation","outcome":"QUALIFIED",
+                      "failed_checks":[],"reason":"qualified for simulation",
+                      "trial_count":1,"sample_info":{{"session_count":5}},
+                      "identity_resolved":true,"simulation_only":true,
+                      "authorizes_live_trading":false,"mutates_oms_or_risk":false}}
+                ]
+            }}"#
+        );
+        let manifest_path = dir.join("qualification_status.json");
+        let pub_path = dir.join("qualification_projection_publication.json");
+        let digest = sha256_hex(projection.as_bytes());
+        std::fs::write(&manifest_path, &projection).unwrap();
+        std::fs::write(
+            &pub_path,
+            format!(r#"{{"status":"OK","projection_sha256":"{digest}"}}"#),
+        )
+        .unwrap();
+    }
+
+    fn sample_signal(strategy_id: &str, version: &str, sha: &str, signal_id: &str) -> StrategySignal {
+        StrategySignal {
+            identity: StrategyIdentity {
+                strategy_id: strategy_id.into(),
+                strategy_version: version.into(),
+                experiment_id: "exp-pt11".into(),
+                attempt_id: "att-1".into(),
+                candidate_sha256: sha.into(),
+            },
+            metadata: StrategySignalMetadata {
+                signal_id: signal_id.into(),
+                classification: TRADING_CLASSIFICATION_SIMULATION_ONLY.into(),
+                generated_at_ms: 120,
+                reduce_only: false,
+                rationale: Some("momentum breakout".into()),
+            },
+            symbol: "TCS".into(),
+            side: Side::Buy,
+            price: Price(100_00),
+            qty: Qty(2),
+        }
+    }
+
+    #[test]
+    fn pt11_qualified_signal_emits_simulation_only_intent_and_routes_through_oms() {
+        let (dir, mut svc) = setup_service("pt11-ok");
+        write_qualified_projection(&dir, "momentum.v1", "1.2.3", TEST_CANDIDATE_SHA);
+        start_ready_feed(&mut svc, 100);
+        svc.supervisor_start(100, &|| true, true).unwrap();
+
+        let signal = sample_signal("momentum.v1", "1.2.3", TEST_CANDIDATE_SHA, "sig-001");
+        let qual = svc.qualification_status_view();
+        let qintent = build_qualified_paper_intent(&qual, &signal).unwrap();
+        assert!(qintent.simulation_only());
+        assert_eq!(qintent.identity().strategy_id, "momentum.v1");
+        assert_eq!(qintent.identity().strategy_version, "1.2.3");
+        assert_eq!(
+            qintent.intent().idempotency_key,
+            "strat:momentum.v1:1.2.3:exp-pt11:sig-001"
+        );
+
+        let out = svc
+            .submit_qualified_strategy_signals(120, 0, &|| true, &[signal])
+            .unwrap();
+        assert_eq!(out.orders_submitted, 1);
+        let orders = svc.oms.orders_sorted();
+        assert_eq!(orders.len(), 1);
+        assert_eq!(orders[0].symbol, "TCS");
+        assert_eq!(orders[0].qty, Qty(2));
+        drop(svc);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn pt11_invalid_missing_or_unqualified_identity_fails_closed_atomically() {
+        let (dir, mut svc) = setup_service("pt11-fail-closed");
+        // No projection present -> EMPTY -> rejected.
+        let valid_sig = sample_signal("momentum.v1", "1.2.3", TEST_CANDIDATE_SHA, "sig-empty");
+        assert!(svc
+            .submit_qualified_strategy_signals(120, 0, &|| true, &[valid_sig.clone()])
+            .is_err());
+        assert!(svc.oms.orders_sorted().is_empty());
+
+        write_qualified_projection(&dir, "momentum.v1", "1.2.3", TEST_CANDIDATE_SHA);
+        start_ready_feed(&mut svc, 100);
+        svc.supervisor_start(100, &|| true, true).unwrap();
+
+        // Missing/invalid strategy_id, version mismatch, digest mismatch, non-SIMULATION_ONLY,
+        // and reduce-only Buy must all fail closed.
+        let mut bad_id = valid_sig.clone();
+        bad_id.identity.strategy_id = "BAD ID!".into();
+        let mut bad_ver = valid_sig.clone();
+        bad_ver.identity.strategy_version = "1.2.4".into();
+        let mut bad_sha = valid_sig.clone();
+        bad_sha.identity.candidate_sha256 = "f".repeat(64);
+        let mut bad_short_sha = valid_sig.clone();
+        bad_short_sha.identity.candidate_sha256 = "c1".into();
+        let mut non_sim = valid_sig.clone();
+        non_sim.metadata.classification = "LIVE".into();
+        let mut bad_reduce = valid_sig.clone();
+        bad_reduce.metadata.reduce_only = true;
+        let mut non_pos_qty = valid_sig.clone();
+        non_pos_qty.qty = Qty(0);
+
+        for bad in [
+            bad_id,
+            bad_ver,
+            bad_sha,
+            bad_short_sha,
+            non_sim,
+            bad_reduce,
+            non_pos_qty,
+        ] {
+            // Batch containing one valid + one bad signal must submit ZERO orders.
+            assert!(svc
+                .submit_qualified_strategy_signals(120, 0, &|| true, &[valid_sig.clone(), bad])
+                .is_err());
+            assert!(svc.oms.orders_sorted().is_empty());
+        }
+
+        // Projection claiming live authorization must be rejected even if QUALIFIED.
+        let mut bad_qual = svc.qualification_status_view();
+        bad_qual.authorizes_live_trading = true;
+        assert!(build_qualified_paper_intent(&bad_qual, &valid_sig).is_err());
+
         drop(svc);
         let _ = std::fs::remove_dir_all(dir);
     }
