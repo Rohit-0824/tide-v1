@@ -960,45 +960,22 @@ impl ControlService {
             });
         }
 
-        // Poll the feed supervisor BEFORE inspecting readiness so stale/disconnected
-        // transitions auto-pause and cancel resting entries prior to strategy evaluation.
-        let active_before = self
-            .oms
-            .orders_sorted()
-            .into_iter()
-            .filter(|o| o.state.is_active())
-            .count();
-        let pre_feed_action = if self.feed.status() != FeedStatus::Stopped {
-            let action = self.feed.poll(now_ms, jitter_ms);
-            self.apply_feed_action(action, now_ms)?;
-            action
-        } else {
-            FeedAction::None
-        };
-        let active_after = self
-            .oms
-            .orders_sorted()
-            .into_iter()
-            .filter(|o| o.state.is_active())
-            .count();
-        let pre_canceled = active_before.saturating_sub(active_after);
-        if self.session.status != SessionStatus::Running {
+        // A newly detected runtime gap must pause before evaluator state advances,
+        // even when the feed produced a fresh book after wake.
+        let preflight = self.supervisor_tick(now_ms, jitter_ms, still_authorized, &[])?;
+        if preflight.session_status != SessionStatus::Running {
+            let reason = if matches!(preflight.feed_action, FeedAction::DisconnectAndReset { .. }) {
+                StrategyAbstentionReason::StaleData
+            } else if self.health_guard.reauth_required() {
+                StrategyAbstentionReason::ReauthRequired
+            } else {
+                StrategyAbstentionReason::SessionNotRunning
+            };
             for ev in evaluators.iter() {
-                abstentions.push((
-                    ev.identity().strategy_id.clone(),
-                    StrategyAbstentionReason::StaleData,
-                ));
+                abstentions.push((ev.identity().strategy_id.clone(), reason.clone()));
             }
             return Ok(AutonomousPaperTickReport {
-                tick_outcome: SupervisorTickOutcome {
-                    session_status: self.session.status,
-                    feed_status: self.feed.status(),
-                    feed_action: pre_feed_action,
-                    auto_paused: true,
-                    pause_reason: Some("feed disconnect/reset".into()),
-                    orders_submitted: 0,
-                    orders_canceled: pre_canceled,
-                },
+                tick_outcome: preflight,
                 evaluated_count: 0,
                 signals_emitted: 0,
                 abstentions,
@@ -1014,9 +991,8 @@ impl ControlService {
                         StrategyAbstentionReason::FeedNotReady,
                     ));
                 }
-                let tick_outcome = self.supervisor_tick(now_ms, jitter_ms, still_authorized, &[])?;
                 return Ok(AutonomousPaperTickReport {
-                    tick_outcome,
+                    tick_outcome: preflight,
                     evaluated_count: 0,
                     signals_emitted: 0,
                     abstentions,
@@ -1031,9 +1007,8 @@ impl ControlService {
                     StrategyAbstentionReason::StaleData,
                 ));
             }
-            let tick_outcome = self.supervisor_tick(now_ms, jitter_ms, still_authorized, &[])?;
             return Ok(AutonomousPaperTickReport {
-                tick_outcome,
+                tick_outcome: preflight,
                 evaluated_count: 0,
                 signals_emitted: 0,
                 abstentions,
