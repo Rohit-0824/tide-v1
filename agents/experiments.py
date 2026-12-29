@@ -1223,25 +1223,45 @@ def plan_qualified_strategies(
     stale projections, authority violations, and resource-limit overflow are
     recorded as skips rather than silently scheduled.
     """
-    if max_strategies < 0:
-        raise ValueError("max_strategies must be non-negative")
-    if max_age_seconds is not None and max_age_seconds < 0:
-        raise ValueError("max_age_seconds must be non-negative")
-    now = (
-        _parse_utc(now_utc)
-        if isinstance(now_utc, str) and now_utc.strip()
-        else dt.datetime.now(dt.UTC)
-    )
-    generated = projection.get("generated_utc")
-    generated_text = generated if isinstance(generated, str) else None
-    generated_dt = _parse_utc(generated) if isinstance(generated, str) else None
-    stale = False
-    if max_age_seconds is not None:
-        stale = generated_dt is None or (now - generated_dt).total_seconds() > max_age_seconds
+    if type(max_strategies) is not int or max_strategies < 0:
+        raise ValueError("max_strategies must be a non-negative int")
+    if max_age_seconds is not None and (type(max_age_seconds) is not int or max_age_seconds < 0):
+        raise ValueError("max_age_seconds must be a non-negative int or None")
+    if now_utc is None:
+        now = dt.datetime.now(dt.UTC)
+    elif isinstance(now_utc, str) and now_utc.strip():
+        now = _parse_utc(now_utc)
+    else:
+        raise ValueError("now_utc must be a non-empty ISO-8601 UTC string or None")
 
     skipped: list[dict[str, object]] = []
+    if not isinstance(projection, dict):
+        skipped.append({"reason": "malformed_projection", "detail": "projection must be a dict"})
+        return SchedulerPlan((), tuple(skipped), max_strategies, None)
+
+    generated = projection.get("generated_utc")
+    generated_text = generated if isinstance(generated, str) else None
+    try:
+        generated_dt = _parse_utc(generated) if isinstance(generated, str) and generated.strip() else None
+    except ValueError:
+        generated_dt = None
+    stale = False
+    if max_age_seconds is not None:
+        if generated_dt is None or generated_dt > now:
+            stale = True
+        else:
+            stale = (now - generated_dt).total_seconds() > max_age_seconds
+
+    if projection.get("schema_version") != "v1":
+        skipped.append({"reason": "unsupported_schema_version", "detail": str(projection.get("schema_version"))})
+        return SchedulerPlan((), tuple(skipped), max_strategies, generated_text)
+    if projection.get("qualification_status") != "QUALIFIED":
+        skipped.append({"reason": "projection_not_qualified", "detail": str(projection.get("qualification_status"))})
+        return SchedulerPlan((), tuple(skipped), max_strategies, generated_text)
+
     plans: list[ScheduledStrategy] = []
     seen: set[tuple[str, str]] = set()
+    seen_experiments: set[str] = set()
     evaluated = set(already_evaluated or ())
     experiments = projection.get("experiments")
     if not isinstance(experiments, list):
@@ -1256,6 +1276,9 @@ def plan_qualified_strategies(
             continue
         if not isinstance(record, dict):
             skipped.append({**base, "reason": "invalid_record"})
+            continue
+        if not isinstance(experiment_id, str) or not experiment_id.strip():
+            skipped.append({**base, "reason": "invalid_experiment_id"})
             continue
         if record.get("outcome") != "QUALIFIED":
             skipped.append({**base, "reason": f"not_qualified:{record.get('outcome')}"})
@@ -1273,14 +1296,14 @@ def plan_qualified_strategies(
         identity = record.get("strategy_identity")
         strategy_id = identity.get("strategy_id") if isinstance(identity, dict) else None
         candidate_sha = record.get("candidate_sha256")
-        if not isinstance(strategy_id, str) or not strategy_id:
+        if not isinstance(strategy_id, str) or not strategy_id.strip():
             skipped.append({**base, "reason": "invalid_identity"})
             continue
-        if not isinstance(candidate_sha, str) or not candidate_sha:
+        if not hex_digest(candidate_sha):
             skipped.append({**base, "reason": "invalid_candidate_sha"})
             continue
         key = (strategy_id, candidate_sha)
-        if key in seen:
+        if key in seen or experiment_id in seen_experiments:
             skipped.append({**base, "reason": "duplicate_evaluation"})
             continue
         if experiment_id in evaluated or strategy_id in evaluated or candidate_sha in evaluated:
@@ -1290,6 +1313,7 @@ def plan_qualified_strategies(
             skipped.append({**base, "reason": "resource_limit"})
             continue
         seen.add(key)
+        seen_experiments.add(experiment_id)
         plans.append(
             ScheduledStrategy(
                 strategy_id=strategy_id,

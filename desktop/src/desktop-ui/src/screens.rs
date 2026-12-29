@@ -2752,6 +2752,32 @@ mod tests {
         text
     }
 
+    fn collect_last_frame_ui_text(mut draw: impl FnMut(&mut egui::Ui)) -> String {
+        let ctx = Context::default();
+        let mut last = String::new();
+        for _ in 0..3u32 {
+            last.clear();
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 900.0))),
+                time: Some(0.016),
+                predicted_dt: 0.016,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                CentralPanel::default().show(ui, |ui| draw(ui));
+            });
+            for clipped in &out.shapes {
+                if let Shape::Text(ts) = &clipped.shape {
+                    last.push_str(ts.galley.text());
+                    last.push('
+');
+                }
+            }
+            out.textures_delta.clear();
+        }
+        last
+    }
+
     #[test]
     fn emergency_recovery_shows_authoritative_counts_and_falls_back_when_absent() {
         let risk = test_risk();
@@ -2836,7 +2862,7 @@ mod tests {
         let mut hist = test_history();
         hist.realized_pnl = Some(Money(999_900));
         hist.cumulative_fees = Some(Money(12_300));
-        let text = collect_ui_text(|ui| {
+        let text = collect_last_frame_ui_text(|ui| {
             render_pnl_waterfall(ui, &crate::theme::DARK_TOKENS, &snap, Some(&hist));
         });
         assert!(text.contains("Gross P&L (hypothetical)"));
@@ -2844,7 +2870,7 @@ mod tests {
         assert!(text.contains("Unrealized P&L (hypothetical)"));
         assert!(text.contains("Cumulative Fees"));
         assert!(text.contains("Net P&L (hypothetical)"));
-        assert_eq!(text.matches("Unavailable").count(), 15); // 5 rows x 3 frames in collect_ui_text
+        assert_eq!(text.matches("Unavailable").count(), 5);
         assert!(!text.contains("9,999.00"));
         assert!(!text.contains("123.00"));
     }
@@ -2852,18 +2878,33 @@ mod tests {
     #[test]
     fn pt15_pnl_waterfall_shows_exact_gross_realized_unrealized_fees_and_net() {
         let mut snap = test_snapshot();
+        snap.starting_capital = Some(Money(100_000));
         snap.realized_pnl = Some(Money(600));
         snap.unrealized_pnl = Some(Money(250));
         snap.fees = Some(Money(400));
         snap.net_pnl = Some(Money(850));
         snap.gross_pnl = Some(Money(1_250));
-        let text = collect_ui_text(|ui| {
+        let text = collect_last_frame_ui_text(|ui| {
             render_pnl_waterfall(ui, &crate::theme::DARK_TOKENS, &snap, None);
         });
-        assert!(text.contains(&crate::format::format_pnl_inr(Money(1_250))));
-        assert!(text.contains(&crate::format::format_pnl_inr(Money(600))));
-        assert!(text.contains(&crate::format::format_pnl_inr(Money(250))));
-        assert!(text.contains(&crate::format::format_money_inr(Money(400))));
-        assert!(text.contains(&crate::format::format_pnl_inr(Money(850))));
+        let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        for (label, expected) in [
+            ("Starting Capital", crate::format::format_money_inr(Money(100_000))),
+            ("Gross P&L (hypothetical)", crate::format::format_pnl_inr(Money(1_250))),
+            ("Realized P&L (hypothetical)", crate::format::format_pnl_inr(Money(600))),
+            ("Unrealized P&L (hypothetical)", crate::format::format_pnl_inr(Money(250))),
+            ("Cumulative Fees", crate::format::format_money_inr(Money(400))),
+            ("Net P&L (hypothetical)", crate::format::format_pnl_inr(Money(850))),
+        ] {
+            let pos = lines
+                .iter()
+                .position(|&l| l == label)
+                .unwrap_or_else(|| panic!("missing row label {label} in {lines:?}"));
+            assert_eq!(
+                lines.get(pos + 1).copied(),
+                Some(expected.as_str()),
+                "row {label} value mismatch in {lines:?}"
+            );
+        }
     }
 }

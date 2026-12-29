@@ -148,6 +148,53 @@ class SchedulerPlannerTests(unittest.TestCase):
         self.assertEqual([item.experiment_id for item in plan.strategies], ["e2"])
         self.assertEqual(plan.skipped[0]["reason"], "already_evaluated")
 
+    def test_invalid_experiment_sha_authority_schema_and_future_timestamp(self) -> None:
+        plan = plan_qualified_strategies(
+            _projection([
+                _record("", "s1", "a" * 64),
+                _record("e2", "s2", "not-a-hex-sha"),
+                _record("e3", "s3", "c" * 64, simulation_only=False),
+                _record("e4", "s4", "d" * 64, mutates_oms_or_risk=True),
+                _record("e5", "   ", "e" * 64),
+                _record("e6", "s6", "f" * 64),
+                _record("e6", "s7", "0" * 64),
+            ]),
+            max_age_seconds=3600,
+            now_utc="2026-12-29T01:00:00Z",
+        )
+        self.assertEqual([item.experiment_id for item in plan.strategies], ["e6"])
+        reasons = [item["reason"] for item in plan.skipped]
+        self.assertIn("invalid_experiment_id", reasons)
+        self.assertIn("invalid_candidate_sha", reasons)
+        self.assertIn("authority_violation", reasons)
+        self.assertIn("invalid_identity", reasons)
+        self.assertIn("duplicate_evaluation", reasons)
+
+        non_qual = _projection([_record("e1", "s1", "a" * 64)])
+        non_qual["qualification_status"] = "REJECTED"
+        self.assertEqual(
+            plan_qualified_strategies(non_qual, max_age_seconds=3600, now_utc="2026-12-29T01:00:00Z").strategies,
+            (),
+        )
+
+        bad_schema = _projection([_record("e1", "s1", "a" * 64)])
+        bad_schema["schema_version"] = "v99"
+        self.assertEqual(
+            plan_qualified_strategies(bad_schema, max_age_seconds=3600, now_utc="2026-12-29T01:00:00Z").strategies,
+            (),
+        )
+
+        future = _projection([_record("e1", "s1", "a" * 64)], generated="2026-12-30T00:00:00Z")
+        self.assertEqual(
+            plan_qualified_strategies(future, max_age_seconds=3600, now_utc="2026-12-29T01:00:00Z").skipped[0]["reason"],
+            "stale_projection",
+        )
+
+        with self.assertRaises(ValueError):
+            plan_qualified_strategies(_projection([]), now_utc="   ")
+        with self.assertRaises(ValueError):
+            plan_qualified_strategies(_projection([]), max_strategies=True)  # type: ignore[arg-type]
+
 
 if __name__ == "__main__":
     unittest.main()

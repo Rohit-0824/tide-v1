@@ -83,7 +83,7 @@ impl QualifiedPaperOrderIntent {
         &self.intent
     }
 
-    pub fn into_paper_intent(self) -> PaperOrderIntent {
+    pub(crate) fn into_paper_intent(self) -> PaperOrderIntent {
         self.intent
     }
 
@@ -124,6 +124,9 @@ fn is_valid_semver(version: &str) -> bool {
     let mut count = 0usize;
     for part in &mut parts {
         if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        if part.len() > 1 && part.starts_with('0') {
             return false;
         }
         if part.parse::<u16>().is_err() {
@@ -224,7 +227,7 @@ fn validate_strategy_signal(signal: &StrategySignal) -> Result<(), AppError> {
 /// Fails closed on missing/invalid strategy identity, version mismatch,
 /// digest mismatch, non-`SIMULATION_ONLY` classification, or non-`QUALIFIED`
 /// aggregate/experiment state. Never authorizes live trading or bypasses `RiskEngine`.
-pub fn build_qualified_paper_intent(
+pub(crate) fn build_qualified_paper_intent(
     qualification: &QualificationStatusView,
     signal: &StrategySignal,
 ) -> Result<QualifiedPaperOrderIntent, AppError> {
@@ -289,10 +292,11 @@ pub fn build_qualified_paper_intent(
     }
 
     let idempotency_key = format!(
-        "strat:{}:{}:{}:{}",
+        "strat:{}:{}:{}:{}:{}",
         signal.identity.strategy_id,
         signal.identity.strategy_version,
         signal.identity.experiment_id,
+        signal.identity.attempt_id,
         signal.metadata.signal_id
     );
     if idempotency_key.len() > 224 {
@@ -613,6 +617,13 @@ impl ControlService {
                 let _ = self.supervisor_pause(now_ms, Some("emergency lock engaged".into()))?;
                 auto_paused = true;
             }
+            if intents.len() > self.health_guard.config.max_queue_depth {
+                return Err(AppError::InvalidTransition(format!(
+                    "intent batch size {} exceeds max_queue_depth {}",
+                    intents.len(),
+                    self.health_guard.config.max_queue_depth
+                )));
+            }
             // Under emergency lock, ONLY bounded reduce-only sell exits are permitted.
             // Invalid non-sell reduce-only intents are intentionally skipped (not
             // returned as Err) so valid subsequent sell exits in the same batch still execute.
@@ -771,10 +782,12 @@ impl ControlService {
     }
 
     /// Evaluates strategy signals against the single authoritative
-    /// `QualificationStatusView`, constructs typed `SIMULATION_ONLY`
-    /// [`QualifiedPaperOrderIntent`] values atomically (fail-closed if ANY
-    /// signal is invalid or unqualified), and routes them strictly through
-    /// `self.supervisor_tick` -> `self.oms` (independent `RiskEngine`).
+    /// `QualificationStatusView`, enforces `max_queue_depth` upfront, validates
+    /// and constructs typed `SIMULATION_ONLY` [`QualifiedPaperOrderIntent`]
+    /// values atomically (fail-closed if ANY signal is invalid or unqualified),
+    /// and routes them sequentially through `self.supervisor_tick` -> `self.oms`
+    /// (independent `RiskEngine`). Note: `supervisor_tick` itself is the
+    /// low-level supervisor/fixture tick; strategy callers must use this method.
     pub fn submit_qualified_strategy_signals(
         &mut self,
         now_ms: u64,
@@ -784,6 +797,13 @@ impl ControlService {
     ) -> Result<SupervisorTickOutcome, AppError> {
         if signals.is_empty() {
             return self.supervisor_tick(now_ms, jitter_ms, still_authorized, &[]);
+        }
+        if signals.len() > self.health_guard.config.max_queue_depth {
+            return Err(AppError::InvalidTransition(format!(
+                "strategy signal batch size {} exceeds max_queue_depth {}",
+                signals.len(),
+                self.health_guard.config.max_queue_depth
+            )));
         }
         let qualification = self.qualification_status_view();
         let mut qualified_intents = Vec::with_capacity(signals.len());
@@ -1270,32 +1290,42 @@ mod tests {
         "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
     fn write_qualified_projection(dir: &Path, strategy_id: &str, version: &str, sha: &str) {
-        let projection = format!(
-            r#"{{
-                "schema_version": "v1",
+        let projection = serde_json::json!({
+            "schema_version": "v1",
+            "simulation_only": true,
+            "eligible_dataset_available": true,
+            "independent_review_complete": true,
+            "experiments": [{
+                "experiment_id": "exp-pt11",
+                "attempt_id": "att-1",
+                "strategy_identity": {
+                    "strategy_id": strategy_id,
+                    "strategy_version": version,
+                },
+                "candidate_sha256": sha,
+                "stage": "validation",
+                "outcome": "QUALIFIED",
+                "failed_checks": [],
+                "reason": "qualified for simulation",
+                "trial_count": 1,
+                "sample_info": { "session_count": 5 },
+                "identity_resolved": true,
                 "simulation_only": true,
-                "eligible_dataset_available": true,
-                "independent_review_complete": true,
-                "experiments": [
-                    {{"experiment_id":"exp-pt11","attempt_id":"att-1",
-                      "strategy_identity":{{"strategy_id":"{strategy_id}","strategy_version":"{version}"}},
-                      "candidate_sha256":"{sha}","stage":"validation","outcome":"QUALIFIED",
-                      "failed_checks":[],"reason":"qualified for simulation",
-                      "trial_count":1,"sample_info":{{"session_count":5}},
-                      "identity_resolved":true,"simulation_only":true,
-                      "authorizes_live_trading":false,"mutates_oms_or_risk":false}}
-                ]
-            }}"#
-        );
+                "authorizes_live_trading": false,
+                "mutates_oms_or_risk": false,
+            }]
+        })
+        .to_string();
         let manifest_path = dir.join("qualification_status.json");
         let pub_path = dir.join("qualification_projection_publication.json");
         let digest = sha256_hex(projection.as_bytes());
         std::fs::write(&manifest_path, &projection).unwrap();
-        std::fs::write(
-            &pub_path,
-            format!(r#"{{"status":"OK","projection_sha256":"{digest}"}}"#),
-        )
-        .unwrap();
+        let pub_doc = serde_json::json!({
+            "status": "OK",
+            "projection_sha256": digest,
+        })
+        .to_string();
+        std::fs::write(&pub_path, &pub_doc).unwrap();
     }
 
     fn sample_signal(strategy_id: &str, version: &str, sha: &str, signal_id: &str) -> StrategySignal {
@@ -1336,7 +1366,7 @@ mod tests {
         assert_eq!(qintent.identity().strategy_version, "1.2.3");
         assert_eq!(
             qintent.intent().idempotency_key,
-            "strat:momentum.v1:1.2.3:exp-pt11:sig-001"
+            "strat:momentum.v1:1.2.3:exp-pt11:att-1:sig-001"
         );
 
         let out = svc
