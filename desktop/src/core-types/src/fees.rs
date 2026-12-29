@@ -1,6 +1,7 @@
 //! Versioned integer fee policies for one NSE cash-equity paper order.
 //! The original legacy fee remains the default. An estimated fee policy must
 //! be bound to a new simulated order explicitly.
+use crate::rules::EffectiveDate;
 use crate::{simulated_fee_for_qty, Money, Price, Qty, Side};
 use serde::{Deserialize, Serialize};
 
@@ -281,7 +282,9 @@ impl ExactRate {
     }
 }
 
-/// Exact rational paise value (`numerator / denominator`, always reduced when constructed via `new`).
+/// Exact rational paise value (`numerator / denominator`).
+/// Always reduced to lowest terms with `denominator > 0` when constructed via `new`;
+/// derived `PartialEq`/`Eq` compares raw `(numerator, denominator)` fields.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ExactRationalPaise {
     pub numerator: i128,
@@ -335,6 +338,7 @@ fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
 }
 
 fn is_valid_sha256_hex(text: &str) -> bool {
+    // Canonical lowercase 64-character SHA-256 hex digest only (fail closed on uppercase).
     text.len() == 64
         && text
             .bytes()
@@ -599,12 +603,18 @@ impl ChargeRuleRegistry {
                 && rule.segment == query.segment
                 && rule.instrument_class == query.instrument_class
                 && rule.charge_type == query.charge_type
-                && rule.is_effective_on(query.trade_date)
             {
-                if matched.is_some() {
-                    return Err(ChargeUnverifiedReason::AmbiguousOverlappingRules);
+                if let Some(end) = rule.effective_to {
+                    if end < rule.effective_from {
+                        return Err(ChargeUnverifiedReason::InvalidRuleDefinition);
+                    }
                 }
-                matched = Some(rule);
+                if rule.is_effective_on(query.trade_date) {
+                    if matched.is_some() {
+                        return Err(ChargeUnverifiedReason::AmbiguousOverlappingRules);
+                    }
+                    matched = Some(rule);
+                }
             }
         }
         let rule = matched.ok_or(ChargeUnverifiedReason::MissingRule)?;
@@ -612,12 +622,23 @@ impl ChargeRuleRegistry {
         Ok(rule)
     }
 
+    fn validate_query_non_negative(query: &ChargeQuery) -> Result<(), ChargeUnverifiedReason> {
+        if query.turnover.is_some_and(|v| v.0 < 0)
+            || query.quantity.is_some_and(|v| v.0 < 0)
+            || query.option_premium.is_some_and(|v| v.0 < 0)
+            || query.unit_count.is_some_and(|v| v < 0)
+        {
+            return Err(ChargeUnverifiedReason::InvalidInput);
+        }
+        Ok(())
+    }
+
     pub fn evaluate_single(&self, query: &ChargeQuery) -> ChargeEvaluationResult {
         self.evaluate_accrual(std::slice::from_ref(query))
     }
 
     /// Accrue exact unrounded rational charges across all queries belonging to the
-    /// same verified rule and `AssessmentUnit`, then round once at the unit boundary.
+    /// same verified rule instance, trade date, and `AssessmentUnit`, then round once.
     pub fn evaluate_accrual(&self, queries: &[ChargeQuery]) -> ChargeEvaluationResult {
         if queries.is_empty() {
             return ChargeEvaluationResult::unverified(ChargeUnverifiedReason::InvalidInput);
@@ -626,18 +647,22 @@ impl ChargeRuleRegistry {
             Ok(rule) => rule,
             Err(reason) => return ChargeEvaluationResult::unverified(reason),
         };
+        if queries.len() > 1 && first_rule.assessment_unit == AssessmentUnit::Trade {
+            return ChargeEvaluationResult::unverified(ChargeUnverifiedReason::InvalidInput);
+        }
         let mut exact_total = ExactRationalPaise::ZERO;
         let mut any_included = false;
         let mut first_exclusion: Option<String> = None;
 
         for query in queries {
+            if let Err(reason) = Self::validate_query_non_negative(query) {
+                return ChargeEvaluationResult::unverified(reason);
+            }
             let rule = match self.resolve_rule(query) {
                 Ok(rule) => rule,
                 Err(reason) => return ChargeEvaluationResult::unverified(reason),
             };
-            if rule.rule_id != first_rule.rule_id
-                || rule.assessment_unit != first_rule.assessment_unit
-            {
+            if !std::ptr::eq(rule, first_rule) || query.trade_date != queries[0].trade_date {
                 return ChargeEvaluationResult::unverified(ChargeUnverifiedReason::InvalidInput);
             }
             if let Some(reason) = rule.matched_exclusion(query) {

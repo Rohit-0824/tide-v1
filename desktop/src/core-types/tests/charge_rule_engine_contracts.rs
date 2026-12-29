@@ -414,3 +414,180 @@ fn legacy_5000600_oracle_remains_untouched() {
         .unwrap();
     assert_eq!(closing, Money(5_000_600));
 }
+
+#[test]
+fn accrual_guards_mixed_exclusions_and_trade_unit_limit() {
+    let mut reg = ChargeRuleRegistry::new();
+    let mut sell_rule = synthetic_rule("SYNTH-DUP-ID");
+    sell_rule.effective_from = d(2026, 1, 1);
+    sell_rule.effective_to = Some(d(2026, 6, 30));
+    sell_rule.side = ChargeSideScope::SellOnly;
+    sell_rule.assessment_unit = AssessmentUnit::Order;
+    sell_rule.exact_rate = ExactRate {
+        numerator: 1,
+        denominator: 10,
+    };
+    reg.register(sell_rule);
+
+    // Same rule_id registered for a later non-overlapping period must NOT blend.
+    let mut later_same_id = synthetic_rule("SYNTH-DUP-ID");
+    later_same_id.effective_from = d(2026, 7, 1);
+    later_same_id.effective_to = None;
+    later_same_id.assessment_unit = AssessmentUnit::Order;
+    reg.register(later_same_id);
+
+    // Empty batch rejected.
+    assert_eq!(
+        reg.evaluate_accrual(&[]),
+        ChargeEvaluationResult::unverified(ChargeUnverifiedReason::InvalidInput)
+    );
+
+    // Mixed excluded + included queries under same rule instance accrue only included.
+    let mut buy_q = base_query(d(2026, 6, 15));
+    buy_q.side = Side::Buy;
+    buy_q.turnover = Some(Money(50));
+    let mut sell_q = base_query(d(2026, 6, 15));
+    sell_q.side = Side::Sell;
+    sell_q.turnover = Some(Money(50));
+    match reg.evaluate_accrual(&[buy_q.clone(), sell_q.clone()]) {
+        ChargeEvaluationResult::Evaluated {
+            exact_unrounded,
+            rounded_paise,
+            ..
+        } => {
+            assert_eq!(
+                exact_unrounded,
+                ExactRationalPaise {
+                    numerator: 5,
+                    denominator: 1
+                }
+            );
+            assert_eq!(rounded_paise, Money(5));
+        }
+        other => panic!("expected Evaluated(5), got {other:?}"),
+    }
+
+    // All-excluded multi-query batch returns Excluded.
+    assert_eq!(
+        reg.evaluate_accrual(&[buy_q.clone(), buy_q.clone()]),
+        ChargeEvaluationResult::Excluded {
+            rule_id: "SYNTH-DUP-ID".to_owned(),
+            matched_exclusion: "side_excluded".to_owned(),
+        }
+    );
+
+    // Negative field on an excluded query fails closed before short-circuiting to Excluded.
+    let mut bad_excl = buy_q;
+    bad_excl.turnover = Some(Money(-1));
+    assert_eq!(
+        reg.evaluate_single(&bad_excl),
+        ChargeEvaluationResult::unverified(ChargeUnverifiedReason::InvalidInput)
+    );
+
+    // Different trade dates or distinct rule instances sharing rule_id fail closed.
+    let mut later_q = base_query(d(2026, 7, 1));
+    later_q.side = Side::Sell;
+    assert_eq!(
+        reg.evaluate_accrual(&[sell_q.clone(), later_q]),
+        ChargeEvaluationResult::unverified(ChargeUnverifiedReason::InvalidInput)
+    );
+
+    // AssessmentUnit::Trade rejects multi-query accrual batches.
+    let mut trade_reg = ChargeRuleRegistry::new();
+    let mut trade_rule = synthetic_rule("SYNTH-TRADE-UNIT");
+    trade_rule.assessment_unit = AssessmentUnit::Trade;
+    trade_reg.register(trade_rule);
+    assert_eq!(
+        trade_reg.evaluate_accrual(&[base_query(d(2026, 6, 15)), base_query(d(2026, 6, 15))]),
+        ChargeEvaluationResult::unverified(ChargeUnverifiedReason::InvalidInput)
+    );
+}
+
+#[test]
+fn validation_edge_cases_rational_safety_and_serde_roundtrip() {
+    // Uppercase, 63-char, and 65-char SHA-256 digests fail closed (canonical lowercase required).
+    for bad_sha in [
+        SYNTHETIC_SHA.to_ascii_uppercase(),
+        SYNTHETIC_SHA[..63].to_owned(),
+        format!("{SYNTHETIC_SHA}0"),
+    ] {
+        let mut reg = ChargeRuleRegistry::new();
+        let mut r = synthetic_rule("SYNTH-SHA-CASE");
+        r.source_sha256 = bad_sha;
+        reg.register(r);
+        assert_eq!(
+            reg.evaluate_single(&base_query(d(2026, 6, 15))),
+            ChargeEvaluationResult::unverified(ChargeUnverifiedReason::InvalidProvenance)
+        );
+    }
+
+    // Empty rule_id, charge_type, and negative exact_rate fail closed.
+    for mutate in [
+        (|r: &mut VersionedChargeRule| r.rule_id = "  ".to_owned()) as fn(&mut VersionedChargeRule),
+        |r| r.exact_rate.numerator = -1,
+    ] {
+        let mut reg = ChargeRuleRegistry::new();
+        let mut r = synthetic_rule("SYNTH-DEF");
+        mutate(&mut r);
+        reg.register(r);
+        assert_eq!(
+            reg.evaluate_single(&base_query(d(2026, 6, 15))),
+            ChargeEvaluationResult::unverified(ChargeUnverifiedReason::InvalidRuleDefinition)
+        );
+    }
+
+    // ExactRationalPaise and rounding safety edge cases.
+    assert!(ExactRationalPaise::new(1, 0).is_none());
+    assert!(ExactRationalPaise::new(1, -2).is_none());
+    assert_eq!(
+        ExactRationalPaise::new(i128::MIN, 2),
+        Some(ExactRationalPaise {
+            numerator: i128::MIN / 2,
+            denominator: 1
+        })
+    );
+    assert!(ExactRationalPaise {
+        numerator: i128::MAX,
+        denominator: 1
+    }
+    .checked_add(ExactRationalPaise {
+        numerator: 1,
+        denominator: 1
+    })
+    .is_none());
+    assert!(round_rational_to_quantum(
+        ExactRationalPaise {
+            numerator: i128::from(i64::MAX) + 1,
+            denominator: 1
+        },
+        1,
+        RoundingMethod::Floor
+    )
+    .is_none());
+    assert!(round_rational_to_quantum(
+        ExactRationalPaise {
+            numerator: -1,
+            denominator: 1
+        },
+        1,
+        RoundingMethod::Ceiling
+    )
+    .is_none());
+
+    // Serde round-trip for ChargeEvaluationResult, VersionedChargeRule, and ChargeQuery.
+    let rule = synthetic_rule("SYNTH-SERDE");
+    let query = base_query(d(2026, 6, 15));
+    let mut reg = ChargeRuleRegistry::new();
+    reg.register(rule.clone());
+    let eval = reg.evaluate_single(&query);
+
+    let rule_rt: VersionedChargeRule =
+        serde_json::from_str(&serde_json::to_string(&rule).unwrap()).unwrap();
+    let query_rt: ChargeQuery =
+        serde_json::from_str(&serde_json::to_string(&query).unwrap()).unwrap();
+    let eval_rt: ChargeEvaluationResult =
+        serde_json::from_str(&serde_json::to_string(&eval).unwrap()).unwrap();
+    assert_eq!(rule_rt, rule);
+    assert_eq!(query_rt, query);
+    assert_eq!(eval_rt, eval);
+}
