@@ -935,10 +935,10 @@ impl ControlService {
 
         let pre_block = if !still_authorized() {
             Some(StrategyAbstentionReason::Unauthorized)
-        } else if self.health_guard.reauth_required() {
-            Some(StrategyAbstentionReason::ReauthRequired)
         } else if self.emergency_locked() {
             Some(StrategyAbstentionReason::EmergencyLocked)
+        } else if self.health_guard.reauth_required() {
+            Some(StrategyAbstentionReason::ReauthRequired)
         } else if self.oms.is_recovery_blocked() {
             Some(StrategyAbstentionReason::RecoveryBlocked)
         } else if self.session.status != SessionStatus::Running {
