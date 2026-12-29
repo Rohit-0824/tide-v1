@@ -3,12 +3,12 @@
 //! session timestamp guards, and reconnect backoff. Zero network, zero
 //! credentials, `#![forbid(unsafe_code)]`.
 
+use market_data::contracts::InstrumentId;
 use market_data::{
-    validate_authorize_uri, validate_wss_redirect_uri, upstox_v3_mode_cap, UpstoxV3Mode,
+    upstox_v3_mode_cap, validate_authorize_uri, validate_wss_redirect_uri, UpstoxV3Mode,
     UpstoxV3ReadOnlyConfig, UpstoxV3ReconnectBackoff, UpstoxV3SessionStatus,
     UpstoxV3SubscriptionManager,
 };
-use market_data::contracts::InstrumentId;
 
 fn valid_authorize_uri() -> &'static str {
     "https://api.upstox.com/v3/feed/market-data-feed/authorize"
@@ -33,8 +33,9 @@ fn authorize_uri_exact_match_passes() {
 
 #[test]
 fn authorize_uri_wrong_host_rejected() {
-    let err = validate_authorize_uri("https://api.upstox.com/v3/feed/market-data-feed/authorize/extra")
-        .expect_err("trailing path must fail");
+    let err =
+        validate_authorize_uri("https://api.upstox.com/v3/feed/market-data-feed/authorize/extra")
+            .expect_err("trailing path must fail");
     assert!(err.to_string().contains("invalid authorize URI"));
 }
 
@@ -74,14 +75,16 @@ fn wss_uri_with_port_443_passes() {
 fn wss_uri_with_only_request_id_passes() {
     validate_wss_redirect_uri(
         "wss://mumbai.upstox.com/market-data-feeder/v3/upstox-developer-api/feeds?requestId=r1",
-    ).expect("WSS URI with only requestId must pass");
+    )
+    .expect("WSS URI with only requestId must pass");
 }
 
 #[test]
 fn wss_uri_with_only_code_passes() {
     validate_wss_redirect_uri(
         "wss://mumbai.upstox.com/market-data-feeder/v3/upstox-developer-api/feeds?code=c1",
-    ).expect("WSS URI with only code must pass");
+    )
+    .expect("WSS URI with only code must pass");
 }
 
 #[test]
@@ -226,13 +229,8 @@ fn wss_uri_wrong_order_paths_rejected() {
 
 #[test]
 fn read_only_config_valid_construction_passes() {
-    let cfg = UpstoxV3ReadOnlyConfig::new(
-        "upstox-v3",
-        valid_authorize_uri(),
-        valid_wss_uri(),
-        128,
-    )
-    .expect("valid config must construct");
+    let cfg = UpstoxV3ReadOnlyConfig::new("upstox-v3", valid_authorize_uri(), valid_wss_uri(), 128)
+        .expect("valid config must construct");
     assert_eq!(cfg.provider_id, "upstox-v3");
     assert_eq!(cfg.authorize_uri, valid_authorize_uri());
     assert_eq!(cfg.wss_redirect_uri, valid_wss_uri());
@@ -265,49 +263,29 @@ fn read_only_config_invalid_wss_uri_rejected() {
 
 #[test]
 fn read_only_config_empty_provider_id_rejected() {
-    let err = UpstoxV3ReadOnlyConfig::new(
-        "",
-        valid_authorize_uri(),
-        valid_wss_uri(),
-        128,
-    )
-    .expect_err("empty provider ID must fail");
+    let err = UpstoxV3ReadOnlyConfig::new("", valid_authorize_uri(), valid_wss_uri(), 128)
+        .expect_err("empty provider ID must fail");
     assert!(err.to_string().contains("invalid provider ID"));
 }
 
 #[test]
 fn read_only_config_queue_capacity_zero_rejected() {
-    let err = UpstoxV3ReadOnlyConfig::new(
-        "upstox-v3",
-        valid_authorize_uri(),
-        valid_wss_uri(),
-        0,
-    )
-    .expect_err("zero queue capacity must fail");
+    let err = UpstoxV3ReadOnlyConfig::new("upstox-v3", valid_authorize_uri(), valid_wss_uri(), 0)
+        .expect_err("zero queue capacity must fail");
     assert!(err.to_string().contains("invalid queue capacity"));
 }
 
 #[test]
 fn read_only_config_queue_capacity_over_limit_rejected() {
-    let err = UpstoxV3ReadOnlyConfig::new(
-        "upstox-v3",
-        valid_authorize_uri(),
-        valid_wss_uri(),
-        257,
-    )
-    .expect_err("over-limit queue capacity must fail");
+    let err = UpstoxV3ReadOnlyConfig::new("upstox-v3", valid_authorize_uri(), valid_wss_uri(), 257)
+        .expect_err("over-limit queue capacity must fail");
     assert!(err.to_string().contains("invalid queue capacity"));
 }
 
 #[test]
 fn read_only_config_revalidate_passes() {
-    let cfg = UpstoxV3ReadOnlyConfig::new(
-        "upstox-v3",
-        valid_authorize_uri(),
-        valid_wss_uri(),
-        128,
-    )
-    .expect("valid config must construct");
+    let cfg = UpstoxV3ReadOnlyConfig::new("upstox-v3", valid_authorize_uri(), valid_wss_uri(), 128)
+        .expect("valid config must construct");
     cfg.validate().expect("re-validation must pass");
 }
 
@@ -321,17 +299,17 @@ fn subscription_manager_ltpc_cap_enforced() {
     let cap = upstox_v3_mode_cap(UpstoxV3Mode::Ltpc);
     assert_eq!(cap, 5000);
     for i in 0..cap {
-        mgr.subscribe(&inst_id(&format!("NSE_EQ|INE{i:011}")), UpstoxV3Mode::Ltpc, 1_000 + i as u64)
-            .expect("ltpc subscribe under cap must pass");
+        mgr.subscribe(
+            &inst_id(&format!("NSE_EQ|INE{i:011}")),
+            UpstoxV3Mode::Ltpc,
+            1_000 + i as u64,
+        )
+        .expect("ltpc subscribe under cap must pass");
     }
     assert_eq!(mgr.mode_count(UpstoxV3Mode::Ltpc), cap);
     // One more must exceed the cap.
     let err = mgr
-        .subscribe(
-            &inst_id("NSE_EQ|INE99999999999"),
-            UpstoxV3Mode::Ltpc,
-            2_000,
-        )
+        .subscribe(&inst_id("NSE_EQ|INE99999999999"), UpstoxV3Mode::Ltpc, 2_000)
         .expect_err("ltpc over cap must fail");
     assert!(err.to_string().contains("subscription limit exceeded"));
 }
@@ -369,7 +347,11 @@ fn subscription_manager_full_d30_cap_enforced() {
         .expect("full_d30 subscribe under cap must pass");
     }
     let err = mgr
-        .subscribe(&inst_id("NSE_EQ|INE99999999999"), UpstoxV3Mode::FullD30, 2_000)
+        .subscribe(
+            &inst_id("NSE_EQ|INE99999999999"),
+            UpstoxV3Mode::FullD30,
+            2_000,
+        )
         .expect_err("full_d30 over cap must fail");
     assert!(err.to_string().contains("subscription limit exceeded"));
 }
@@ -401,7 +383,8 @@ fn subscription_manager_option_greeks_cap_enforced() {
 fn subscription_manager_duplicate_subscription_rejected() {
     let mut mgr = UpstoxV3SubscriptionManager::new();
     let inst = inst_id("NSE_EQ|INE002A01018");
-    mgr.subscribe(&inst, UpstoxV3Mode::Ltpc, 1_000).expect("first subscribe must pass");
+    mgr.subscribe(&inst, UpstoxV3Mode::Ltpc, 1_000)
+        .expect("first subscribe must pass");
     let err = mgr
         .subscribe(&inst, UpstoxV3Mode::Ltpc, 1_001)
         .expect_err("duplicate subscribe must fail");
@@ -412,9 +395,12 @@ fn subscription_manager_duplicate_subscription_rejected() {
 fn subscription_manager_same_instrument_different_modes_allowed() {
     let mut mgr = UpstoxV3SubscriptionManager::new();
     let inst = inst_id("NSE_EQ|INE002A01018");
-    mgr.subscribe(&inst, UpstoxV3Mode::Ltpc, 1_000).expect("ltpc subscribe must pass");
-    mgr.subscribe(&inst, UpstoxV3Mode::Full, 1_001).expect("full subscribe must pass");
-    mgr.subscribe(&inst, UpstoxV3Mode::FullD30, 1_002).expect("full_d30 subscribe must pass");
+    mgr.subscribe(&inst, UpstoxV3Mode::Ltpc, 1_000)
+        .expect("ltpc subscribe must pass");
+    mgr.subscribe(&inst, UpstoxV3Mode::Full, 1_001)
+        .expect("full subscribe must pass");
+    mgr.subscribe(&inst, UpstoxV3Mode::FullD30, 1_002)
+        .expect("full_d30 subscribe must pass");
     mgr.subscribe(&inst, UpstoxV3Mode::OptionGreeks, 1_003)
         .expect("option_greeks subscribe must pass");
     assert_eq!(mgr.total_subscribed(), 4);
@@ -424,7 +410,8 @@ fn subscription_manager_same_instrument_different_modes_allowed() {
 fn subscription_manager_unsubscribe_works() {
     let mut mgr = UpstoxV3SubscriptionManager::new();
     let inst = inst_id("NSE_EQ|INE002A01018");
-    mgr.subscribe(&inst, UpstoxV3Mode::Ltpc, 1_000).expect("subscribe must pass");
+    mgr.subscribe(&inst, UpstoxV3Mode::Ltpc, 1_000)
+        .expect("subscribe must pass");
     assert_eq!(mgr.mode_count(UpstoxV3Mode::Ltpc), 1);
     assert!(mgr.unsubscribe(&inst, UpstoxV3Mode::Ltpc, 1_001));
     assert_eq!(mgr.mode_count(UpstoxV3Mode::Ltpc), 0);
@@ -442,8 +429,10 @@ fn subscription_manager_provenance_metadata() {
 
     let inst1 = inst_id("NSE_EQ|INE002A01018");
     let inst2 = inst_id("NSE_EQ|INE002A01019");
-    mgr.subscribe(&inst1, UpstoxV3Mode::Ltpc, 1_000).expect("subscribe 1 must pass");
-    mgr.subscribe(&inst2, UpstoxV3Mode::Full, 1_001).expect("subscribe 2 must pass");
+    mgr.subscribe(&inst1, UpstoxV3Mode::Ltpc, 1_000)
+        .expect("subscribe 1 must pass");
+    mgr.subscribe(&inst2, UpstoxV3Mode::Full, 1_001)
+        .expect("subscribe 2 must pass");
     // Force a rejection by exceeding full_d30 cap.
     for i in 0..50 {
         mgr.subscribe(
@@ -453,9 +442,17 @@ fn subscription_manager_provenance_metadata() {
         )
         .expect("full_d30 subscribe under cap must pass");
     }
-    let err = mgr.subscribe(&inst_id("NSE_EQ|INE99999999999"), UpstoxV3Mode::FullD30, 2_000)
+    let err = mgr
+        .subscribe(
+            &inst_id("NSE_EQ|INE99999999999"),
+            UpstoxV3Mode::FullD30,
+            2_000,
+        )
         .expect_err("full_d30 over cap must fail");
-    assert!(matches!(err, market_data::UpstoxV3Error::SubscriptionLimitExceeded { .. }));
+    assert!(matches!(
+        err,
+        market_data::UpstoxV3Error::SubscriptionLimitExceeded { .. }
+    ));
 
     let prov = mgr.provenance();
     assert_eq!(prov.total_subscriptions, 52);
@@ -472,7 +469,9 @@ fn subscription_manager_provenance_metadata() {
 fn session_state_first_tick_accepted() {
     let mut state = market_data::UpstoxV3MarketSessionState::new(1);
     assert_eq!(state.status(), UpstoxV3SessionStatus::Stopped);
-    state.observe_tick(1_000, 1_000).expect("first tick must be accepted");
+    state
+        .observe_tick(1_000, 1_000)
+        .expect("first tick must be accepted");
     assert_eq!(state.status(), UpstoxV3SessionStatus::Streaming);
     assert_eq!(state.last_good_tick_ms(), Some(1_000));
 }
@@ -480,18 +479,28 @@ fn session_state_first_tick_accepted() {
 #[test]
 fn session_state_monotonic_tick_accepted() {
     let mut state = market_data::UpstoxV3MarketSessionState::new(1);
-    state.observe_tick(1_000, 1_000).expect("first tick must pass");
-    state.observe_tick(2_000, 2_000).expect("monotonic tick must pass");
-    state.observe_tick(3_000, 3_000).expect("monotonic tick must pass");
+    state
+        .observe_tick(1_000, 1_000)
+        .expect("first tick must pass");
+    state
+        .observe_tick(2_000, 2_000)
+        .expect("monotonic tick must pass");
+    state
+        .observe_tick(3_000, 3_000)
+        .expect("monotonic tick must pass");
     assert_eq!(state.last_good_tick_ms(), Some(3_000));
 }
 
 #[test]
 fn session_state_future_timestamp_rejected() {
     let mut state = market_data::UpstoxV3MarketSessionState::new(1);
-    state.observe_tick(1_000, 1_000).expect("first tick must pass");
+    state
+        .observe_tick(1_000, 1_000)
+        .expect("first tick must pass");
     // Tick 2 seconds in the future exceeds 1-second tolerance.
-    let err = state.observe_tick(3_001, 1_000).expect_err("future timestamp must fail");
+    let err = state
+        .observe_tick(3_001, 1_000)
+        .expect_err("future timestamp must fail");
     assert!(err.to_string().contains("future timestamp"));
     assert_eq!(state.status(), UpstoxV3SessionStatus::Future);
 }
@@ -499,17 +508,25 @@ fn session_state_future_timestamp_rejected() {
 #[test]
 fn session_state_within_future_tolerance_accepted() {
     let mut state = market_data::UpstoxV3MarketSessionState::new(1);
-    state.observe_tick(1_000, 1_000).expect("first tick must pass");
+    state
+        .observe_tick(1_000, 1_000)
+        .expect("first tick must pass");
     // 100ms future is within the tightened 100ms tolerance (tick <= now + tolerance).
-    state.observe_tick(1_050, 1_000).expect("tick within future tolerance must pass");
+    state
+        .observe_tick(1_050, 1_000)
+        .expect("tick within future tolerance must pass");
 }
 
 #[test]
 fn session_state_stale_timestamp_rejected() {
     let mut state = market_data::UpstoxV3MarketSessionState::new(1);
-    state.observe_tick(10_000, 10_000).expect("first tick must pass");
+    state
+        .observe_tick(10_000, 10_000)
+        .expect("first tick must pass");
     // Tick more than max_staleness_ms (30s) in the past relative to now.
-    let err = state.observe_tick(1, 40_000).expect_err("stale timestamp must fail");
+    let err = state
+        .observe_tick(1, 40_000)
+        .expect_err("stale timestamp must fail");
     assert!(err.to_string().contains("stale timestamp"));
     assert_eq!(state.status(), UpstoxV3SessionStatus::Stale);
 }
@@ -517,9 +534,13 @@ fn session_state_stale_timestamp_rejected() {
 #[test]
 fn session_state_drift_rejected() {
     let mut state = market_data::UpstoxV3MarketSessionState::new(1);
-    state.observe_tick(1_000, 1_000).expect("first tick must pass");
+    state
+        .observe_tick(1_000, 1_000)
+        .expect("first tick must pass");
     // Drift > max_drift_ms (5000) relative to now.
-    let err = state.observe_tick(1_000, 7_000).expect_err("drift must fail");
+    let err = state
+        .observe_tick(1_000, 7_000)
+        .expect_err("drift must fail");
     assert!(err.to_string().contains("timestamp drift"));
     assert_eq!(state.status(), UpstoxV3SessionStatus::Drifted);
 }
@@ -527,17 +548,25 @@ fn session_state_drift_rejected() {
 #[test]
 fn session_state_within_drift_accepted() {
     let mut state = market_data::UpstoxV3MarketSessionState::new(1);
-    state.observe_tick(1_000, 1_000).expect("first tick must pass");
+    state
+        .observe_tick(1_000, 1_000)
+        .expect("first tick must pass");
     // Drift exactly 5000ms is within max_drift_ms.
-    state.observe_tick(6_000, 6_000).expect("drift at boundary must pass");
+    state
+        .observe_tick(6_000, 6_000)
+        .expect("drift at boundary must pass");
 }
 
 #[test]
 fn session_state_regression_rejected() {
     let mut state = market_data::UpstoxV3MarketSessionState::new(1);
-    state.observe_tick(5_000, 5_000).expect("first tick must pass");
+    state
+        .observe_tick(5_000, 5_000)
+        .expect("first tick must pass");
     // Regression within drift tolerance still rejected.
-    let err = state.observe_tick(4_000, 6_000).expect_err("regression must fail");
+    let err = state
+        .observe_tick(4_000, 6_000)
+        .expect_err("regression must fail");
     assert!(err.to_string().contains("session timestamp regression"));
     assert_eq!(state.status(), UpstoxV3SessionStatus::Drifted);
 }
@@ -560,7 +589,9 @@ fn session_state_require_operator() {
 #[test]
 fn session_state_reset_after_reconnect() {
     let mut state = market_data::UpstoxV3MarketSessionState::new(1);
-    state.observe_tick(1_000, 1_000).expect("first tick must pass");
+    state
+        .observe_tick(1_000, 1_000)
+        .expect("first tick must pass");
     state.require_operator();
     assert_eq!(state.status(), UpstoxV3SessionStatus::NeedsOperator);
     state.reset_after_reconnect(3, 10_000);

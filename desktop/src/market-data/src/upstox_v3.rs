@@ -271,16 +271,25 @@ pub enum UpstoxV3Error {
     #[error("invalid queue capacity: capacity={capacity} limit={limit}")]
     InvalidQueueCapacity { capacity: usize, limit: usize },
     #[error("subscription limit exceeded for mode {mode:?}: count={count} limit={limit}")]
-    SubscriptionLimitExceeded { mode: UpstoxV3Mode, count: usize, limit: usize },
+    SubscriptionLimitExceeded {
+        mode: UpstoxV3Mode,
+        count: usize,
+        limit: usize,
+    },
     #[error("duplicate subscription for instrument {instrument:?} in mode {mode:?}")]
-    DuplicateSubscription { instrument: InstrumentId, mode: UpstoxV3Mode },
+    DuplicateSubscription {
+        instrument: InstrumentId,
+        mode: UpstoxV3Mode,
+    },
     #[error("future timestamp: tick={tick} now={now} future_tolerance_ms={future_tolerance_ms}")]
     FutureTimestamp {
         tick: SourceTimeMs,
         now: SourceTimeMs,
         future_tolerance_ms: u64,
     },
-    #[error("stale timestamp: tick={tick} last_good={last_good} max_staleness_ms={max_staleness_ms}")]
+    #[error(
+        "stale timestamp: tick={tick} last_good={last_good} max_staleness_ms={max_staleness_ms}"
+    )]
     StaleTimestamp {
         tick: SourceTimeMs,
         last_good: SourceTimeMs,
@@ -293,14 +302,23 @@ pub enum UpstoxV3Error {
         max_drift_ms: u64,
     },
     #[error("session timestamp regression: last={last} got={got}")]
-    SessionTimestampRegression { last: SourceTimeMs, got: SourceTimeMs },
+    SessionTimestampRegression {
+        last: SourceTimeMs,
+        got: SourceTimeMs,
+    },
     #[error("max reconnect attempts exceeded: attempts={attempts} max={max_attempts}")]
-    MaxReconnectAttemptsExceeded { attempts: usize, max_attempts: usize },
+    MaxReconnectAttemptsExceeded {
+        attempts: usize,
+        max_attempts: usize,
+    },
     #[error("port error: {0}")]
     Port(#[from] PortError),
 }
 
-fn validate_ltpc(ltpc: &UpstoxLtpcPayload, frame_time_ms: SourceTimeMs) -> Result<(), UpstoxV3Error> {
+fn validate_ltpc(
+    ltpc: &UpstoxLtpcPayload,
+    frame_time_ms: SourceTimeMs,
+) -> Result<(), UpstoxV3Error> {
     if ltpc.ltp_paise <= 0 {
         return Err(UpstoxV3Error::InvalidLtpc("ltp_paise must be positive"));
     }
@@ -308,7 +326,9 @@ fn validate_ltpc(ltpc: &UpstoxLtpcPayload, frame_time_ms: SourceTimeMs) -> Resul
         return Err(UpstoxV3Error::InvalidLtpc("cp_paise must be positive"));
     }
     if ltpc.ltq_shares < 0 {
-        return Err(UpstoxV3Error::InvalidLtpc("ltq_shares must be non-negative"));
+        return Err(UpstoxV3Error::InvalidLtpc(
+            "ltq_shares must be non-negative",
+        ));
     }
     if ltpc.ltt_ms > frame_time_ms {
         return Err(UpstoxV3Error::InvalidLtpc(
@@ -377,9 +397,10 @@ impl UpstoxV3FixtureAdapter {
         source_class: SourceClass,
         queue_capacity: usize,
     ) -> Result<Self, UpstoxV3Error> {
-        let stream_id =
-            StreamId::new(stream_id).map_err(|e| UpstoxV3Error::Port(PortError::Normalization(e)))?;
-        let inner = FixtureMarketDataAdapter::new(UPSTOX_V3_PROVIDER_ID, source_class, queue_capacity)?;
+        let stream_id = StreamId::new(stream_id)
+            .map_err(|e| UpstoxV3Error::Port(PortError::Normalization(e)))?;
+        let inner =
+            FixtureMarketDataAdapter::new(UPSTOX_V3_PROVIDER_ID, source_class, queue_capacity)?;
         Ok(Self {
             inner,
             stream_id,
@@ -753,9 +774,9 @@ pub fn validate_wss_redirect_uri(uri: &str) -> Result<(), UpstoxV3Error> {
     if uri.contains('#') {
         return Err(UpstoxV3Error::InvalidWssUri(uri.to_owned()));
     }
-    let rest = uri.strip_prefix("wss://").ok_or_else(|| {
-        UpstoxV3Error::InvalidWssUri(uri.to_owned())
-    })?;
+    let rest = uri
+        .strip_prefix("wss://")
+        .ok_or_else(|| UpstoxV3Error::InvalidWssUri(uri.to_owned()))?;
     let (host_part, rest) = match rest.find(['/', '?']) {
         Some(idx) => (&rest[..idx], &rest[idx..]),
         None => (rest, ""),
@@ -769,9 +790,7 @@ pub fn validate_wss_redirect_uri(uri: &str) -> Result<(), UpstoxV3Error> {
         return Err(UpstoxV3Error::InvalidWssUri(uri.to_owned()));
     }
     let sub = host_parts[0];
-    if sub.is_empty()
-        || !sub.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    {
+    if sub.is_empty() || !sub.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
         return Err(UpstoxV3Error::InvalidWssUri(uri.to_owned()));
     }
     let (path, query) = match rest.split_once('?') {
@@ -904,11 +923,7 @@ impl UpstoxV3SubscriptionManager {
         if count >= limit {
             self.provenance.total_rejections = self.provenance.total_rejections.saturating_add(1);
             self.provenance.last_updated_ms = now_ms;
-            return Err(UpstoxV3Error::SubscriptionLimitExceeded {
-                mode,
-                count,
-                limit,
-            });
+            return Err(UpstoxV3Error::SubscriptionLimitExceeded { mode, count, limit });
         }
         self.subscriptions.insert(key, ());
         *self.mode_counts.get_mut(&mode).unwrap() = count + 1;
@@ -954,26 +969,18 @@ impl UpstoxV3SubscriptionManager {
                 mode: new_mode,
             });
         }
-        // Find and remove any existing subscription for this instrument.
-        let old_mode = self
-            .subscriptions
-            .keys()
-            .find_map(|(id, mode)| if id == instrument_id { Some(*mode) } else { None });
-        if let Some(old) = old_mode {
-            let old_key = (instrument_id.clone(), old);
-            self.subscriptions.remove(&old_key);
-            *self.mode_counts.get_mut(&old).unwrap() -= 1;
-        }
-        // Check cap for the new mode.
+        // Find any existing subscription for this instrument (for cap pre-check).
+        let old_mode = self.subscriptions.keys().find_map(|(id, mode)| {
+            if id == instrument_id {
+                Some(*mode)
+            } else {
+                None
+            }
+        });
+        // Pre-check cap for the new mode BEFORE mutating state.
         let count = self.mode_counts.get(&new_mode).copied().unwrap_or(0);
         let limit = upstox_v3_mode_cap(new_mode);
         if count >= limit {
-            // Restore old subscription if we removed it (all-or-nothing).
-            if let Some(old) = old_mode {
-                let old_key = (instrument_id.clone(), old);
-                self.subscriptions.insert(old_key, ());
-                *self.mode_counts.get_mut(&old).unwrap() += 1;
-            }
             self.provenance.total_rejections = self.provenance.total_rejections.saturating_add(1);
             self.provenance.last_updated_ms = now_ms;
             return Err(UpstoxV3Error::SubscriptionLimitExceeded {
@@ -982,6 +989,13 @@ impl UpstoxV3SubscriptionManager {
                 limit,
             });
         }
+        // Remove old subscription if present.
+        if let Some(old) = old_mode {
+            let old_key = (instrument_id.clone(), old);
+            self.subscriptions.remove(&old_key);
+            *self.mode_counts.get_mut(&old).unwrap() -= 1;
+        }
+        // Insert new subscription.
         self.subscriptions.insert(new_key, ());
         *self.mode_counts.get_mut(&new_mode).unwrap() = count + 1;
         self.provenance.total_subscriptions = self.provenance.total_subscriptions.saturating_add(1);
@@ -1127,10 +1141,7 @@ impl UpstoxV3MarketSessionState {
         if let Some(last) = self.last_good_tick_ms {
             if tick_ms < last {
                 self.status = UpstoxV3SessionStatus::Drifted;
-                return Err(UpstoxV3Error::SessionTimestampRegression {
-                    last,
-                    got: tick_ms,
-                });
+                return Err(UpstoxV3Error::SessionTimestampRegression { last, got: tick_ms });
             }
         }
         self.last_good_tick_ms = Some(tick_ms);
@@ -1155,8 +1166,12 @@ impl UpstoxV3MarketSessionState {
 
     /// Reset session state after a successful reconnect.
     pub fn reset_after_reconnect(&mut self, generation: u64, now_ms: SourceTimeMs) {
+        if generation <= self.generation {
+            return; // generation must advance monotonically
+        }
         self.generation = generation;
         self.last_good_tick_ms = Some(now_ms);
+        self.last_now_ms = Some(now_ms);
         self.status = UpstoxV3SessionStatus::Streaming;
     }
 }
