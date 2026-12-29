@@ -1552,10 +1552,7 @@ impl OrderManager {
             preview_reserved = preview_reserved
                 .checked_sub(release)
                 .ok_or(OmsError::Overflow)?;
-            if side == Side::Buy
-                && ord.fee_policy != FeePolicyVersion::LegacyShare20V1
-                && preview_ledger.cash_balance < preview_reserved
-            {
+            if preview_ledger.cash_balance < preview_reserved {
                 return Err(OmsError::InsufficientAvailableFunds(
                     prop.order_id,
                     preview_reserved,
@@ -3069,9 +3066,7 @@ impl OrderManager {
             .total_reserved
             .checked_sub(release)
             .ok_or(OmsError::Overflow)?;
-        if side == Side::Buy && ord.fee_policy != FeePolicyVersion::LegacyShare20V1
-            && preview.cash_balance < new_total_reserved
-        {
+        if preview.cash_balance < new_total_reserved {
             return Err(OmsError::InsufficientAvailableFunds(order_id, new_total_reserved, preview.cash_balance));
         }
 
@@ -3526,9 +3521,7 @@ impl OrderManager {
             .total_reserved
             .checked_sub(release)
             .ok_or(OmsError::Overflow)?;
-        if side == Side::Buy && ord.fee_policy != FeePolicyVersion::LegacyShare20V1
-            && preview.cash_balance < new_total_reserved
-        {
+        if preview.cash_balance < new_total_reserved {
             return Err(OmsError::InsufficientAvailableFunds(order_id, new_total_reserved, preview.cash_balance));
         }
 
@@ -6690,6 +6683,80 @@ mod tests {
             recovered.risk_engine().get_session_state().max_cost_basis_equity,
             START
         );
+        drop(recovered);
+        cleanup_journal(&path);
+    }
+
+    #[test]
+    fn fill_cannot_spend_cash_reserved_for_another_order() {
+        let path = tmp_journal("fill-cash-coverage");
+        let start = Money(100);
+        let mut oms = OrderManager::new_with_account(
+            ledger_config(), Some(path.clone()), 205, 6105, start, 1_000_000,
+        )
+        .unwrap();
+        let symbol = "RELIANCE";
+        let mut quote = md_for(symbol);
+        quote.bid = Price(5);
+        quote.ask = Price(6);
+        let buy = oms
+            .submit_order("cash-seed", symbol.into(), Side::Buy, Price(5), Qty(1), Some(&quote), 1_000_000)
+            .unwrap();
+        oms.process_fill(buy, symbol, Side::Buy, Price(5), Qty(1), 2_000_000)
+            .unwrap();
+        let resting = oms
+            .submit_order("cash-rest", symbol.into(), Side::Buy, Price(5), Qty(3), Some(&quote), 3_000_000)
+            .unwrap();
+        let exit = oms
+            .submit_order("cash-exit", symbol.into(), Side::Sell, Price(5), Qty(1), Some(&quote), 4_000_000)
+            .unwrap();
+        assert_eq!(oms.ledger().cash_balance, Money(75));
+        assert_eq!(oms.total_reserved(), Money(75));
+
+        let digest = "5".repeat(64);
+        let input = ReplayCohortInput {
+            run_id: 1,
+            cohort_seq: 1,
+            dataset_sha256: &digest,
+            receive_ms: 5,
+            now_ns: 5_000_000,
+            symbol,
+            best_bid: Some(market_data::DepthLevel { price: Price(5), qty: Qty(1) }),
+            best_ask: None,
+            allow_entries: false,
+            allow_exits: true,
+            market_invalid: false,
+            max_eligible_order_id: Some(exit),
+        };
+        assert!(matches!(
+            oms.process_fill(exit, symbol, Side::Sell, Price(5), Qty(1), input.now_ns),
+            Err(OmsError::InsufficientAvailableFunds(id, Money(75), Money(60))) if id == exit
+        ));
+        assert!(matches!(
+            oms.match_replay_cohort(&input),
+            Err(OmsError::InsufficientAvailableFunds(id, Money(75), Money(60))) if id == exit
+        ));
+        assert_eq!(oms.get_order(exit).unwrap().filled_qty, Qty::ZERO);
+        assert_eq!(oms.ledger().position(symbol).unwrap().quantity, Qty(1));
+        assert_eq!(oms.ledger().cash_balance, Money(75));
+        assert_eq!(oms.total_reserved(), Money(75));
+        assert!(oms.journal().unwrap().load_matcher_cohorts().unwrap().is_empty());
+
+        oms.cancel_order(resting, input.now_ns).unwrap();
+        assert_eq!(oms.match_replay_cohort(&input).unwrap().filled_order_ids, vec![exit]);
+        assert_eq!(oms.ledger().cash_balance, Money(60));
+        assert_eq!(oms.total_reserved(), Money::ZERO);
+        assert!(oms.ledger().position(symbol).is_none());
+        drop(oms);
+
+        let recovered = OrderManager::new_with_account(
+            ledger_config(), Some(path.clone()), 205, 6105, start, 6_000_000,
+        )
+        .unwrap();
+        assert!(!recovered.is_recovery_blocked());
+        assert_eq!(recovered.ledger().cash_balance, Money(60));
+        assert_eq!(recovered.total_reserved(), Money::ZERO);
+        assert!(recovered.ledger().position(symbol).is_none());
         drop(recovered);
         cleanup_journal(&path);
     }
