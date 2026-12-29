@@ -370,7 +370,7 @@ fn pt20_e2e_two_clean_deterministic_runs_match_and_recover() {
     let run_b = run_deterministic_session("run-b");
     assert_eq!(run_a, run_b);
     assert!(run_a.demo_invalid_rejected);
-    assert_eq!(run_a.order_count, 2); // 1 qualified TCS resting order + 1 filled RELIANCE demo order
+    assert_eq!(run_a.order_count, 3); // 1 qualified TCS resting order + 1 filled RELIANCE demo order + 1 risk-rejected RELIANCE demo order
     assert_eq!(run_a.positions_count, 1);
     assert_eq!(run_a.stale_unrealized, None);
     assert_eq!(run_a.stale_net, None);
