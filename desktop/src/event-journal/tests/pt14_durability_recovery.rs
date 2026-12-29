@@ -29,26 +29,42 @@ fn unique_db_base(label: &str) -> (PathBuf, PathBuf) {
 }
 
 #[test]
-fn sqlite_enforces_wal_foreign_keys_and_synchronous_full() {
+fn sqlite_enforces_wal_foreign_keys_and_rejects_orphan_order() {
     let (dir, base) = unique_db_base("pragmas");
-    let journal = EventJournal::open(&base).expect("open journal");
+    let mut journal = EventJournal::open(&base).expect("open journal");
     let db_path = base.with_extension("sqlite");
     assert!(db_path.is_file());
 
-    // Open a separate read-only handle on the initialized DB and verify WAL & FK.
-    // `synchronous` is connection-scoped in SQLite; verify EventJournal persists wal + fk
-    // and accepts synchronous=FULL cleanly without downgrade.
+    // `journal_mode=wal` persists on disk across handles.
     let conn = Connection::open(&db_path).expect("inspect sqlite");
     let jm: String = conn
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
         .unwrap();
     assert_eq!(jm.to_ascii_lowercase(), "wal");
-    conn.pragma_update(None, "synchronous", "FULL").unwrap();
-    let sync: i64 = conn
-        .query_row("PRAGMA synchronous", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(sync, 2);
     drop(conn);
+
+    // Foreign-key enforcement is active on EventJournal's own connection:
+    // inserting an order for a nonexistent session must fail closed.
+    let orphan = OrderRecord {
+        id: 500,
+        session_id: 999_999,
+        symbol: "RELIANCE".to_owned(),
+        qty: 1,
+        price: 100,
+        status: "Accepted".to_owned(),
+        side: Some("Buy".to_owned()),
+        idempotency_key: Some("orphan-1".to_owned()),
+        filled_qty: 0,
+        reserved_amount: 0,
+        created_at_ns: 1,
+        updated_at_ns: 1,
+        reduce_only: Some(false),
+        fee_policy: FeePolicyVersion::LegacyShare20V1,
+    };
+    assert!(matches!(
+        journal.record_order(orphan),
+        Err(JournalError::Sqlite(_))
+    ));
     drop(journal);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -190,10 +206,10 @@ fn unsafe_paths_parent_traversal_and_corrupt_database_fail_closed() {
     let traversal = dir.join("nested").join("..").join("journal.sqlite");
     assert!(reject_reparse_components(&traversal).is_err());
 
-    // Network/UNC and cloud-sync paths rejected fail-closed.
+    // Network/UNC and portable cloud-sync paths rejected fail-closed across platforms.
     assert!(reject_unsafe_location(Path::new(r"\\server\share\tide.sqlite")).is_err());
-    assert!(reject_unsafe_location(Path::new(r"C:\Users\demo\OneDrive\tide.sqlite")).is_err());
-    assert!(reject_unsafe_location(Path::new(r"C:\Users\demo\Dropbox\tide.sqlite")).is_err());
+    assert!(reject_unsafe_location(Path::new("demo/OneDrive/tide.sqlite")).is_err());
+    assert!(reject_unsafe_location(Path::new("demo/Dropbox/tide.sqlite")).is_err());
 
     // Corrupt non-SQLite file must fail closed on EventJournal::open.
     let corrupt_base = dir.join("corrupt");

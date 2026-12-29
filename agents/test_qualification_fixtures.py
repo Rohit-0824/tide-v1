@@ -17,7 +17,7 @@ AGENTS_DIR = Path(__file__).resolve().parent
 if str(AGENTS_DIR) not in sys.path:
     sys.path.insert(0, str(AGENTS_DIR))
 
-import qualification_projection as qproj  # noqa: E402
+import qualification_projection as qproj
 
 
 def _write_json(path: Path, payload: object) -> None:
@@ -169,7 +169,7 @@ class QualificationFixturesAcceptanceTests(unittest.TestCase):
             self.assertEqual(inv_payload["qualification_status"], "INVALID_EXPERIMENT")
             self.assertEqual(inv_payload["qualified_strategy_count"], 0)
 
-    def test_malformed_outcome_entries_and_missing_result_fail_closed(self) -> None:
+    def test_malformed_outcome_entries_skipped_and_missing_result_invalid(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             registry = root / "registry"
@@ -181,8 +181,9 @@ class QualificationFixturesAcceptanceTests(unittest.TestCase):
                 eligible_dataset_available=True,
                 independent_review_complete=True,
             )
-            self.assertNotEqual(projection["qualification_status"], "QUALIFIED")
+            self.assertEqual(projection["qualification_status"], "INVALID_EXPERIMENT")
             self.assertEqual(projection["qualified_strategy_count"], 0)
+            self.assertEqual(len(projection["experiments"]), 1)
 
     def test_tampered_projection_digest_detected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
