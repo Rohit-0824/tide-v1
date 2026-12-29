@@ -487,10 +487,10 @@ impl DemoApp {
     fn refresh(&mut self) {
         let (session, replies) = self.bridge.drain_replies();
         self.observe_workstation_session(session);
+        self.ai.expire(Instant::now(), COMMAND_AWAIT_TIMEOUT);
         for reply in replies {
             self.apply_reply(reply);
         }
-        self.ai.expire(Instant::now(), COMMAND_AWAIT_TIMEOUT);
         // Strategy evaluation replies (separate worker; no trading authority).
         for reply in self.evaluation.poll() {
             if self.evaluation_id == Some(reply.id) {
@@ -1367,7 +1367,43 @@ impl eframe::App for DemoApp {
                             .char_limit(hft_app::ai_provider::MAX_TOPIC_BYTES));
                         clear_private_text_undo(&topic);
                         ui.add_space(6.0);
-                        ui.label("Facts (JSON object, optional):");
+                        use hft_app::ai_provider::GroundedValue;
+                        ui.add_space(8.0);
+                        ui.label("Snapshot-grounded presets (read-only):");
+                        ui.add_enabled_ui(!self.ai.is_pending(), |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.button("Account equity").clicked() {
+                                    if let Some(snap) = &self.snapshot {
+                                        self.ai.topic = "What is my current account equity?".into();
+                                        self.ai.facts_json = serde_json::json!({
+                                            "account_equity_paise": snap.account_equity.map(|money| GroundedValue::IntPaise(money.0)),
+                                            "available_funds_paise": snap.available_funds.map(|money| GroundedValue::IntPaise(money.0)),
+                                            "cash_balance_paise": snap.cash_balance.map(|money| GroundedValue::IntPaise(money.0)),
+                                        }).to_string();
+                                    }
+                                }
+                                if ui.button("Risk status").clicked() {
+                                    if let Some(risk) = &self.risk {
+                                        self.ai.topic = "What is my current risk status?".into();
+                                        self.ai.facts_json = serde_json::json!({
+                                            "risk_status": risk.risk_status,
+                                            "max_daily_loss_paise": GroundedValue::IntPaise(risk.max_daily_loss.0),
+                                            "max_position_exposure_paise": GroundedValue::IntPaise(risk.max_position_exposure.0),
+                                            "available_funds_paise": risk.available_funds.map(|money| GroundedValue::IntPaise(money.0)),
+                                        }).to_string();
+                                    }
+                                }
+                                if ui.button("Daily PnL").clicked() {
+                                    if let Some(risk) = &self.risk {
+                                        self.ai.topic = "What is my daily PnL?".into();
+                                        self.ai.facts_json = serde_json::json!({
+                                            "daily_pnl_paise": risk.daily_pnl.map(|money| GroundedValue::IntPaise(money.0)),
+                                        }).to_string();
+                                    }
+                                }
+                            });
+                        });
+                        ui.label("Facts (optional JSON object). Use {\"IntPaise\":400} for ₹4.00.");
                         let facts = ui.add(egui::TextEdit::multiline(&mut self.ai.facts_json)
                             .char_limit(hft_app::ai_provider::MAX_EXPLANATION_BYTES));
                         clear_private_text_undo(&facts);
@@ -1413,43 +1449,6 @@ impl eframe::App for DemoApp {
                 if emergency_requested {
                     status_indicator(ui, tokens, StatusKind::Error, "Emergency stop requested");
                 }
-                        ui.add_space(8.0);
-                        ui.label("Snapshot-grounded presets (read-only):");
-                        ui.horizontal_wrapped(|ui| {
-                            if ui.button("Account equity").clicked() {
-                                if let Some(snap) = &self.snapshot {
-                                    self.ai.topic = "What is my current account equity?".into();
-                                    self.ai.facts_json = format!(
-                                        r#"{{"account_equity_paise": {}, "available_funds_paise": {}, "cash_balance_paise": {}}}"#,
-                                        snap.account_equity.map_or(0, |m| m.0),
-                                        snap.available_funds.map_or(0, |m| m.0),
-                                        snap.cash_balance.map_or(0, |m| m.0)
-                                    );
-                                }
-                            }
-                            if ui.button("Risk status").clicked() {
-                                if let Some(risk) = &self.risk {
-                                    self.ai.topic = "What is my current risk status?".into();
-                                    self.ai.facts_json = format!(
-                                        r#"{{"risk_status": "{}", "max_daily_loss_paise": {}, "max_position_exposure_paise": {}, "available_funds_paise": {}}}"#,
-                                        risk.risk_status,
-                                        risk.max_daily_loss.0,
-                                        risk.max_position_exposure.0,
-                                        risk.available_funds.map_or(0, |f| f.0)
-                                    );
-                                }
-                            }
-                            if ui.button("Daily PnL").clicked() {
-                                if let Some(snap) = &self.snapshot {
-                                    self.ai.topic = "What is my daily PnL?".into();
-                                    self.ai.facts_json = format!(
-                                        r#"{{"daily_pnl_paise": {}, "realized_pnl_paise": {}}}"#,
-                                        snap.net_pnl.map_or(0, |f| f.0),
-                                        snap.realized_pnl.map_or(0, |f| f.0)
-                                    );
-                                }
-                            }
-                        });
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
                     if ui.button("First-Time Setup").clicked() {
