@@ -404,8 +404,24 @@ mod tests {
     #[test]
     fn run_parity_returns_identical_streams_and_accepts_valid_events() {
         let events = vec![
-            ev(1, 100, "TCS", Side::Buy, 14_999, 1, 1),
-            ev(2, 200, "INFY", Side::Sell, 15_000, 1, 1),
+            ParityEvent {
+                sequence: 1,
+                timestamp_ns: 100,
+                symbol: "TCS".to_string(),
+                side: Side::Buy,
+                price_paise: 14_999,
+                qty: 1,
+                fee_bps: 1,
+            },
+            ParityEvent {
+                sequence: 2,
+                timestamp_ns: 200,
+                symbol: "INFY".to_string(),
+                side: Side::Sell,
+                price_paise: 15_000,
+                qty: 1,
+                fee_bps: 1,
+            },
         ];
         let (bt, paper) = EventSemanticsParityContract::run_parity(&events).unwrap();
         assert_eq!(bt.len(), 2);
