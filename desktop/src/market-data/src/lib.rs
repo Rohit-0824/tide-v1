@@ -83,7 +83,10 @@ pub use port::{
 };
 pub use upstox_v3::{
     UpstoxDepthPayload, UpstoxFeedEntry, UpstoxInstrumentKey, UpstoxLtpcPayload,
-    UpstoxNormalizedRecord, UpstoxOptionGreeksPayload, UpstoxV3Error, UpstoxV3FixtureAdapter,
-    UpstoxV3Frame, UpstoxV3Mode, UPSTOX_V3_MAX_DEPTH_D30, UPSTOX_V3_MAX_DEPTH_FULL,
+    UpstoxNormalizedRecord, UpstoxOptionGreeksPayload, UpstoxV3FixtureAdapter,
+    UpstoxV3MarketSessionState, UpstoxV3ReadOnlyConfig, UpstoxV3ReconnectBackoff,
+    UpstoxV3SessionStatus, UpstoxV3SubscriptionManager, UpstoxV3Error, UpstoxV3Frame,
+    UpstoxV3Mode, UPSTOX_V3_AUTHORIZE_URI, UPSTOX_V3_MAX_DEPTH_D30, UPSTOX_V3_MAX_DEPTH_FULL,
     UPSTOX_V3_MAX_FEEDS_PER_FRAME, UPSTOX_V3_MAX_FRAME_BYTES, UPSTOX_V3_PROVIDER_ID,
+    validate_authorize_uri, validate_wss_redirect_uri, upstox_v3_mode_cap,
 };

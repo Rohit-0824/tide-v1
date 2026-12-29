@@ -262,6 +262,40 @@ pub enum UpstoxV3Error {
     },
     #[error("invalid depth summary field: {0}")]
     InvalidDepthSummary(&'static str),
+    #[error("invalid authorize URI: expected exactly {expected}, got {got}")]
+    InvalidAuthorizeUri { expected: String, got: String },
+    #[error("invalid WSS redirect URI: {0}")]
+    InvalidWssUri(String),
+    #[error("invalid provider ID: {0}")]
+    InvalidProviderId(String),
+    #[error("invalid queue capacity: capacity={capacity} limit={limit}")]
+    InvalidQueueCapacity { capacity: usize, limit: usize },
+    #[error("subscription limit exceeded for mode {mode:?}: count={count} limit={limit}")]
+    SubscriptionLimitExceeded { mode: UpstoxV3Mode, count: usize, limit: usize },
+    #[error("duplicate subscription for instrument {instrument:?} in mode {mode:?}")]
+    DuplicateSubscription { instrument: InstrumentId, mode: UpstoxV3Mode },
+    #[error("future timestamp: tick={tick} now={now} future_tolerance_ms={future_tolerance_ms}")]
+    FutureTimestamp {
+        tick: SourceTimeMs,
+        now: SourceTimeMs,
+        future_tolerance_ms: u64,
+    },
+    #[error("stale timestamp: tick={tick} last_good={last_good} max_staleness_ms={max_staleness_ms}")]
+    StaleTimestamp {
+        tick: SourceTimeMs,
+        last_good: SourceTimeMs,
+        max_staleness_ms: u64,
+    },
+    #[error("timestamp drift: tick={tick} last_good={last_good} max_drift_ms={max_drift_ms}")]
+    TimestampDrift {
+        tick: SourceTimeMs,
+        last_good: SourceTimeMs,
+        max_drift_ms: u64,
+    },
+    #[error("session timestamp regression: last={last} got={got}")]
+    SessionTimestampRegression { last: SourceTimeMs, got: SourceTimeMs },
+    #[error("max reconnect attempts exceeded: attempts={attempts} max={max_attempts}")]
+    MaxReconnectAttemptsExceeded { attempts: usize, max_attempts: usize },
     #[error("port error: {0}")]
     Port(#[from] PortError),
 }
@@ -621,5 +655,479 @@ impl MarketDataPort for UpstoxV3FixtureAdapter {
 
     fn poll_envelope(&mut self) -> Option<PortEnvelope> {
         self.inner.poll_envelope()
+    }
+}
+
+// ============================================================================
+// PT-02 / K-017: Stage 2 live-feed foundation (pure-Rust, read-only, zero network)
+// ============================================================================
+
+use super::contracts::SourceTimeMs;
+
+/// Official Upstox V3 authorize endpoint (exact match required).
+pub const UPSTOX_V3_AUTHORIZE_URI: &str =
+    "https://api.upstox.com/v3/feed/market-data-feed/authorize";
+
+/// Official WSS redirect path (without subdomain, optional port, or query).
+pub const UPSTOX_V3_WSS_PATH: &str = "/market-data-feeder/v3/upstox-developer-api/feeds";
+
+/// Official Upstox V3 per-mode subscription caps.
+pub const UPSTOX_V3_MAX_LTPC: usize = 5000;
+pub const UPSTOX_V3_MAX_FULL: usize = 2000;
+pub const UPSTOX_V3_MAX_FULL_D30: usize = 50;
+pub const UPSTOX_V3_MAX_OPTION_GREEKS: usize = 2000;
+
+/// Default queue capacity for a read-only Upstox V3 session.
+pub const UPSTOX_V3_DEFAULT_QUEUE_CAPACITY: usize = 256;
+
+/// Read-only configuration for an Upstox V3 market-data session.
+///
+/// All URIs are validated at construction. No network, credentials, or
+/// broker order routes are represented on this type.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpstoxV3ReadOnlyConfig {
+    pub provider_id: String,
+    pub authorize_uri: String,
+    pub wss_redirect_uri: String,
+    pub queue_capacity: usize,
+    pub max_reconnect_ms: u64,
+    pub heartbeat_timeout_ms: u64,
+    pub book_freshness_ms: u64,
+}
+
+impl UpstoxV3ReadOnlyConfig {
+    /// Construct a config with fail-closed URI validation.
+    pub fn new(
+        provider_id: &str,
+        authorize_uri: &str,
+        wss_redirect_uri: &str,
+        queue_capacity: usize,
+    ) -> Result<Self, UpstoxV3Error> {
+        validate_authorize_uri(authorize_uri)?;
+        validate_wss_redirect_uri(wss_redirect_uri)?;
+        if provider_id.is_empty() || provider_id.len() > 64 {
+            return Err(UpstoxV3Error::InvalidProviderId(provider_id.to_owned()));
+        }
+        if queue_capacity == 0 || queue_capacity > UPSTOX_V3_DEFAULT_QUEUE_CAPACITY {
+            return Err(UpstoxV3Error::InvalidQueueCapacity {
+                capacity: queue_capacity,
+                limit: UPSTOX_V3_DEFAULT_QUEUE_CAPACITY,
+            });
+        }
+        Ok(Self {
+            provider_id: provider_id.to_owned(),
+            authorize_uri: authorize_uri.to_owned(),
+            wss_redirect_uri: wss_redirect_uri.to_owned(),
+            queue_capacity,
+            max_reconnect_ms: 30_000,
+            heartbeat_timeout_ms: 15_000,
+            book_freshness_ms: 500,
+        })
+    }
+
+    /// Re-validate all URIs on an existing config.
+    pub fn validate(&self) -> Result<(), UpstoxV3Error> {
+        validate_authorize_uri(&self.authorize_uri)?;
+        validate_wss_redirect_uri(&self.wss_redirect_uri)?;
+        Ok(())
+    }
+}
+
+/// Validate the authorize URI against the exact official endpoint.
+pub fn validate_authorize_uri(uri: &str) -> Result<(), UpstoxV3Error> {
+    if uri != UPSTOX_V3_AUTHORIZE_URI {
+        return Err(UpstoxV3Error::InvalidAuthorizeUri {
+            expected: UPSTOX_V3_AUTHORIZE_URI.to_owned(),
+            got: uri.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// Validate the WSS redirect URI against the official pattern:
+/// `wss://<single-sub>.upstox.com(:443)?/market-data-feeder/v3/upstox-developer-api/feeds`
+/// with only `requestId` and `code` query params, no fragment, no whitespace,
+/// no extra path segments.
+pub fn validate_wss_redirect_uri(uri: &str) -> Result<(), UpstoxV3Error> {
+    if uri.bytes().any(|b| b.is_ascii_whitespace()) {
+        return Err(UpstoxV3Error::InvalidWssUri(uri.to_owned()));
+    }
+    if uri.contains('#') {
+        return Err(UpstoxV3Error::InvalidWssUri(uri.to_owned()));
+    }
+    let rest = uri.strip_prefix("wss://").ok_or_else(|| {
+        UpstoxV3Error::InvalidWssUri(uri.to_owned())
+    })?;
+    let (host_part, rest) = match rest.find(['/', '?']) {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, ""),
+    };
+    let (hostname, _port) = match host_part.rsplit_once(':') {
+        Some((h, p)) if p == "443" => (h, Some(443)),
+        _ => (host_part, None),
+    };
+    let host_parts: Vec<&str> = hostname.split('.').collect();
+    if host_parts.len() != 3 || host_parts[1] != "upstox" || host_parts[2] != "com" {
+        return Err(UpstoxV3Error::InvalidWssUri(uri.to_owned()));
+    }
+    let sub = host_parts[0];
+    if sub.is_empty()
+        || !sub.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return Err(UpstoxV3Error::InvalidWssUri(uri.to_owned()));
+    }
+    let (path, query) = match rest.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (rest, None),
+    };
+    if path != UPSTOX_V3_WSS_PATH {
+        return Err(UpstoxV3Error::InvalidWssUri(uri.to_owned()));
+    }
+    if let Some(q) = query {
+        if q.is_empty() {
+            return Err(UpstoxV3Error::InvalidWssUri(uri.to_owned()));
+        }
+        let mut seen_request_id = false;
+        let mut seen_code = false;
+        for pair in q.split('&') {
+            let (key, value) = match pair.split_once('=') {
+                Some((k, v)) => (k, v),
+                None => return Err(UpstoxV3Error::InvalidWssUri(uri.to_owned())),
+            };
+            if value.is_empty() {
+                return Err(UpstoxV3Error::InvalidWssUri(uri.to_owned()));
+            }
+            match key {
+                "requestId" => {
+                    if seen_request_id {
+                        return Err(UpstoxV3Error::InvalidWssUri(uri.to_owned()));
+                    }
+                    seen_request_id = true;
+                }
+                "code" => {
+                    if seen_code {
+                        return Err(UpstoxV3Error::InvalidWssUri(uri.to_owned()));
+                    }
+                    seen_code = true;
+                }
+                _ => return Err(UpstoxV3Error::InvalidWssUri(uri.to_owned())),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Per-mode subscription cap lookup.
+pub const fn upstox_v3_mode_cap(mode: UpstoxV3Mode) -> usize {
+    match mode {
+        UpstoxV3Mode::Ltpc => UPSTOX_V3_MAX_LTPC,
+        UpstoxV3Mode::Full => UPSTOX_V3_MAX_FULL,
+        UpstoxV3Mode::FullD30 => UPSTOX_V3_MAX_FULL_D30,
+        UpstoxV3Mode::OptionGreeks => UPSTOX_V3_MAX_OPTION_GREEKS,
+    }
+}
+
+/// Provenance metadata for every subscription change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubscriptionProvenance {
+    /// Always `"upstox-v3-read-only"`.
+    pub source: String,
+    /// Always `true` — SIMULATION_ONLY, no live market data.
+    pub simulated: bool,
+    /// Last mutation time on the session's monotonic clock.
+    pub last_updated_ms: SourceTimeMs,
+    /// Total successful subscriptions across all modes.
+    pub total_subscriptions: u64,
+    /// Total rejected subscription attempts across all modes.
+    pub total_rejections: u64,
+}
+
+impl Default for SubscriptionProvenance {
+    fn default() -> Self {
+        Self {
+            source: "upstox-v3-read-only".to_owned(),
+            simulated: true,
+            last_updated_ms: 0,
+            total_subscriptions: 0,
+            total_rejections: 0,
+        }
+    }
+}
+
+/// Enforces official Upstox V3 per-mode subscription caps with provenance
+/// metadata. Read-only: no order routes, no live feeds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpstoxV3SubscriptionManager {
+    mode_caps: std::collections::BTreeMap<UpstoxV3Mode, usize>,
+    mode_counts: std::collections::BTreeMap<UpstoxV3Mode, usize>,
+    subscriptions: std::collections::BTreeMap<(crate::contracts::InstrumentId, UpstoxV3Mode), ()>,
+    provenance: SubscriptionProvenance,
+}
+
+impl UpstoxV3SubscriptionManager {
+    pub fn new() -> Self {
+        let mut mode_caps = std::collections::BTreeMap::new();
+        mode_caps.insert(UpstoxV3Mode::Ltpc, UPSTOX_V3_MAX_LTPC);
+        mode_caps.insert(UpstoxV3Mode::Full, UPSTOX_V3_MAX_FULL);
+        mode_caps.insert(UpstoxV3Mode::FullD30, UPSTOX_V3_MAX_FULL_D30);
+        mode_caps.insert(UpstoxV3Mode::OptionGreeks, UPSTOX_V3_MAX_OPTION_GREEKS);
+        let mut mode_counts = std::collections::BTreeMap::new();
+        mode_counts.insert(UpstoxV3Mode::Ltpc, 0);
+        mode_counts.insert(UpstoxV3Mode::Full, 0);
+        mode_counts.insert(UpstoxV3Mode::FullD30, 0);
+        mode_counts.insert(UpstoxV3Mode::OptionGreeks, 0);
+        Self {
+            mode_caps,
+            mode_counts,
+            subscriptions: std::collections::BTreeMap::new(),
+            provenance: SubscriptionProvenance::default(),
+        }
+    }
+
+    /// Subscribe `instrument_id` under `mode`. Enforces per-mode caps.
+    pub fn subscribe(
+        &mut self,
+        instrument_id: &crate::contracts::InstrumentId,
+        mode: UpstoxV3Mode,
+        now_ms: SourceTimeMs,
+    ) -> Result<(), UpstoxV3Error> {
+        let key = (instrument_id.clone(), mode);
+        if self.subscriptions.contains_key(&key) {
+            self.provenance.total_rejections = self.provenance.total_rejections.saturating_add(1);
+            self.provenance.last_updated_ms = now_ms;
+            return Err(UpstoxV3Error::DuplicateSubscription {
+                instrument: instrument_id.clone(),
+                mode,
+            });
+        }
+        let count = self.mode_counts.get(&mode).copied().unwrap_or(0);
+        let limit = upstox_v3_mode_cap(mode);
+        if count >= limit {
+            self.provenance.total_rejections = self.provenance.total_rejections.saturating_add(1);
+            self.provenance.last_updated_ms = now_ms;
+            return Err(UpstoxV3Error::SubscriptionLimitExceeded {
+                mode,
+                count,
+                limit,
+            });
+        }
+        self.subscriptions.insert(key, ());
+        *self.mode_counts.get_mut(&mode).unwrap() = count + 1;
+        self.provenance.total_subscriptions = self.provenance.total_subscriptions.saturating_add(1);
+        self.provenance.last_updated_ms = now_ms;
+        Ok(())
+    }
+
+    /// Unsubscribe `instrument_id` from `mode`. Returns `false` if not subscribed.
+    pub fn unsubscribe(
+        &mut self,
+        instrument_id: &crate::contracts::InstrumentId,
+        mode: UpstoxV3Mode,
+        now_ms: SourceTimeMs,
+    ) -> bool {
+        let key = (instrument_id.clone(), mode);
+        if self.subscriptions.remove(&key).is_some() {
+            *self.mode_counts.get_mut(&mode).unwrap() -= 1;
+            self.provenance.last_updated_ms = now_ms;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Current subscription count for `mode`.
+    pub fn mode_count(&self, mode: UpstoxV3Mode) -> usize {
+        self.mode_counts.get(&mode).copied().unwrap_or(0)
+    }
+
+    /// Cap for `mode`.
+    pub fn mode_cap(&self, mode: UpstoxV3Mode) -> usize {
+        upstox_v3_mode_cap(mode)
+    }
+
+    /// All subscribed instrument IDs for `mode`.
+    pub fn instruments_for_mode(&self, mode: UpstoxV3Mode) -> Vec<crate::contracts::InstrumentId> {
+        self.subscriptions
+            .keys()
+            .filter(|(_, m)| *m == mode)
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    /// Total subscriptions across all modes.
+    pub fn total_subscribed(&self) -> usize {
+        self.subscriptions.len()
+    }
+
+    /// Read-only provenance metadata.
+    pub fn provenance(&self) -> &SubscriptionProvenance {
+        &self.provenance
+    }
+}
+
+/// Session status observed by the Upstox V3 market session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpstoxSessionStatus {
+    Stopped,
+    Authorizing,
+    Streaming,
+    Stale,
+    Drifted,
+    Future,
+    NeedsOperator,
+}
+
+/// Market session state with future/stale/drift/monotonic timestamp guards.
+///
+/// All timestamps are on the session's monotonic clock (`SourceTimeMs`).
+/// Read-only provenance: no trading authority is implied.
+pub struct UpstoxMarketSessionState {
+    status: UpstoxSessionStatus,
+    generation: u64,
+    last_good_tick_ms: Option<SourceTimeMs>,
+    max_drift_ms: u64,
+    max_staleness_ms: u64,
+    future_tolerance_ms: u64,
+}
+
+impl UpstoxMarketSessionState {
+    pub fn new(generation: u64) -> Self {
+        Self {
+            status: UpstoxSessionStatus::Stopped,
+            generation,
+            last_good_tick_ms: None,
+            max_drift_ms: 5_000,
+            max_staleness_ms: 30_000,
+            future_tolerance_ms: 1_000,
+        }
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn status(&self) -> UpstoxSessionStatus {
+        self.status
+    }
+
+    pub fn last_good_tick_ms(&self) -> Option<SourceTimeMs> {
+        self.last_good_tick_ms
+    }
+
+    /// Observe a market tick. Enforces future, stale, drift, and monotonic
+    /// guards. Returns `Ok` only when the tick is accepted and state advances.
+    pub fn observe_tick(
+        &mut self,
+        tick_ms: SourceTimeMs,
+        now_ms: SourceTimeMs,
+    ) -> Result<(), UpstoxV3Error> {
+        // Future guard: tick must not exceed now + tolerance.
+        let future_limit = now_ms.saturating_add(self.future_tolerance_ms);
+        if tick_ms > future_limit {
+            self.status = UpstoxSessionStatus::Future;
+            return Err(UpstoxV3Error::FutureTimestamp {
+                tick: tick_ms,
+                now: now_ms,
+                future_tolerance_ms: self.future_tolerance_ms,
+            });
+        }
+        // Stale / drift / monotonic guards relative to last good tick.
+        if let Some(last) = self.last_good_tick_ms {
+            if tick_ms < last.saturating_sub(self.max_staleness_ms) {
+                self.status = UpstoxSessionStatus::Stale;
+                return Err(UpstoxV3Error::StaleTimestamp {
+                    tick: tick_ms,
+                    last_good: last,
+                    max_staleness_ms: self.max_staleness_ms,
+                });
+            }
+            if tick_ms.abs_diff(last) > self.max_drift_ms {
+                self.status = UpstoxSessionStatus::Drifted;
+                return Err(UpstoxV3Error::TimestampDrift {
+                    tick: tick_ms,
+                    last_good: last,
+                    max_drift_ms: self.max_drift_ms,
+                });
+            }
+            if tick_ms < last {
+                self.status = UpstoxSessionStatus::Drifted;
+                return Err(UpstoxV3Error::SessionTimestampRegression {
+                    last,
+                    got: tick_ms,
+                });
+            }
+        }
+        self.last_good_tick_ms = Some(tick_ms);
+        self.status = UpstoxSessionStatus::Streaming;
+        Ok(())
+    }
+
+    /// Mark the session as authorizing (generation advanced by caller).
+    pub fn begin_authorization(&mut self, generation: u64) {
+        self.generation = generation;
+        self.status = UpstoxSessionStatus::Authorizing;
+    }
+
+    /// Mark the session as requiring operator intervention.
+    pub fn require_operator(&mut self) {
+        self.status = UpstoxSessionStatus::NeedsOperator;
+    }
+
+    /// Reset session state after a successful reconnect.
+    pub fn reset_after_reconnect(&mut self, generation: u64, now_ms: SourceTimeMs) {
+        self.generation = generation;
+        self.last_good_tick_ms = Some(now_ms);
+        self.status = UpstoxSessionStatus::Streaming;
+    }
+}
+
+/// Exponential reconnect backoff with a hard cap. Pure-Rust, no timers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpstoxReconnectBackoff {
+    base_ms: u64,
+    max_ms: u64,
+    attempt: usize,
+    max_attempts: usize,
+}
+
+impl Default for UpstoxReconnectBackoff {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl UpstoxReconnectBackoff {
+    pub fn new() -> Self {
+        Self {
+            base_ms: 1_000,
+            max_ms: 30_000,
+            attempt: 0,
+            max_attempts: 8,
+        }
+    }
+
+    /// Returns the delay in ms before the next reconnect attempt, advancing
+    /// the attempt counter. Returns `None` when attempts are exhausted.
+    pub fn next_delay_ms(&mut self) -> Option<u64> {
+        if self.attempt >= self.max_attempts {
+            return None;
+        }
+        let delay = (self.base_ms as u128)
+            .saturating_mul(2u128.saturating_pow(self.attempt as u32))
+            .min(self.max_ms as u128) as u64;
+        self.attempt = self.attempt.saturating_add(1);
+        Some(delay)
+    }
+
+    pub fn reset(&mut self) {
+        self.attempt = 0;
+    }
+
+    pub fn attempts(&self) -> usize {
+        self.attempt
+    }
+
+    pub fn exhausted(&self) -> bool {
+        self.attempt >= self.max_attempts
     }
 }
