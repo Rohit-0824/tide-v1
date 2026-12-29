@@ -6053,6 +6053,36 @@ mod tests {
         ));
     }
 
+    // S14: submit_order_validated is blocked under emergency lock; no
+    // reservation may leak and the lock must remain latched.
+    #[test]
+    fn submit_order_validated_blocked_under_emergency_lock() {
+        let mut oms = new_ledger_oms();
+        let normalizer = normalizer_with_mark("RELIANCE", 1_000, 2500_00, 2501_00);
+        let bindings = vec![("s1".to_string(), "RELIANCE".to_string())];
+
+        oms.set_session_status(SessionStatus::Open);
+        oms.engage_emergency_lock().unwrap();
+
+        let err = oms
+            .submit_order_validated(
+                "e1",
+                "RELIANCE".to_string(),
+                Side::Buy,
+                Price(2500_00),
+                Qty(1),
+                1_000_000_000,
+                &normalizer,
+                &bindings,
+                1_000,
+            )
+            .err()
+            .unwrap();
+        assert!(matches!(err, OmsError::RiskRejected(_, _)), "{err:?}");
+        assert!(oms.risk_engine().is_emergency_locked());
+        assert_eq!(oms.total_reserved(), Money::ZERO);
+    }
+
     // M06P0: sellable_quantity derives from confirmed long position minus SELL
     // reservations, not from active order remainders. A fully-filled buy leaves
     // confirmed inventory sellable even when no order is active (demo scenario).
