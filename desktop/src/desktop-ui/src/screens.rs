@@ -2769,8 +2769,7 @@ mod tests {
             for clipped in &out.shapes {
                 if let Shape::Text(ts) = &clipped.shape {
                     last.push_str(ts.galley.text());
-                    last.push('
-');
+                    last.push('\n');
                 }
             }
             out.textures_delta.clear();

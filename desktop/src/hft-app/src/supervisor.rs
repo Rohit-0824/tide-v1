@@ -617,9 +617,9 @@ impl ControlService {
                 let _ = self.supervisor_pause(now_ms, Some("emergency lock engaged".into()))?;
                 auto_paused = true;
             }
-            if intents.len() > self.health_guard.config.max_queue_depth {
+            if intents.len() >= self.health_guard.config.max_queue_depth {
                 return Err(AppError::InvalidTransition(format!(
-                    "intent batch size {} exceeds max_queue_depth {}",
+                    "intent batch size {} meets or exceeds max_queue_depth {}",
                     intents.len(),
                     self.health_guard.config.max_queue_depth
                 )));
@@ -798,9 +798,9 @@ impl ControlService {
         if signals.is_empty() {
             return self.supervisor_tick(now_ms, jitter_ms, still_authorized, &[]);
         }
-        if signals.len() > self.health_guard.config.max_queue_depth {
+        if signals.len() >= self.health_guard.config.max_queue_depth {
             return Err(AppError::InvalidTransition(format!(
-                "strategy signal batch size {} exceeds max_queue_depth {}",
+                "strategy signal batch size {} meets or exceeds max_queue_depth {}",
                 signals.len(),
                 self.health_guard.config.max_queue_depth
             )));
