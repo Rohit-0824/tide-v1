@@ -288,16 +288,18 @@ pub enum UpstoxV3Error {
         future_tolerance_ms: u64,
     },
     #[error(
-        "stale timestamp: tick={tick} last_good={last_good} max_staleness_ms={max_staleness_ms}"
+        "stale timestamp: tick={tick} now={last_good} max_staleness_ms={max_staleness_ms}"
     )]
     StaleTimestamp {
         tick: SourceTimeMs,
+        /// Reference timestamp (now_ms) used for staleness check.
         last_good: SourceTimeMs,
         max_staleness_ms: u64,
     },
-    #[error("timestamp drift: tick={tick} last_good={last_good} max_drift_ms={max_drift_ms}")]
+    #[error("timestamp drift: tick={tick} now={last_good} max_drift_ms={max_drift_ms}")]
     TimestampDrift {
         tick: SourceTimeMs,
+        /// Reference timestamp (now_ms) used for drift check.
         last_good: SourceTimeMs,
         max_drift_ms: u64,
     },
@@ -305,6 +307,11 @@ pub enum UpstoxV3Error {
     SessionTimestampRegression {
         last: SourceTimeMs,
         got: SourceTimeMs,
+    },
+    #[error("session locked in NeedsOperator state: tick={tick} last_good={last_good}")]
+    NeedsOperatorLocked {
+        tick: SourceTimeMs,
+        last_good: SourceTimeMs,
     },
     #[error("max reconnect attempts exceeded: attempts={attempts} max={max_attempts}")]
     MaxReconnectAttemptsExceeded {
@@ -1094,9 +1101,9 @@ impl UpstoxV3MarketSessionState {
         // NeedsOperator is a locked state: ticks cannot recover without reset.
         if self.status == UpstoxV3SessionStatus::NeedsOperator {
             self.status = UpstoxV3SessionStatus::NeedsOperator;
-            return Err(UpstoxV3Error::SessionTimestampRegression {
-                last: self.last_good_tick_ms.unwrap_or(tick_ms),
-                got: tick_ms,
+            return Err(UpstoxV3Error::NeedsOperatorLocked {
+                tick: tick_ms,
+                last_good: self.last_good_tick_ms.unwrap_or(tick_ms),
             });
         }
         // Future guard: tick must not exceed now + tolerance.

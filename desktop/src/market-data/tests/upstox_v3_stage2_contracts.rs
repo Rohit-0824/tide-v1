@@ -497,7 +497,7 @@ fn session_state_future_timestamp_rejected() {
     state
         .observe_tick(1_000, 1_000)
         .expect("first tick must pass");
-    // Tick 2 seconds in the future exceeds 1-second tolerance.
+    // Tick 2 seconds in the future exceeds 100ms tolerance.
     let err = state
         .observe_tick(3_001, 1_000)
         .expect_err("future timestamp must fail");
@@ -646,4 +646,90 @@ fn reconnect_backoff_default_not_exhausted() {
     let bo = UpstoxV3ReconnectBackoff::new();
     assert!(!bo.exhausted());
     assert_eq!(bo.attempts(), 0);
+}
+
+// ============================================================================
+// K-017 regression tests (Goldfish 992bf88c MINOR + MAJOR)
+// ============================================================================
+
+#[test]
+fn change_mode_success_and_limit_rollback() {
+    let mut mgr = UpstoxV3SubscriptionManager::new();
+    let inst = inst_id("NSE_EQ|INE002A01018");
+    mgr.subscribe(&inst, UpstoxV3Mode::Ltpc, 1_000)
+        .expect("ltpc subscribe must pass");
+    mgr.change_mode(&inst, UpstoxV3Mode::Full, 1_001)
+        .expect("change_mode must succeed");
+    assert_eq!(mgr.mode_count(UpstoxV3Mode::Ltpc), 0);
+    assert_eq!(mgr.mode_count(UpstoxV3Mode::Full), 1);
+    mgr.change_mode(&inst, UpstoxV3Mode::Ltpc, 1_002)
+        .expect("change_mode back must succeed");
+    assert_eq!(mgr.mode_count(UpstoxV3Mode::Ltpc), 1);
+    assert_eq!(mgr.mode_count(UpstoxV3Mode::Full), 0);
+}
+
+#[test]
+fn change_mode_duplicate_target_rejected() {
+    let mut mgr = UpstoxV3SubscriptionManager::new();
+    let inst = inst_id("NSE_EQ|INE002A01018");
+    mgr.subscribe(&inst, UpstoxV3Mode::Ltpc, 1_000)
+        .expect("ltpc subscribe must pass");
+    mgr.subscribe(&inst, UpstoxV3Mode::Full, 1_001)
+        .expect("full subscribe must pass");
+    let err = mgr
+        .change_mode(&inst, UpstoxV3Mode::Ltpc, 1_002)
+        .expect_err("duplicate change must fail");
+    assert!(err.to_string().contains("duplicate subscription"));
+}
+
+#[test]
+fn session_state_needs_operator_blocks_observe_tick() {
+    let mut state = market_data::UpstoxV3MarketSessionState::new(1);
+    state
+        .observe_tick(1_000, 1_000)
+        .expect("first tick must pass");
+    state.require_operator();
+    assert_eq!(state.status(), UpstoxV3SessionStatus::NeedsOperator);
+    let err = state
+        .observe_tick(2_000, 2_000)
+        .expect_err("NeedsOperator must block ticks");
+    assert!(err.to_string().contains("NeedsOperator"));
+    assert_eq!(state.status(), UpstoxV3SessionStatus::NeedsOperator);
+}
+
+#[test]
+fn session_state_now_ms_regression_rejected() {
+    let mut state = market_data::UpstoxV3MarketSessionState::new(1);
+    state
+        .observe_tick(1_000, 5_000)
+        .expect("first tick must pass");
+    let err = state
+        .observe_tick(2_000, 3_000)
+        .expect_err("now_ms regression must fail");
+    assert!(err.to_string().contains("session timestamp regression"));
+}
+
+#[test]
+fn session_state_begin_authorization_non_monotonic_noop() {
+    let mut state = market_data::UpstoxV3MarketSessionState::new(5);
+    state.begin_authorization(3);
+    assert_eq!(state.generation(), 5);
+    assert_eq!(state.status(), UpstoxV3SessionStatus::Stopped);
+    state.begin_authorization(10);
+    assert_eq!(state.generation(), 10);
+    assert_eq!(state.status(), UpstoxV3SessionStatus::Authorizing);
+}
+
+#[test]
+fn session_state_reset_after_reconnect_monotonic_gen_and_now() {
+    let mut state = market_data::UpstoxV3MarketSessionState::new(1);
+    state
+        .observe_tick(1_000, 1_000)
+        .expect("first tick must pass");
+    state.reset_after_reconnect(5, 10_000);
+    assert_eq!(state.generation(), 5);
+    assert_eq!(state.last_good_tick_ms(), Some(10_000));
+    state.reset_after_reconnect(3, 20_000);
+    assert_eq!(state.generation(), 5);
+    assert_eq!(state.last_good_tick_ms(), Some(10_000));
 }
