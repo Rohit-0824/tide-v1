@@ -504,7 +504,8 @@ fn durable_emergency_halt_across_restart_unauthorized_resume_b4_and_n3() {
     )
     .unwrap();
     svc.handle_command(
-        ControlCommand::ApplyMarketEvents {
+        ControlCommand::ApplyMarketFeedEvents {
+            generation: gen2,
             events: vec![snapshot("fake-feed", "TCS", Some(2), 12_000, 100_00, 101_00)],
         },
         12_000,
