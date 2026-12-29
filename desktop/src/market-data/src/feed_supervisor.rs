@@ -124,6 +124,14 @@ impl FeedSupervisor {
             } if now_ms < book_deadline_ms && now_ms < heartbeat_deadline_ms)
     }
 
+    /// Accept data only from the eligible, unexpired transport generation.
+    pub fn accepts_market_batch(&self, generation: u64, now_ms: u64) -> bool {
+        generation == self.generation
+            && self.last_now_ms.is_some_and(|last| now_ms >= last)
+            && matches!(self.state, State::Streaming { eligible: true, .. })
+            && !self.expired(now_ms)
+    }
+
     /// Explicit operator action only. No automatic recovery from denied
     /// authorization, closed market or a failed monotonic clock.
     pub fn start(&mut self, now_ms: u64) -> FeedAction {
@@ -477,6 +485,18 @@ mod tests {
         );
         assert_eq!(supervisor.status(), FeedStatus::Waiting { retry_at_ms: 1_020 });
         assert!(!supervisor.book_ready_at(20));
+    }
+
+    #[test]
+    fn market_batch_admission_requires_eligible_unexpired_generation() {
+        let mut supervisor = FeedSupervisor::new();
+        assert_eq!(supervisor.start(0), FeedAction::Authorize { generation: 1 });
+        supervisor.event(1, FeedEvent::Connected, 0, 0);
+        assert!(!supervisor.accepts_market_batch(1, 0));
+        supervisor.event(1, FeedEvent::MarketEligible(true), 0, 0);
+        assert!(!supervisor.accepts_market_batch(0, 1));
+        assert!(supervisor.accepts_market_batch(1, 499));
+        assert!(!supervisor.accepts_market_batch(1, 500));
     }
 
     #[test]

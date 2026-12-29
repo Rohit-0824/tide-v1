@@ -1066,6 +1066,10 @@ pub enum ControlCommand {
     ApplyMarketEvents {
         events: Vec<SourceEvent>,
     },
+    ApplyMarketFeedEvents {
+        generation: u64,
+        events: Vec<SourceEvent>,
+    },
     /// Read an immutable `GenerationSnapshot` at the command `now_ms`.
     ReadGenerationSnapshot,
     /// Request a deterministic AI explanation from the Tier 0 template
@@ -1658,7 +1662,7 @@ impl ControlService {
         }
     }
 
-    fn check_not_blocked(&self) -> Result<(), AppError> {
+    fn check_recovery_and_emergency(&self) -> Result<(), AppError> {
         if self.oms.is_recovery_blocked() {
             return Err(AppError::Oms(oms::OmsError::RecoveryBlocked(
                 self.oms
@@ -1672,6 +1676,11 @@ impl ControlService {
         if self.oms.risk_engine().is_emergency_locked() {
             return Err(AppError::EmergencyLock);
         }
+        Ok(())
+    }
+
+    fn check_not_blocked(&self) -> Result<(), AppError> {
+        self.check_recovery_and_emergency()?;
         // RiskEngine compliance guard: risk-increasing operations are rejected
         // unless the simulation session is genuinely Running.
         if self.session.status != SessionStatus::Running {
@@ -2111,6 +2120,7 @@ impl ControlService {
         &mut self,
         events: Vec<SourceEvent>,
         now_ms: u64,
+        feed_generation: Option<u64>,
     ) -> Result<ControlResponse, AppError> {
         if events.is_empty() {
             return Err(AppError::Config(
@@ -2124,12 +2134,40 @@ impl ControlService {
                 MAX_MARKET_EVENTS_PER_BATCH
             )));
         }
+        if let Some(generation) = feed_generation {
+            if !self.feed_required
+                || !self.feed.accepts_market_batch(generation, now_ms)
+                || (!self.feed.book_ready_at(now_ms)
+                    && !matches!(events.first(), Some(SourceEvent::Snapshot(_))))
+            {
+                return Err(AppError::InvalidTransition(
+                    "market feed batch does not match an active generation".into(),
+                ));
+            }
+        }
         // Pre-scan: at most one stream per instrument across existing
         // bindings and this batch; total bindings bounded.
         let mut planned: Vec<(String, String)> = self.mark_bindings.clone();
         for event in &events {
+            if feed_generation.is_some()
+                && now_ms.saturating_sub(event.source_time_ms()) >= market_data::BOOK_FRESHNESS_MS
+            {
+                return Err(AppError::InvalidTransition(
+                    "market feed batch contains stale observations".into(),
+                ));
+            }
             let stream_id = event.stream_id().to_string();
             let instrument_id = event.instrument_id().to_string();
+            if let Some((stream, instrument)) = &self.feed_binding {
+                let matches_instrument = instrument == &instrument_id;
+                if (feed_generation.is_some() && (!matches_instrument || stream != &stream_id))
+                    || (feed_generation.is_none() && self.feed_required && matches_instrument)
+                {
+                    return Err(AppError::InvalidTransition(
+                        "market event batch does not match its input binding".into(),
+                    ));
+                }
+            }
             if let Some((bound_stream, _)) = planned
                 .iter()
                 .find(|(_, instrument)| instrument == &instrument_id)
@@ -2161,18 +2199,12 @@ impl ControlService {
                         self.market_generation += 1;
                     }
                     applied += 1;
-                    self.observe_validated_marks_after_apply(now_ms)?;
-                    if self.feed_required
-                        && self.feed_binding.as_ref().is_some_and(|(stream, instrument)| {
-                            stream == event.stream_id().as_str()
-                                && instrument == event.instrument_id().as_str()
-                        })
-                    {
+                    if let Some(generation) = feed_generation {
                         let source_age_ms =
                             now_ms.saturating_sub(event.source_time_ms());
                         if matches!(outcome.kind, AppliedKind::Snapshot | AppliedKind::Delta) {
                             let action = self.feed.event(
-                                self.feed.generation(),
+                                generation,
                                 FeedEvent::ValidatedBook {
                                     full_snapshot: outcome.kind == AppliedKind::Snapshot,
                                     source_age_ms,
@@ -2181,20 +2213,21 @@ impl ControlService {
                                 0,
                             );
                             self.apply_feed_action(action, now_ms)?;
+                            if matches!(action, FeedAction::DisconnectAndReset { .. }) {
+                                return Err(AppError::InvalidTransition(
+                                    "market feed disconnected during batch application".into(),
+                                ));
+                            }
                         }
                     }
+                    self.observe_validated_marks_after_apply(now_ms)?;
                 }
                 Err(err) => {
                     let gap_invalidated =
                         matches!(err, market_data::MarketDataError::SequenceGap { .. });
-                    if self.feed_required
-                        && self.feed_binding.as_ref().is_some_and(|(stream, instrument)| {
-                            stream == event.stream_id().as_str()
-                                && instrument == event.instrument_id().as_str()
-                        })
-                    {
+                    if let Some(generation) = feed_generation {
                         let action = self.feed.event(
-                            self.feed.generation(),
+                            generation,
                             FeedEvent::Failed(FeedFailure::InvalidMarketData),
                             now_ms,
                             0,
@@ -2287,7 +2320,7 @@ impl ControlService {
             }],
             last_trade: None,
         });
-        self.apply_market_events(vec![event], now_ms)?;
+        self.apply_market_events(vec![event], now_ms, None)?;
         Ok(())
     }
 
@@ -2584,7 +2617,7 @@ impl ControlService {
             next_sequence = next_sequence.checked_add(1)
                 .ok_or_else(|| AppError::Internal("offline feed sequence exhausted".into()))?;
         }
-        self.apply_market_events(events, now_ms)?;
+        self.apply_market_events(events, now_ms, None)?;
         let book_analytics = self.book_analytics(DEMO_STREAM, DEMO_INSTRUMENT, now_ms)
             .unwrap_or_default();
 
@@ -2903,6 +2936,7 @@ impl ControlService {
                 | ControlCommand::TickSimulation { .. }
                 | ControlCommand::RegisterMarketInstrument { .. }
                 | ControlCommand::ApplyMarketEvents { .. }
+                | ControlCommand::ApplyMarketFeedEvents { .. }
                 | ControlCommand::MarketFeedTransportEvent { .. }
                 | ControlCommand::PollMarketFeed { .. }
         ) {
@@ -3104,7 +3138,10 @@ impl ControlService {
                 self.register_market_instrument(metadata, now_ms)
             }
             ControlCommand::ApplyMarketEvents { events } => {
-                self.apply_market_events(events, now_ms)
+                self.apply_market_events(events, now_ms, None)
+            }
+            ControlCommand::ApplyMarketFeedEvents { generation, events } => {
+                self.apply_market_events(events, now_ms, Some(generation))
             }
             ControlCommand::ReadGenerationSnapshot => Ok(ControlResponse::GenerationSnapshot(
                 Box::new(self.generation_snapshot(market_now_ms)),
@@ -3326,7 +3363,8 @@ mod tests {
         }
         service
             .handle_command(
-                ControlCommand::ApplyMarketEvents {
+                ControlCommand::ApplyMarketFeedEvents {
+                    generation,
                     events: vec![snapshot],
                 },
                 now_ms,
@@ -3722,9 +3760,29 @@ mod tests {
                 qty_shares: 100,
             });
         }
+        let market_generation = service.market_generation;
+        for stale in [
+            ControlCommand::ApplyMarketEvents {
+                events: vec![recovered.clone()],
+            },
+            ControlCommand::ApplyMarketFeedEvents {
+                generation: recovered_generation - 1,
+                events: vec![recovered.clone()],
+            },
+        ] {
+            assert!(service.handle_command(stale, retry_at + 1).is_err());
+            assert_eq!(service.market_generation, market_generation);
+            assert_eq!(service.feed.status(), FeedStatus::Warming {
+                generation: recovered_generation,
+            });
+            assert!(service
+                .handle_command(ControlCommand::ResumeSimulation, retry_at + 1)
+                .is_err());
+        }
         service
             .handle_command(
-                ControlCommand::ApplyMarketEvents {
+                ControlCommand::ApplyMarketFeedEvents {
+                    generation: recovered_generation,
                     events: vec![recovered],
                 },
                 retry_at + 1,
@@ -3750,7 +3808,7 @@ mod tests {
         let dir = test_dir("supervised-invalid-feed");
         let now = current_timestamp_ms();
         let mut service = ControlService::open(test_config(&dir)).unwrap();
-        start_fake_market_feed(&mut service, "paper-feed", "INFY", now);
+        let generation = start_fake_market_feed(&mut service, "paper-feed", "INFY", now);
         service
             .handle_command(
                 ControlCommand::StartSupervisedSimulation {
@@ -3766,7 +3824,8 @@ mod tests {
         }
         assert!(service
             .handle_command(
-                ControlCommand::ApplyMarketEvents {
+                ControlCommand::ApplyMarketFeedEvents {
+                    generation,
                     events: vec![invalid],
                 },
                 now + 1,
@@ -4279,7 +4338,7 @@ mod tests {
         let dir = test_dir("qualification-status");
         let config = test_config(&dir);
         let now = current_timestamp_ms();
-        let svc = ControlService::open(config.clone()).unwrap();
+        let mut svc = ControlService::open(config.clone()).unwrap();
         let v = match svc
             .handle_command(ControlCommand::ReadQualificationStatus, now)
             .unwrap()

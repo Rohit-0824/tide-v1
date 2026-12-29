@@ -121,7 +121,8 @@ fn start_ready_feed(svc: &mut ControlService, now_ms: u64) -> u64 {
     )
     .unwrap();
     svc.handle_command(
-        ControlCommand::ApplyMarketEvents {
+        ControlCommand::ApplyMarketFeedEvents {
+            generation,
             events: vec![snapshot("fake-feed", "TCS", Some(1), now_ms, 100_00, 101_00)],
         },
         now_ms,
@@ -399,6 +400,12 @@ fn feed_fault_suite_stale_future_crossed_gap_disconnect_reconnect_queue_saturati
         },
         max_gap_ms: 500,
     };
+    start_ready_feed(&mut svc, 1_000);
+    assert!(matches!(
+        svc.handle_command(ControlCommand::Replay(ReplayCommand::Load(Box::new(reg.clone()))), 1_000),
+        Err(AppError::InvalidTransition(ref message)) if message.contains("stop the market feed")
+    ));
+    svc.handle_command(ControlCommand::StopMarketFeed, 1_000).unwrap();
     svc.handle_command_now(ControlCommand::Replay(ReplayCommand::Load(Box::new(reg))))
         .unwrap();
     svc.handle_command_now(ControlCommand::Replay(ReplayCommand::SetPaperMatching(true)))
@@ -497,7 +504,8 @@ fn durable_emergency_halt_across_restart_unauthorized_resume_b4_and_n3() {
     )
     .unwrap();
     svc.handle_command(
-        ControlCommand::ApplyMarketEvents {
+        ControlCommand::ApplyMarketFeedEvents {
+            generation: gen2,
             events: vec![snapshot("fake-feed", "TCS", Some(2), 12_000, 100_00, 101_00)],
         },
         12_000,

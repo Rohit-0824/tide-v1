@@ -132,6 +132,14 @@ fn fmt_opt_usize(res: Result<Option<usize>, MathError>) -> String {
     }
 }
 
+fn split_cv_fields<const N: usize>(mut input: &str) -> Option<([&str; N], &str)> {
+    let mut fields = [""; N];
+    for field in &mut fields {
+        (*field, input) = input.trim_start().split_once(char::is_whitespace)?;
+    }
+    Some((fields, input))
+}
+
 fn parse_intervals(s: &str) -> Result<Vec<tide_lab::math::purged_cv::ObservationInterval>, String> {
     if s.trim().is_empty() {
         return Ok(Vec::new());
@@ -455,14 +463,8 @@ fn run_math_eval() -> Result<(), String> {
                 fmt_opt_usize(math::page_hinkley_drift(&vs, delta, threshold))
             }
             "PURGED_CV" => {
-                let (head, rest) = payload
-                    .trim_start()
-                    .split_once(' ')
-                    .ok_or_else(|| "PURGED_CV expects: n_splits purge_ms embargo_ms intervals".to_string())?;
-                let p: Vec<&str> = head.split_whitespace().collect();
-                if p.len() != 3 {
-                    return Err("PURGED_CV expects: n_splits purge_ms embargo_ms intervals".to_string());
-                }
+                let (p, rest) = split_cv_fields::<3>(payload)
+                    .ok_or("PURGED_CV expects: n_splits purge_ms embargo_ms intervals")?;
                 let n_splits = p[0].parse::<usize>().map_err(|_| "bad n_splits")?;
                 let purge_ms = p[1].parse::<i64>().map_err(|_| "bad purge_ms")?;
                 let embargo_ms = p[2].parse::<i64>().map_err(|_| "bad embargo_ms")?;
@@ -472,14 +474,8 @@ fn run_math_eval() -> Result<(), String> {
                 format_folds(&folds)
             }
             "CPCV" => {
-                let (head, rest) = payload
-                    .trim_start()
-                    .split_once(' ')
-                    .ok_or_else(|| "CPCV expects: n_groups k_test purge_ms embargo_ms max_combos intervals".to_string())?;
-                let p: Vec<&str> = head.split_whitespace().collect();
-                if p.len() != 5 {
-                    return Err("CPCV expects: n_groups k_test purge_ms embargo_ms max_combos intervals".to_string());
-                }
+                let (p, rest) = split_cv_fields::<5>(payload)
+                    .ok_or("CPCV expects: n_groups k_test purge_ms embargo_ms max_combos intervals")?;
                 let n_groups = p[0].parse::<usize>().map_err(|_| "bad n_groups")?;
                 let k_test = p[1].parse::<usize>().map_err(|_| "bad k_test_groups")?;
                 let purge_ms = p[2].parse::<i64>().map_err(|_| "bad purge_ms")?;

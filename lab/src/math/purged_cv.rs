@@ -77,6 +77,15 @@ pub fn build_purged_fold(
     if test_group_indices.is_empty() {
         return Err(MathError::InvalidParameter { name: "test_group_indices" });
     }
+    if purge_ms < 0 {
+        return Err(MathError::InvalidParameter { name: "purge_ms" });
+    }
+    if embargo_ms < 0 {
+        return Err(MathError::InvalidParameter { name: "embargo_ms" });
+    }
+    if intervals.iter().any(|interval| interval.start_ms > interval.end_ms) {
+        return Err(MathError::InvalidParameter { name: "interval bounds" });
+    }
     let mut test_set: std::collections::HashSet<usize> =
         std::collections::HashSet::with_capacity(test_group_indices.len());
     for &gi in test_group_indices {
@@ -110,7 +119,7 @@ pub fn build_purged_fold(
                 .end_ms
                 .checked_add(purge_ms)
                 .ok_or(MathError::NumericalOverflow)?;
-            if iv.start_ms <= purge_hi && iv.end_ms >= purge_lo {
+            if iv.start_ms <= purge_hi && iv.end_ms.max(iv.label_available_ms) >= purge_lo {
                 is_purged = true;
             }
             // Embargoed: interval starts strictly after test end and within
@@ -252,6 +261,11 @@ pub fn generate_combinations(n: usize, k: usize) -> Result<Vec<Vec<usize>>, Math
 
 /// Combinatorially symmetric cross-validation count: C(n_groups, k_test).
 pub fn cpcv_combination_count(n_groups: usize, k_test: usize) -> Result<usize, MathError> {
+    validate_cpcv_dimensions(n_groups, k_test)?;
+    binomial(n_groups, k_test)
+}
+
+fn validate_cpcv_dimensions(n_groups: usize, k_test: usize) -> Result<(), MathError> {
     if n_groups == 0 {
         return Err(MathError::InvalidParameter { name: "n_groups" });
     }
@@ -264,11 +278,15 @@ pub fn cpcv_combination_count(n_groups: usize, k_test: usize) -> Result<usize, M
             series_len: n_groups,
         });
     }
+    Ok(())
+}
+
+fn binomial(n: usize, k: usize) -> Result<usize, MathError> {
     // Iterative multiplicative formula to avoid overflow where possible.
     let mut result: u128 = 1;
-    for i in 0..k_test {
+    for i in 0..k.min(n - k) {
         result = result
-            .checked_mul((n_groups - i) as u128)
+            .checked_mul((n - i) as u128)
             .ok_or(MathError::NumericalOverflow)?
             .checked_div((i + 1) as u128)
             .ok_or(MathError::NumericalOverflow)?;
@@ -278,14 +296,11 @@ pub fn cpcv_combination_count(n_groups: usize, k_test: usize) -> Result<usize, M
         .map_err(|_| MathError::NumericalOverflow)
 }
 
-/// Total number of CPCV path/fold sequences.
-pub fn cpcv_path_count(
-    n_groups: usize,
-    k_test: usize,
-) -> Result<usize, MathError> {
-    let combos = cpcv_combination_count(n_groups, k_test)?;
-    // Each combination yields one path (test groups are the complement of train groups).
-    Ok(combos)
+/// Number of backtest paths implied by a complete CPCV design, C(n - 1, k - 1).
+/// This counts appearances of a group across folds and does not assemble paths.
+pub fn cpcv_path_count(n_groups: usize, k_test: usize) -> Result<usize, MathError> {
+    validate_cpcv_dimensions(n_groups, k_test)?;
+    binomial(n_groups - 1, k_test - 1)
 }
 
 /// Iterate all CPCV folds (test group combinations + purges/embargoes).
@@ -300,26 +315,15 @@ pub fn iter_cpcv(
     if intervals.is_empty() {
         return Err(MathError::EmptyInput);
     }
-    if n_groups == 0 {
-        return Err(MathError::InvalidParameter { name: "n_groups" });
-    }
-    if k_test == 0 {
-        return Err(MathError::InvalidParameter { name: "k_test" });
-    }
-    if k_test >= n_groups {
+    let count = cpcv_combination_count(n_groups, k_test)?;
+    if count > max_combos {
         return Err(MathError::InvalidWindow {
-            window: k_test,
-            series_len: n_groups,
+            window: count,
+            series_len: max_combos,
         });
     }
     let groups = partition_groups(intervals.len(), n_groups)?;
     let combos = generate_combinations(n_groups, k_test)?;
-    if combos.len() > max_combos {
-        return Err(MathError::InvalidWindow {
-            window: combos.len(),
-            series_len: max_combos,
-        });
-    }
 
     let mut folds = Vec::with_capacity(combos.len());
     let mut fold_index = 0usize;
@@ -582,8 +586,8 @@ mod tests {
 
     #[test]
     fn cpcv_path_count_known() {
-        assert_eq!(cpcv_path_count(4, 2).unwrap(), 6);
-        assert_eq!(cpcv_path_count(6, 3).unwrap(), 20);
+        assert_eq!(cpcv_path_count(4, 2).unwrap(), 3);
+        assert_eq!(cpcv_path_count(6, 3).unwrap(), 10);
     }
 
     #[test]

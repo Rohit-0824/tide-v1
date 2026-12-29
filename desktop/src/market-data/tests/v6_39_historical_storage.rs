@@ -234,7 +234,7 @@ fn tamper_before_insert_is_rejected_and_publish_gate_is_fail_closed() {
         version_tampered.verify_integrity(),
         Err(HistoricalError::ManifestIntegrityMismatch)
     );
-    let mut row_count_tampered = dataset.manifest;
+    let mut row_count_tampered = dataset.manifest.clone();
     row_count_tampered.raw_row_count += 1;
     assert_eq!(
         row_count_tampered.verify_integrity(),

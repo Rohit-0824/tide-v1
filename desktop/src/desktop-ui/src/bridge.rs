@@ -584,9 +584,12 @@ fn parse_grounded_context(topic: &str, facts_json: &str) -> Result<GroundedConte
             }
         };
         for (k, v) in map {
-            if let Some(gv) = json_to_grounded_value_with_key(&k, &v) {
-                facts.insert(k, gv);
-            }
+            let fact = json_to_grounded_value(v).map_err(|_| {
+                ProviderUnavailable::SchemaViolation(
+                    "unsupported fact value; signed money requires an IntPaise tag".into(),
+                )
+            })?;
+            facts.insert(k, fact);
         }
     }
     Ok(GroundedContext {
@@ -598,46 +601,21 @@ fn parse_grounded_context(topic: &str, facts_json: &str) -> Result<GroundedConte
     })
 }
 
-/// Convert a `serde_json::Value` to a `GroundedValue`, key-aware for paise
-/// typing. Keys suffixed `_paise` or `_p` map integers to IntPaise; all other
-/// non-negative integers default to Count. Objects, arrays, and non-finite
-/// floats are dropped (return None).
-fn json_to_grounded_value_with_key(key: &str, v: &serde_json::Value) -> Option<GroundedValue> {
+/// Bare scalars retain their JSON meaning. Currency requires the explicit
+/// provider-schema tag, independent of the fact name and numeric sign.
+fn json_to_grounded_value(v: serde_json::Value) -> Result<GroundedValue, ()> {
     match v {
-        serde_json::Value::Null => Some(GroundedValue::Unavailable),
-        serde_json::Value::Bool(b) => Some(GroundedValue::Bool(*b)),
-        serde_json::Value::Number(n) => {
-            if n.is_i64() {
-                let i = n.as_i64()?;
-                let is_paise_key = key.ends_with("_paise") || key.ends_with("_p");
-                if is_paise_key || i < 0 {
-                    Some(GroundedValue::IntPaise(i))
-                } else {
-                    Some(GroundedValue::Count(i as u64))
-                }
-            } else if n.is_u64() {
-                let is_paise_key = key.ends_with("_paise") || key.ends_with("_p");
-                if is_paise_key {
-                    match n.as_i64() {
-                        Some(i) => Some(GroundedValue::IntPaise(i)),
-                        None => None,
-                    }
-                } else {
-                    Some(GroundedValue::Count(n.as_u64()?))
-                }
-            } else if n.is_f64() {
-                let f = n.as_f64()?;
-                if f.is_finite() {
-                    Some(GroundedValue::Float(f))
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
+        serde_json::Value::Null => Ok(GroundedValue::Unavailable),
+        serde_json::Value::Bool(value) => Ok(GroundedValue::Bool(value)),
+        serde_json::Value::String(value) => Ok(GroundedValue::Text(value)),
+        serde_json::Value::Number(value) if value.is_u64() => {
+            value.as_u64().map(GroundedValue::Count).ok_or(())
         }
-        serde_json::Value::String(s) => Some(GroundedValue::Text(s.clone())),
-        _ => None,
+        serde_json::Value::Number(value) if value.is_f64() => {
+            value.as_f64().filter(|value| value.is_finite()).map(GroundedValue::Float).ok_or(())
+        }
+        tagged @ serde_json::Value::Object(_) => serde_json::from_value(tagged).map_err(|_| ()),
+        _ => Err(()),
     }
 }
 
@@ -828,49 +806,24 @@ mod tests {
     }
 
     #[test]
-    fn grounded_value_int_paise_vs_count_typing() {
-        // _paise key -> IntPaise even for non-negative i64
-        assert!(matches!(
-            json_to_grounded_value_with_key("pnl_paise", &serde_json::json!(2533)),
-            Some(GroundedValue::IntPaise(2533))
-        ));
-        assert!(matches!(
-            json_to_grounded_value_with_key("pnl_p", &serde_json::json!(-2533)),
-            Some(GroundedValue::IntPaise(-2533))
-        ));
-        // default non-negative i64 -> Count
-        assert!(matches!(
-            json_to_grounded_value_with_key("trade_count", &serde_json::json!(4)),
-            Some(GroundedValue::Count(4))
-        ));
-        // negative i64 without paise key -> IntPaise
-        assert!(matches!(
-            json_to_grounded_value_with_key("delta", &serde_json::json!(-5)),
-            Some(GroundedValue::IntPaise(-5))
-        ));
-        // u64 -> Count
-        assert!(matches!(
-            json_to_grounded_value_with_key("shares", &serde_json::json!(100u64)),
-            Some(GroundedValue::Count(100))
-        ));
-        // f64 -> Float
-        assert!(matches!(
-            json_to_grounded_value_with_key("price", &serde_json::json!(100.5)),
-            Some(GroundedValue::Float(100.5))
-        ));
-        // string -> Text
-        assert!(matches!(
-            json_to_grounded_value_with_key("symbol", &serde_json::json!("RELIANCE")),
-            Some(GroundedValue::Text(_))
-        ));
-        // null -> Unavailable
-        assert!(matches!(
-            json_to_grounded_value_with_key("missing", &serde_json::Value::Null),
-            Some(GroundedValue::Unavailable)
-        ));
-        // nested object/array dropped
-        assert!(json_to_grounded_value_with_key("nested", &serde_json::json!({"a": 1})).is_none());
-        assert!(json_to_grounded_value_with_key("list", &serde_json::json!([1, 2])).is_none());
+    fn grounded_value_requires_explicit_currency_tag() {
+        let context = parse_grounded_context(
+            "topic",
+            r#"{"money_paise":{"IntPaise":4},"loss_paise":{"IntPaise":-400},"custom_paise":4,"missing":null}"#,
+        ).unwrap();
+        assert_eq!(context.facts["money_paise"], GroundedValue::IntPaise(4));
+        assert_eq!(context.facts["loss_paise"], GroundedValue::IntPaise(-400));
+        assert_eq!(context.facts["custom_paise"], GroundedValue::Count(4));
+        assert_eq!(context.facts["missing"], GroundedValue::Unavailable);
+
+        for invalid in [
+            r#"{"delta":-5}"#,
+            r#"{"money":{"IntPaise":1.5}}"#,
+            r#"{"money":{"IntPaise":9223372036854775808}}"#,
+            r#"{"nested":{"unknown":1}}"#,
+        ] {
+            assert!(parse_grounded_context("topic", invalid).is_err());
+        }
     }
 
     #[test]
@@ -911,7 +864,7 @@ mod tests {
     fn parse_grounded_context_valid_object_facts() {
         let ctx = parse_grounded_context(
             "topic",
-            r#"{"trade_count": 4, "pnl_paise": -2533, "symbol": "RELIANCE"}"#,
+            r#"{"trade_count": 4, "pnl_paise": {"IntPaise": -2533}, "symbol": "RELIANCE"}"#,
         )
         .unwrap();
         assert_eq!(ctx.facts.len(), 3);
