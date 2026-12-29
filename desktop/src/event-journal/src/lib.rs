@@ -1015,6 +1015,23 @@ impl EventJournal {
                 "non-monotonic matcher cohort_seq".into(),
             ));
         }
+        if !fills.is_empty() && Self::read_emergency_lock(&tx)? {
+            for bundle in fills {
+                if bundle.fill.side.as_deref() != Some("Sell")
+                    || bundle.fill.order_id != bundle.order_update.order_id
+                {
+                    return Err(JournalError::EmergencyLocked);
+                }
+                let authorized_exit: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM orders WHERE id=?1 AND side='Sell' AND reduce_only=1)",
+                    [sql_id(bundle.fill.order_id)?],
+                    |row| row.get(0),
+                )?;
+                if !authorized_exit {
+                    return Err(JournalError::EmergencyLocked);
+                }
+            }
+        }
         for b in fills {
             Self::apply_fill_txn_body(
                 &tx,
