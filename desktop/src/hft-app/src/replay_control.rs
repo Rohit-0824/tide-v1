@@ -217,7 +217,7 @@ impl ControlService {
         registration: ReplayRegistration,
         still_authorized: &dyn Fn() -> bool,
     ) -> Result<(), AppError> {
-        self.check_not_blocked()?;
+        self.check_recovery_and_emergency()?;
         if self.feed_binding.is_some() {
             return Err(AppError::InvalidTransition(
                 "stop the market feed before opening replay".into(),

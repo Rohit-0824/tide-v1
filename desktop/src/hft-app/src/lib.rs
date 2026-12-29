@@ -1662,7 +1662,7 @@ impl ControlService {
         }
     }
 
-    fn check_not_blocked(&self) -> Result<(), AppError> {
+    fn check_recovery_and_emergency(&self) -> Result<(), AppError> {
         if self.oms.is_recovery_blocked() {
             return Err(AppError::Oms(oms::OmsError::RecoveryBlocked(
                 self.oms
@@ -1676,6 +1676,11 @@ impl ControlService {
         if self.oms.risk_engine().is_emergency_locked() {
             return Err(AppError::EmergencyLock);
         }
+        Ok(())
+    }
+
+    fn check_not_blocked(&self) -> Result<(), AppError> {
+        self.check_recovery_and_emergency()?;
         // RiskEngine compliance guard: risk-increasing operations are rejected
         // unless the simulation session is genuinely Running.
         if self.session.status != SessionStatus::Running {
