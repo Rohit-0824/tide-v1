@@ -338,6 +338,61 @@ pub struct SupervisorDrainReport {
     pub session_status: SessionStatus,
 }
 
+/// Immutable read-only market observation supplied to a [`PaperStrategyEvaluator`].
+/// Carries zero OMS, ledger, risk, credential, or broker-order authority.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaperObservation {
+    pub timestamp_ms: u64,
+    pub symbol: String,
+    pub best_bid: Price,
+    pub best_ask: Price,
+    pub feed_generation: u64,
+    pub market_ready: bool,
+}
+
+/// Explicit typed abstention reason emitted when a strategy evaluator cannot or
+/// may not emit a simulated order intent (`SIMULATION_ONLY`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StrategyAbstentionReason {
+    StaleData,
+    IncompleteObservation,
+    WarmupIncomplete,
+    UnqualifiedStrategy,
+    IdentityMismatch,
+    SymbolMismatch,
+    DuplicateSignal,
+    EmergencyLocked,
+    RecoveryBlocked,
+    SessionNotRunning,
+    Unauthorized,
+    InsufficientCapital,
+    Custom(String),
+}
+
+/// Output of one read-only strategy evaluation step.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PaperStrategyDecision {
+    Signal(StrategySignal),
+    Abstain(StrategyAbstentionReason),
+}
+
+/// Read-only autonomous paper strategy interface wired into
+/// [`ControlService::autonomous_paper_tick`]. Evaluators have zero mutable
+/// access to OMS, `RiskEngine`, journal, credentials, or any broker endpoint.
+pub trait PaperStrategyEvaluator {
+    fn identity(&self) -> &StrategyIdentity;
+    fn evaluate(&mut self, observation: &PaperObservation) -> PaperStrategyDecision;
+}
+
+/// Structured outcome of one [`ControlService::autonomous_paper_tick`] cycle.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AutonomousPaperTickReport {
+    pub tick_outcome: SupervisorTickOutcome,
+    pub evaluated_count: usize,
+    pub signals_emitted: usize,
+    pub abstentions: Vec<(String, StrategyAbstentionReason)>,
+}
+
 impl ControlService {
     pub fn feed_status(&self) -> FeedStatus {
         self.feed.status()
@@ -845,6 +900,184 @@ impl ControlService {
             now_ms,
         );
         Ok(outcome)
+    }
+
+    /// Autonomous supervised paper-session scheduling tick (`SIMULATION_ONLY`).
+    ///
+    /// Enforces upfront `max_queue_depth`, checks authorization, emergency lock,
+    /// OMS recovery block, `Running` session state, fresh quote availability,
+    /// and authoritative `QualificationStatusView` matching BEFORE invoking any
+    /// [`PaperStrategyEvaluator`]. Never trusts caller-supplied qualification
+    /// booleans. Eligible signals are deduplicated and routed strictly through
+    /// `submit_qualified_strategy_signals` -> `supervisor_tick` -> `oms`
+    /// (independent `RiskEngine`).
+    pub fn autonomous_paper_tick(
+        &mut self,
+        now_ms: u64,
+        jitter_ms: u64,
+        still_authorized: &dyn Fn() -> bool,
+        symbol: &str,
+        evaluators: &mut [&mut dyn PaperStrategyEvaluator],
+    ) -> Result<AutonomousPaperTickReport, AppError> {
+        if evaluators.len() >= self.health_guard.config.max_queue_depth {
+            return Err(AppError::InvalidTransition(format!(
+                "strategy evaluator count {} meets or exceeds max_queue_depth {}",
+                evaluators.len(),
+                self.health_guard.config.max_queue_depth
+            )));
+        }
+
+        let mut abstentions: Vec<(String, StrategyAbstentionReason)> = Vec::new();
+
+        let pre_block = if !still_authorized() {
+            Some(StrategyAbstentionReason::Unauthorized)
+        } else if self.emergency_locked() {
+            Some(StrategyAbstentionReason::EmergencyLocked)
+        } else if self.oms.is_recovery_blocked() {
+            Some(StrategyAbstentionReason::RecoveryBlocked)
+        } else if self.session.status != SessionStatus::Running {
+            Some(StrategyAbstentionReason::SessionNotRunning)
+        } else {
+            None
+        };
+
+        if let Some(reason) = pre_block {
+            for ev in evaluators.iter() {
+                abstentions.push((ev.identity().strategy_id.clone(), reason.clone()));
+            }
+            let tick_outcome = self.supervisor_tick(now_ms, jitter_ms, still_authorized, &[])?;
+            return Ok(AutonomousPaperTickReport {
+                tick_outcome,
+                evaluated_count: 0,
+                signals_emitted: 0,
+                abstentions,
+            });
+        }
+
+        let Some(quote) = self.quote_for(symbol, now_ms) else {
+            for ev in evaluators.iter() {
+                abstentions.push((
+                    ev.identity().strategy_id.clone(),
+                    StrategyAbstentionReason::StaleData,
+                ));
+            }
+            let tick_outcome = self.supervisor_tick(now_ms, jitter_ms, still_authorized, &[])?;
+            return Ok(AutonomousPaperTickReport {
+                tick_outcome,
+                evaluated_count: 0,
+                signals_emitted: 0,
+                abstentions,
+            });
+        };
+
+        let qualification = self.qualification_status_view();
+        let obs = PaperObservation {
+            timestamp_ms: now_ms,
+            symbol: symbol.to_string(),
+            best_bid: quote.bid,
+            best_ask: quote.ask,
+            feed_generation: self.market_generation,
+            market_ready: self.feed.book_ready_at(now_ms),
+        };
+
+        let mut evaluated_count = 0usize;
+        let mut accepted_signals: Vec<StrategySignal> = Vec::new();
+        let mut seen_keys = std::collections::HashSet::new();
+
+        for ev in evaluators.iter_mut() {
+            let expected_id = ev.identity().clone();
+            let qual_ok = qualification.simulation_only
+                && !qualification.authorizes_live_trading
+                && !qualification.mutates_oms_or_risk
+                && qualification.state == "QUALIFIED"
+                && qualification.qualification_status == "QUALIFIED"
+                && qualification.eligible_dataset_available
+                && qualification.independent_review_complete
+                && qualification.experiments.iter().any(|exp| {
+                    if exp.outcome != "QUALIFIED"
+                        || !exp.identity_resolved
+                        || !exp.simulation_only
+                        || exp.authorizes_live_trading
+                        || exp.mutates_oms_or_risk
+                    {
+                        return false;
+                    }
+                    if exp.experiment_id != expected_id.experiment_id
+                        || exp.attempt_id != expected_id.attempt_id
+                        || exp.candidate_sha256.as_deref()
+                            != Some(expected_id.candidate_sha256.as_str())
+                    {
+                        return false;
+                    }
+                    let Some(obj) = exp.strategy_identity.as_object() else {
+                        return false;
+                    };
+                    let id_ok = obj.get("strategy_id").and_then(|v| v.as_str())
+                        == Some(expected_id.strategy_id.as_str());
+                    let ver_ok = obj
+                        .get("strategy_version")
+                        .or_else(|| obj.get("version"))
+                        .and_then(|v| v.as_str())
+                        == Some(expected_id.strategy_version.as_str());
+                    id_ok && ver_ok
+                });
+
+            if !qual_ok {
+                abstentions.push((
+                    expected_id.strategy_id,
+                    StrategyAbstentionReason::UnqualifiedStrategy,
+                ));
+                continue;
+            }
+
+            evaluated_count += 1;
+            match ev.evaluate(&obs) {
+                PaperStrategyDecision::Abstain(reason) => {
+                    abstentions.push((expected_id.strategy_id, reason));
+                }
+                PaperStrategyDecision::Signal(sig) => {
+                    if sig.identity != expected_id {
+                        abstentions.push((
+                            expected_id.strategy_id,
+                            StrategyAbstentionReason::IdentityMismatch,
+                        ));
+                        continue;
+                    }
+                    if sig.symbol != symbol {
+                        abstentions.push((
+                            expected_id.strategy_id,
+                            StrategyAbstentionReason::SymbolMismatch,
+                        ));
+                        continue;
+                    }
+                    let dedup_key = (
+                        sig.identity.strategy_id.clone(),
+                        sig.identity.strategy_version.clone(),
+                        sig.identity.experiment_id.clone(),
+                        sig.identity.attempt_id.clone(),
+                        sig.metadata.signal_id.clone(),
+                    );
+                    if !seen_keys.insert(dedup_key) {
+                        abstentions.push((
+                            expected_id.strategy_id,
+                            StrategyAbstentionReason::DuplicateSignal,
+                        ));
+                        continue;
+                    }
+                    accepted_signals.push(sig);
+                }
+            }
+        }
+
+        let signals_emitted = accepted_signals.len();
+        let tick_outcome =
+            self.submit_qualified_strategy_signals(now_ms, jitter_ms, still_authorized, &accepted_signals)?;
+        Ok(AutonomousPaperTickReport {
+            tick_outcome,
+            evaluated_count,
+            signals_emitted,
+            abstentions,
+        })
     }
 }
 
