@@ -11,10 +11,16 @@
 //! (PT-15 / K-009) -> audit trail digest parity across two clean runs.
 
 use core_types::{Money, Price, Qty, Side};
+use core_types::fees::{
+    ChargeExchange, ChargeQuery, ChargeRuleRegistry, ChargeSegment, InstrumentClass,
+    FEE_MODEL_UNVERIFIED,
+};
+use core_types::rules::EffectiveDate;
 use hft_app::{
     parse_virtual_capital, AppConfig, ControlCommand, ControlResponse, ControlService,
-    FeedTransportEvent, SessionStatus, StrategyIdentity, StrategySignal, StrategySignalMetadata,
-    TRADING_CLASSIFICATION_SIMULATION_ONLY,
+    FeedTransportEvent, PaperObservation, PaperStrategyDecision, PaperStrategyEvaluator,
+    SessionStatus, StrategyAbstentionReason, StrategyIdentity, StrategySignal,
+    StrategySignalMetadata, TRADING_CLASSIFICATION_SIMULATION_ONLY,
 };
 use market_data::{
     FeedAction, FeedStatus, InstrumentId, PriceLevelInput, RawInstrumentMetadata, RawSnapshot,
@@ -100,6 +106,13 @@ fn write_qualified_projection(dir: &Path, strategy_id: &str, version: &str, sha:
                   "strategy_identity":{{"strategy_id":"{strategy_id}","strategy_version":"{version}"}},
                   "candidate_sha256":"{sha}","stage":"validation","outcome":"QUALIFIED",
                   "failed_checks":[],"reason":"pt20 qualified simulation fixture",
+                  "trial_count":1,"sample_info":{{"session_count":5}},
+                  "identity_resolved":true,"simulation_only":true,
+                  "authorizes_live_trading":false,"mutates_oms_or_risk":false}},
+                {{"experiment_id":"exp-pt20-beta","attempt_id":"att-21",
+                  "strategy_identity":{{"strategy_id":"pt20.beta","strategy_version":"1.0.0"}},
+                  "candidate_sha256":"{sha}","stage":"validation","outcome":"QUALIFIED",
+                  "failed_checks":[],"reason":"pt20 secondary qualified simulation fixture",
                   "trial_count":1,"sample_info":{{"session_count":5}},
                   "identity_resolved":true,"simulation_only":true,
                   "authorizes_live_trading":false,"mutates_oms_or_risk":false}}
@@ -439,4 +452,185 @@ fn pt20_e2e_emergency_lock_blocks_qualified_entries_and_persists_across_restart(
 
     drop(reopened);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+struct TestEvaluator {
+    identity: StrategyIdentity,
+    decision: Option<PaperStrategyDecision>,
+    calls: usize,
+}
+
+impl PaperStrategyEvaluator for TestEvaluator {
+    fn identity(&self) -> &StrategyIdentity {
+        &self.identity
+    }
+
+    fn evaluate(&mut self, obs: &PaperObservation) -> PaperStrategyDecision {
+        self.calls += 1;
+        assert_eq!(obs.symbol, "TCS");
+        self.decision
+            .clone()
+            .unwrap_or(PaperStrategyDecision::Abstain(
+                StrategyAbstentionReason::WarmupIncomplete,
+            ))
+    }
+}
+
+#[test]
+fn pt20_autonomous_scheduler_filters_unqualified_abstains_on_stale_and_honors_emergency_lock() {
+    let dir = make_test_dir("autonomous-sched");
+    let capital = parse_virtual_capital("1000000.00").unwrap();
+    let config = make_config(&dir, capital);
+    write_qualified_projection(&dir, "pt20.alpha", "1.0.0", TEST_CANDIDATE_SHA);
+
+    let mut svc = ControlService::open(config).unwrap();
+    start_ready_feed(&mut svc, FIXED_NOW_MS);
+    svc.supervisor_start(FIXED_NOW_MS, &|| true, true).unwrap();
+
+    let qual_sig = qualified_signal("pt20.alpha", "1.0.0", "auto-sig-1", 2);
+    let unqual_sig = qualified_signal("pt20.rogue", "1.0.0", "rogue-sig-1", 1);
+
+    let mut qualified_ev = TestEvaluator {
+        identity: qual_sig.identity.clone(),
+        decision: Some(PaperStrategyDecision::Signal(qual_sig)),
+        calls: 0,
+    };
+    let mut unqualified_ev = TestEvaluator {
+        identity: unqual_sig.identity.clone(),
+        decision: Some(PaperStrategyDecision::Signal(unqual_sig)),
+        calls: 0,
+    };
+    let mut warmup_ev = TestEvaluator {
+        identity: StrategyIdentity {
+            strategy_id: "pt20.beta".into(),
+            strategy_version: "1.0.0".into(),
+            experiment_id: "exp-pt20-beta".into(),
+            attempt_id: "att-21".into(),
+            candidate_sha256: TEST_CANDIDATE_SHA.into(),
+        },
+        decision: Some(PaperStrategyDecision::Abstain(
+            StrategyAbstentionReason::WarmupIncomplete,
+        )),
+        calls: 0,
+    };
+
+    let mut invalid_sig = qualified_signal("pt20.alpha", "1.0.0", "bad-live-sig", 1);
+    invalid_sig.metadata.classification = "LIVE".into();
+    let mut invalid_ev = TestEvaluator {
+        identity: invalid_sig.identity.clone(),
+        decision: Some(PaperStrategyDecision::Signal(invalid_sig)),
+        calls: 0,
+    };
+
+    let report = svc
+        .autonomous_paper_tick(
+            FIXED_NOW_MS + 20,
+            0,
+            &|| true,
+            "TCS",
+            &mut [&mut qualified_ev, &mut unqualified_ev, &mut warmup_ev, &mut invalid_ev],
+        )
+        .unwrap();
+
+    assert_eq!(report.evaluated_count, 3);
+    assert_eq!(report.signals_emitted, 1);
+    assert_eq!(report.tick_outcome.orders_submitted, 1);
+    assert_eq!(unqualified_ev.calls, 0);
+    assert_eq!(qualified_ev.calls, 1);
+    assert_eq!(warmup_ev.calls, 1);
+    assert_eq!(invalid_ev.calls, 1);
+    assert!(report
+        .abstentions
+        .iter()
+        .any(|(id, r)| id == "pt20.rogue" && *r == StrategyAbstentionReason::UnqualifiedStrategy));
+    assert!(report
+        .abstentions
+        .iter()
+        .any(|(id, r)| id == "pt20.beta" && *r == StrategyAbstentionReason::WarmupIncomplete));
+    assert!(report
+        .abstentions
+        .iter()
+        .any(|(id, r)| id == "pt20.alpha" && matches!(r, StrategyAbstentionReason::InvalidSignal(_))));
+    assert_eq!(svc.order_manager().orders_sorted().len(), 1);
+
+    // Cross-tick duplicate signal_id abstains with DuplicateSignal (zero resubmission).
+    let dup_report = svc
+        .autonomous_paper_tick(
+            FIXED_NOW_MS + 30,
+            0,
+            &|| true,
+            "TCS",
+            &mut [&mut qualified_ev],
+        )
+        .unwrap();
+    assert_eq!(dup_report.signals_emitted, 0);
+    assert_eq!(dup_report.tick_outcome.orders_submitted, 0);
+    assert!(dup_report
+        .abstentions
+        .iter()
+        .any(|(id, r)| id == "pt20.alpha" && *r == StrategyAbstentionReason::DuplicateSignal));
+
+    // Stale timestamp triggers StaleData abstention without calling evaluators.
+    let stale_report = svc
+        .autonomous_paper_tick(
+            FIXED_NOW_MS + 60_000,
+            0,
+            &|| true,
+            "TCS",
+            &mut [&mut qualified_ev],
+        )
+        .unwrap();
+    assert_eq!(stale_report.evaluated_count, 0);
+    assert_eq!(stale_report.signals_emitted, 0);
+    assert_eq!(qualified_ev.calls, 2);
+    assert!(stale_report
+        .abstentions
+        .iter()
+        .any(|(_, r)| *r == StrategyAbstentionReason::StaleData));
+
+    // Emergency lock blocks autonomous scheduling without calling evaluators.
+    svc.handle_command(ControlCommand::EngageEmergencyLock, FIXED_NOW_MS + 60_010)
+        .unwrap();
+    let emg_report = svc
+        .autonomous_paper_tick(
+            FIXED_NOW_MS + 60_020,
+            0,
+            &|| true,
+            "TCS",
+            &mut [&mut qualified_ev],
+        )
+        .unwrap();
+    assert_eq!(emg_report.evaluated_count, 0);
+    assert_eq!(emg_report.tick_outcome.orders_submitted, 0);
+    assert!(emg_report
+        .abstentions
+        .iter()
+        .any(|(_, r)| *r == StrategyAbstentionReason::EmergencyLocked));
+
+    drop(svc);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pt20_unverified_statutory_fee_registry_fails_closed_never_zero() {
+    let registry = ChargeRuleRegistry::new();
+    let res = registry.evaluate_single(&ChargeQuery {
+        exchange: ChargeExchange::Nse,
+        segment: ChargeSegment::EquityCash,
+        instrument_class: InstrumentClass::EquityIntraday,
+        side: Side::Sell,
+        charge_type: "stt".into(),
+        trade_date: EffectiveDate::new(2026, 12, 29).unwrap(),
+        turnover: Some(Money(100_000_00)),
+        quantity: Some(Qty(100)),
+        option_premium: None,
+        unit_count: None,
+        instrument_groups: vec![],
+    });
+    match res {
+        core_types::fees::ChargeEvaluationResult::Unverified { code, .. } => {
+            assert_eq!(code, FEE_MODEL_UNVERIFIED);
+        }
+        other => panic!("expected FEE_MODEL_UNVERIFIED, got {other:?}"),
+    }
 }
