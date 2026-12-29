@@ -401,6 +401,26 @@ mod tests {
         );
     }
 
+    fn ev(
+        sequence: u64,
+        timestamp_ns: u64,
+        symbol: &str,
+        side: Side,
+        price_paise: i64,
+        qty: i64,
+        fee_bps: u32,
+    ) -> ParityEvent {
+        ParityEvent {
+            sequence,
+            timestamp_ns,
+            symbol: symbol.to_string(),
+            side,
+            price_paise,
+            qty,
+            fee_bps,
+        }
+    }
+
     #[test]
     fn run_parity_returns_identical_streams_and_accepts_valid_events() {
         let events = vec![
