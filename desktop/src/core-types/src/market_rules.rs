@@ -769,10 +769,11 @@ fn has_observation_fidelity(contract: &MarketCoverageContract) -> bool {
 /// and that depth, order book, candle, and fidelity settings are consistent.
 /// Fails closed on any inconsistency.
 pub fn validate_market_coverage(contract: &MarketCoverageContract) -> Result<(), MarketCoverageError> {
-    // Indicative/delayed data must never be presented as observed trades.
+    // Indicative/delayed data must never be presented as observed trades or quotes.
     if (contract.supports_fidelity(DataFidelity::Indicative)
         || contract.supports_fidelity(DataFidelity::Delayed))
-        && contract.supports_fidelity(DataFidelity::ObservedTrade)
+        && (contract.supports_fidelity(DataFidelity::ObservedTrade)
+            || contract.supports_fidelity(DataFidelity::ObservedQuote))
     {
         return Err(MarketCoverageError::FabricatedDataDetected);
     }

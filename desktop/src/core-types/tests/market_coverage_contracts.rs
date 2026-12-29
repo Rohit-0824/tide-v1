@@ -115,6 +115,17 @@ fn validate_rejects_delayed_with_observed_trade() {
 }
 
 #[test]
+fn validate_rejects_delayed_with_observed_quote() {
+    let mut c = default_coverage(MarketInstrumentClass::NseIndex);
+    c.supported_fidelities[DataFidelity::Delayed as usize] = true;
+    c.supported_fidelities[DataFidelity::ObservedQuote as usize] = true;
+    assert!(matches!(
+        validate_market_coverage(&c),
+        Err(MarketCoverageError::FabricatedDataDetected)
+    ));
+}
+
+#[test]
 fn validate_rejects_depth_without_order_book() {
     let mut c = default_coverage(MarketInstrumentClass::NseIndex);
     c.max_depth_levels = 5;
