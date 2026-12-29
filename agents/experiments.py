@@ -18,6 +18,7 @@ import os
 import shutil
 import uuid
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 from evaluate import (
@@ -1173,6 +1174,135 @@ def register_and_run(spec, development, validation, holdout, registry, stage):
         )
         raise
     return attempt
+
+
+@dataclass(frozen=True)
+class ScheduledStrategy:
+    strategy_id: str
+    candidate_sha256: str
+    experiment_id: str
+    simulation_only: bool = True
+    authorizes_live_trading: bool = False
+    mutates_oms_or_risk: bool = False
+
+
+@dataclass(frozen=True)
+class SchedulerPlan:
+    strategies: tuple[ScheduledStrategy, ...]
+    skipped: tuple[dict[str, object], ...]
+    max_strategies: int
+    projection_generated_utc: str | None
+    simulation_only: bool = True
+    authorizes_live_trading: bool = False
+    mutates_oms_or_risk: bool = False
+
+
+def _parse_utc(value: str) -> dt.datetime:
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    parsed = dt.datetime.fromisoformat(text)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.UTC)
+    return parsed.astimezone(dt.UTC)
+
+
+def plan_qualified_strategies(
+    projection: dict,
+    *,
+    max_strategies: int = 10,
+    max_age_seconds: int | None = None,
+    now_utc: str | None = None,
+    already_evaluated: set[str] | None = None,
+) -> SchedulerPlan:
+    """Build a SIMULATION_ONLY plan from a qualification projection.
+
+    This is pure planning: it does not execute experiments, place orders, or
+    claim profitability. Qualified records with resolved identities and no live
+    authority are selected once; duplicates, already-evaluated identities,
+    stale projections, authority violations, and resource-limit overflow are
+    recorded as skips rather than silently scheduled.
+    """
+    if max_strategies < 0:
+        raise ValueError("max_strategies must be non-negative")
+    if max_age_seconds is not None and max_age_seconds < 0:
+        raise ValueError("max_age_seconds must be non-negative")
+    now = (
+        _parse_utc(now_utc)
+        if isinstance(now_utc, str) and now_utc.strip()
+        else dt.datetime.now(dt.UTC)
+    )
+    generated = projection.get("generated_utc")
+    generated_text = generated if isinstance(generated, str) else None
+    generated_dt = _parse_utc(generated) if isinstance(generated, str) else None
+    stale = False
+    if max_age_seconds is not None:
+        stale = generated_dt is None or (now - generated_dt).total_seconds() > max_age_seconds
+
+    skipped: list[dict[str, object]] = []
+    plans: list[ScheduledStrategy] = []
+    seen: set[tuple[str, str]] = set()
+    evaluated = set(already_evaluated or ())
+    experiments = projection.get("experiments")
+    if not isinstance(experiments, list):
+        skipped.append({"reason": "malformed_projection", "detail": "experiments must be a list"})
+        return SchedulerPlan((), tuple(skipped), max_strategies, generated_text)
+
+    for index, record in enumerate(experiments):
+        experiment_id = record.get("experiment_id") if isinstance(record, dict) else None
+        base = {"index": index, "experiment_id": experiment_id if isinstance(experiment_id, str) else None}
+        if stale:
+            skipped.append({**base, "reason": "stale_projection"})
+            continue
+        if not isinstance(record, dict):
+            skipped.append({**base, "reason": "invalid_record"})
+            continue
+        if record.get("outcome") != "QUALIFIED":
+            skipped.append({**base, "reason": f"not_qualified:{record.get('outcome')}"})
+            continue
+        if record.get("identity_resolved") is not True:
+            skipped.append({**base, "reason": "identity_unresolved"})
+            continue
+        if (
+            record.get("simulation_only") is not True
+            or record.get("authorizes_live_trading") is not False
+            or record.get("mutates_oms_or_risk") is not False
+        ):
+            skipped.append({**base, "reason": "authority_violation"})
+            continue
+        identity = record.get("strategy_identity")
+        strategy_id = identity.get("strategy_id") if isinstance(identity, dict) else None
+        candidate_sha = record.get("candidate_sha256")
+        if not isinstance(strategy_id, str) or not strategy_id:
+            skipped.append({**base, "reason": "invalid_identity"})
+            continue
+        if not isinstance(candidate_sha, str) or not candidate_sha:
+            skipped.append({**base, "reason": "invalid_candidate_sha"})
+            continue
+        key = (strategy_id, candidate_sha)
+        if key in seen:
+            skipped.append({**base, "reason": "duplicate_evaluation"})
+            continue
+        if experiment_id in evaluated or strategy_id in evaluated or candidate_sha in evaluated:
+            skipped.append({**base, "reason": "already_evaluated"})
+            continue
+        if len(plans) >= max_strategies:
+            skipped.append({**base, "reason": "resource_limit"})
+            continue
+        seen.add(key)
+        plans.append(
+            ScheduledStrategy(
+                strategy_id=strategy_id,
+                candidate_sha256=candidate_sha,
+                experiment_id=experiment_id,
+            )
+        )
+    return SchedulerPlan(
+        strategies=tuple(plans),
+        skipped=tuple(skipped),
+        max_strategies=max_strategies,
+        projection_generated_utc=generated_text,
+    )
 
 
 def main():
