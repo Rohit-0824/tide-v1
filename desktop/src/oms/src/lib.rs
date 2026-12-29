@@ -6668,7 +6668,16 @@ mod tests {
         assert_eq!(oms.get_order(id3).unwrap().filled_qty, Qty(0));
         assert_eq!(oms.ledger().position("RELIANCE").unwrap().quantity, Qty(7));
         assert_eq!(oms.max_matcher_run_id(), 1);
+        // Each buy converts cash into cost basis, including its fee.
+        assert_eq!(oms.risk_engine().get_session_state().max_cost_basis_equity, START);
         drop(oms);
+        let recovered = OrderManager::new_with_account(
+            ledger_config(), Some(path.clone()), 201, 6101, START, 200_000_000,
+        )
+        .unwrap();
+        assert!(!recovered.is_recovery_blocked());
+        assert_eq!(recovered.risk_engine().get_session_state().max_cost_basis_equity, START);
+        drop(recovered);
         cleanup_journal(&path);
     }
 
