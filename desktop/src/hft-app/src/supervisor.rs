@@ -684,7 +684,8 @@ mod tests {
         )
         .unwrap();
         svc.handle_command(
-            ControlCommand::ApplyMarketEvents {
+            ControlCommand::ApplyMarketFeedEvents {
+                generation,
                 events: vec![tcs_snapshot("fake-feed", now_ms, 100_00, 101_00)],
             },
             now_ms,
@@ -715,7 +716,8 @@ mod tests {
         )
         .unwrap();
         svc.handle_command(
-            ControlCommand::ApplyMarketEvents {
+            ControlCommand::ApplyMarketFeedEvents {
+                generation,
                 events: vec![tcs_snapshot("fake-feed", now_ms, 100_00, 101_00)],
             },
             now_ms,
