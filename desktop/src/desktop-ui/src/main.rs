@@ -17,7 +17,7 @@ use desktop_ui::screens::{
     UiSettingsState,
 };
 use eframe::egui;
-use hft_app::{AppConfig, ControlEventKind};
+use hft_app::{AppConfig, ControlEventKind, parse_virtual_capital, validate_virtual_capital};
 use hft_app::auth::Passphrase;
 use zeroize::{Zeroize, Zeroizing};
 mod ai_explanation;
@@ -33,6 +33,7 @@ fn clear_private_text_undo(response: &egui::Response) {
         egui::TextEdit::store_state(&response.ctx, response.id, state);
     }
 }
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 enum View {
@@ -1836,48 +1837,117 @@ fn export_audit_csv(
     }
 }
 
-/// Desktop configuration comes from `TIDE_DESKTOP_CONFIG`, else the per-user
-/// `%APPDATA%\Tide\tide-desktop.json`. On first launch the default is persisted
-/// so the session identity (and therefore the durable account) is stable
-/// across restarts instead of being regenerated per process.
-fn load_desktop_config() -> Result<AppConfig, String> {
-    let path = std::env::var_os("TIDE_DESKTOP_CONFIG")
+/// Resolve the desktop configuration path from `TIDE_DESKTOP_CONFIG`, else
+/// `%APPDATA%\Tide\tide-desktop.json`.
+fn desktop_config_path() -> std::path::PathBuf {
+    std::env::var_os("TIDE_DESKTOP_CONFIG")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(default_config_path);
-    let mut config = if path.exists() {
-        hft_app::load_config(&path).map_err(|e| {
-            format!(
-                "Configuration could not be loaded from {}: {e}",
-                path.display()
-            )
-        })?
-    } else {
-        let config = AppConfig::default();
-        let json = serde_json::to_string_pretty(&config)
-            .map_err(|e| format!("Default configuration could not be serialized: {e}"))?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                format!(
-                    "Configuration folder {} could not be created: {e}",
-                    parent.display()
-                )
-            })?;
+        .unwrap_or_else(default_config_path)
+}
+
+/// Persist a user-defined virtual starting capital as a durable desktop
+/// account configuration. Fails closed when an account journal or data
+/// folder already exists: an existing account is never silently reset or
+/// replaced by a new setup.
+fn create_desktop_config(path: &Path, capital: core_types::Money) -> Result<(), String> {
+    use std::io::Write;
+
+    let mut config = AppConfig::default();
+    validate_virtual_capital(capital, config.risk.live_trading_enabled)
+        .map_err(|error| error.to_string())?;
+    config.demo_capital = capital;
+    hft_app::validate_config(&config).map_err(|error| error.to_string())?;
+
+    let destination = std::path::absolute(path).map_err(|error| error.to_string())?;
+    let directory = destination.parent().ok_or("Configuration directory is missing.")?;
+    let mut resolved = config.clone();
+    hft_app::resolve_desktop_data_paths(&mut resolved, &destination)
+        .map_err(|error| error.to_string())?;
+
+    let journal = Path::new(&resolved.journal_path).with_extension("sqlite");
+    if journal.try_exists().map_err(|error| error.to_string())? {
+        return Err("An account journal already exists. Restore its configuration before opening Tide.".to_string());
+    }
+    if let Ok(mut entries) = std::fs::read_dir(&resolved.data_dir) {
+        if entries.next().is_some() {
+            return Err("Account data already exists. Restore its configuration before opening Tide.".to_string());
         }
-        std::fs::write(&path, json).map_err(|e| {
-            format!(
-                "Default configuration could not be saved to {}: {e}",
-                path.display()
-            )
-        })?;
-        config
-    };
-    hft_app::resolve_desktop_data_paths(&mut config, &path)
-        .map_err(|e| format!("Configuration paths could not be resolved: {e}"))?;
-    Ok(config)
+    }
+
+    std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+    let contents = serde_json::to_vec_pretty(&config).map_err(|error| error.to_string())?;
+    let staged = directory.join(format!(".tide-config-{}.tmp", config.risk.session_id));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&staged)
+        .map_err(|error| error.to_string())?;
+    let written = file.write_all(&contents).and_then(|()| file.sync_all());
+    drop(file);
+    let published = written.and_then(|()| std::fs::hard_link(&staged, &destination));
+    let _ = std::fs::remove_file(&staged);
+    published.map_err(|error| error.to_string())
+}
+
+fn open_desktop_account(path: &Path) -> Result<DemoApp, String> {
+    let config = hft_app::load_desktop_account_config(path).map_err(|error| {
+        format!("Configuration could not be loaded from {}: {error}", path.display())
+    })?;
+    let data_dir = config.data_dir.clone();
+    let bridge = GuiBridge::open(config)
+        .map_err(|error| format!("The simulation backend could not start: {error}"))?;
+    Ok(DemoApp::with_bridge(bridge, data_dir))
+}
+
+struct CapitalSetupApp {
+    path: std::path::PathBuf,
+    amount: String,
+    error: Option<String>,
+    account: Option<DemoApp>,
+}
+
+impl eframe::App for CapitalSetupApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if let Some(account) = &mut self.account {
+            eframe::App::ui(account, ui, _frame);
+            return;
+        }
+        let tokens = DesignTokens::for_mode(ThemeMode::Dark);
+        tokens.apply(ui.ctx(), ThemeMode::Dark);
+        let saved = self.path.try_exists().unwrap_or(false);
+        if saved {
+            ui.label("An account configuration is saved. Open it to continue with its starting capital.");
+        } else {
+            ui.heading("Set up your simulation account");
+            ui.label("Virtual starting capital (INR)");
+            ui.add(egui::TextEdit::singleline(&mut self.amount).char_limit(24));
+            ui.label("Enter up to two decimal places. Within the checked i64 paise bound.");
+        }
+        let action = if saved { "Open saved account" } else { "Create simulation account" };
+        if ui.button(action).clicked() {
+            let result = match self.path.try_exists() {
+                Ok(true) => open_desktop_account(&self.path),
+                Ok(false) => parse_virtual_capital(&self.amount)
+                    .and_then(|capital| create_desktop_config(&self.path, capital))
+                    .and_then(|()| open_desktop_account(&self.path)),
+                Err(error) => Err(format!("Could not check {}: {error}", self.path.display())),
+            };
+            match result {
+                Ok(account) => {
+                    self.account = Some(account);
+                    self.error = None;
+                    ui.ctx().request_repaint();
+                }
+                Err(error) => self.error = Some(error),
+            }
+        }
+        if let Some(error) = &self.error {
+            ui.label(egui::RichText::new(error).color(tokens.error));
+        }
+    }
 }
 
 /// Rendered instead of the trading shell when startup cannot be done safely.
-/// It never shows an optimistic trading state.
 struct StartupErrorApp {
     message: String,
 }
@@ -1890,12 +1960,7 @@ impl eframe::App for StartupErrorApp {
         ui.add_space(8.0);
         ui.label(egui::RichText::new(&self.message).color(tokens.error));
         ui.add_space(8.0);
-        ui.label(
-            egui::RichText::new(
-                "No trading state was changed. Fix the configuration or data folder and restart.",
-            )
-            .color(tokens.on_surface_variant),
-        );
+        ui.label(egui::RichText::new("No trading state was changed. Fix the configuration or data folder and restart.").color(tokens.on_surface_variant));
     }
 }
 
@@ -1907,25 +1972,47 @@ fn main() -> eframe::Result<()> {
             .with_maximized(true),
         ..Default::default()
     };
-    let config = load_desktop_config();
+    let config_path = desktop_config_path();
     eframe::run_native(
         "Tide Paper Trading - Simulation UI",
         options,
         Box::new(move |cc| {
             DesignTokens::for_mode(ThemeMode::Dark).apply(&cc.egui_ctx, ThemeMode::Dark);
-            let app: Box<dyn eframe::App> = match config {
-                Ok(config) => {
-                    let data_dir = config.data_dir.clone();
-                    match GuiBridge::open(config) {
-                        Ok(bridge) => Box::new(DemoApp::with_bridge(bridge, data_dir)),
-                        Err(e) => Box::new(StartupErrorApp {
-                            message: format!("The trading backend could not start: {e}"),
-                        }),
-                    }
-                }
-                Err(e) => Box::new(StartupErrorApp { message: e }),
+            let app: Box<dyn eframe::App> = match config_path.try_exists() {
+                Ok(false) => Box::new(CapitalSetupApp {
+                    path: config_path,
+                    amount: String::new(),
+                    error: None,
+                    account: None,
+                }),
+                Ok(true) => match open_desktop_account(&config_path) {
+                    Ok(account) => Box::new(account),
+                    Err(message) => Box::new(StartupErrorApp { message }),
+                },
+                Err(error) => Box::new(StartupErrorApp {
+                    message: format!("Could not check {}: {error}", config_path.display()),
+                }),
             };
             Ok(app)
         }),
     )
+}
+
+#[cfg(test)]
+mod capital_setup_tests {
+    use super::*;
+    use hft_app::load_config;
+
+    #[test]
+    fn create_desktop_config_persists_capital_and_refuses_to_replace() {
+        let id = AppConfig::default().risk.session_id;
+        let dir = std::env::temp_dir().join(format!("tide-capital-setup-{id}"));
+        let path = dir.join("tide-desktop.json");
+        assert!(create_desktop_config(&path, core_types::Money(120_005)).is_ok());
+        assert!(create_desktop_config(&path, core_types::Money(200_000)).is_err());
+        let stored = load_config(&path).unwrap();
+        assert_eq!(stored.demo_capital, core_types::Money(120_005));
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
