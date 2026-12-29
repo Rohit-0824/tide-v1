@@ -409,8 +409,10 @@ pub fn validate_config_errors(config: &AppConfig) -> Vec<String> {
         Err(other) => errors.push(other.to_string()),
         Ok(_) => {}
     }
-    if config.demo_capital.0 <= 0 {
-        errors.push("demo_capital must be positive".to_string());
+    match validate_virtual_capital(config.demo_capital, config.risk.live_trading_enabled) {
+        Err(AppError::Config(reason)) => errors.push(reason),
+        Err(other) => errors.push(other.to_string()),
+        Ok(_) => {}
     }
     errors
 }
@@ -422,6 +424,46 @@ pub fn validate_config(config: &AppConfig) -> Result<(), AppError> {
     } else {
         Err(AppError::Config(errors.join("; ")))
     }
+}
+
+pub fn validate_virtual_capital(amount: Money, live_trading_enabled: bool) -> Result<Money, AppError> {
+    if live_trading_enabled {
+        return Err(AppError::Config(
+            "virtual capital is simulation-only: live trading must remain disabled".into(),
+        ));
+    }
+    if amount.0 <= 0 {
+        return Err(AppError::Config("virtual capital must be greater than zero".into()));
+    }
+    Ok(amount)
+}
+
+pub fn parse_virtual_capital(input: &str) -> Result<Money, String> {
+    let input = input.trim();
+    if input.is_empty() {
+        return Err("Enter a positive INR amount.".into());
+    }
+    let input = input.strip_prefix('-').unwrap_or(input);
+    let input = input.strip_prefix('+').unwrap_or(input);
+    let (rupees, fraction) = input.split_once('.').unwrap_or((input, ""));
+    if rupees.is_empty()
+        || !rupees.bytes().all(|byte| byte.is_ascii_digit())
+        || fraction.len() > 2
+        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return Err("Enter a positive INR amount with at most two decimal places.".into());
+    }
+    let rupees_val: i64 = rupees.parse().map_err(|_| "virtual capital amount is too large".into())?;
+    let paise = rupees_val.checked_mul(100).and_then(|r| match fraction.len() {
+        0 => Some(r),
+        1 => r.checked_add(fraction.parse::<i64>().unwrap_or(0) * 10),
+        _ => r.checked_add(fraction.parse::<i64>().unwrap_or(0)),
+    });
+    let paise = paise.ok_or_else(|| "virtual capital exceeds the i64 paise bound".into())?;
+    if paise <= 0 {
+        return Err("virtual capital must be greater than zero".into());
+    }
+    Ok(Money(paise))
 }
 
 pub fn save_config(config: &AppConfig, path: &Path) -> Result<(), AppError> {
@@ -4897,6 +4939,92 @@ mod tests {
         assert_eq!(after.state, OrderState::Canceled);
         assert_eq!(after.filled_qty, Qty(5), "confirmed fill is preserved");
         assert_eq!(after.reserved_capital, Money::ZERO, "remainder released");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn virtual_capital_persists_across_control_service_reopen() {
+        let dir = test_dir("vc-persist");
+        let mut config = test_config(&dir);
+        config.demo_capital = Money(120_005);
+        let path = dir.join("tide-desktop.json");
+        save_config(&config, &path).unwrap();
+        let loaded = load_config(&path).unwrap();
+        assert_eq!(loaded.demo_capital, Money(120_005));
+        let svc = ControlService::open(loaded.clone()).unwrap();
+        let now = current_timestamp_ms();
+        let snap = svc.account_snapshot(now);
+        assert_eq!(snap.trading_classification, "SIMULATION_ONLY");
+        assert_eq!(snap.cash_balance, Some(Money(120_005)));
+        assert_eq!(snap.available_funds, Some(Money(120_005)));
+        assert_eq!(snap.reserved_funds, Some(Money::ZERO));
+        assert_eq!(snap.account_equity, Some(Money(120_005)));
+        drop(svc);
+        let reloaded = load_config(&path).unwrap();
+        let svc = ControlService::open(reloaded).unwrap();
+        let snap = svc.account_snapshot(now);
+        assert_eq!(snap.cash_balance, Some(Money(120_005)));
+        assert_eq!(snap.available_funds, Some(Money(120_005)));
+        assert_eq!(snap.reserved_funds, Some(Money::ZERO));
+        assert_eq!(snap.account_equity, Some(Money(120_005)));
+        assert_eq!(snap.trading_classification, "SIMULATION_ONLY");
+        drop(svc);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn zero_and_negative_virtual_capital_rejected_fail_closed() {
+        for capital in [Money(0), Money(-1), Money(-250_000_00)] {
+            let dir = test_dir("vc-reject");
+            let mut config = test_config(&dir);
+            config.demo_capital = capital;
+            let path = dir.join("config.json");
+            save_config(&config, &path).unwrap();
+            assert!(load_config(&path).is_err(), "capital {capital:?} must be rejected");
+            assert!(
+                ControlService::open(config.clone()).is_err(),
+                "capital {capital:?} must fail closed"
+            );
+            let journal = Path::new(&config.journal_path).with_extension("sqlite");
+            assert!(!journal.exists(), "no journal may be created for rejected capital");
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn virtual_capital_above_i64_bound_rejected_without_panic() {
+        assert_eq!(
+            parse_virtual_capital("92233720368547758.07").unwrap(),
+            Money(i64::MAX)
+        );
+        assert!(parse_virtual_capital("92233720368547758.08").is_err());
+        assert!(parse_virtual_capital("9223372036854775808").is_err());
+        assert!(parse_virtual_capital("0").is_err());
+        assert!(parse_virtual_capital("-100").is_err());
+        assert!(parse_virtual_capital("1.001").is_err());
+        assert!(parse_virtual_capital("abc").is_err());
+    }
+
+    #[test]
+    fn legacy_5000600_oracle_remains_untouched() {
+        assert_eq!(
+            validate_virtual_capital(Money(5_000_600), false).unwrap(),
+            Money(5_000_600)
+        );
+        let dir = test_dir("vc-oracle");
+        let mut config = test_config(&dir);
+        config.demo_capital = Money(5_000_600);
+        let path = dir.join("tide-desktop.json");
+        save_config(&config, &path).unwrap();
+        let svc = ControlService::open(load_config(&path).unwrap()).unwrap();
+        let now = current_timestamp_ms();
+        assert_eq!(svc.account_snapshot(now).cash_balance, Some(Money(5_000_600)));
+        assert_eq!(svc.account_snapshot(now).account_equity, Some(Money(5_000_600)));
+        drop(svc);
+        let reloaded = load_config(&path).unwrap();
+        let svc = ControlService::open(reloaded).unwrap();
+        assert_eq!(svc.account_snapshot(now).cash_balance, Some(Money(5_000_600)));
+        drop(svc);
         let _ = fs::remove_dir_all(&dir);
     }
 }
