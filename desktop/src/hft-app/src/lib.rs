@@ -73,6 +73,7 @@ use ai_provider::{GroundedContext, LlmProviderPort};
 use simulator::FillFixture;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
@@ -801,6 +802,10 @@ pub struct OhlcSeriesView {
 #[derive(Clone, Debug, PartialEq)]
 pub struct QualificationStatusView {
     pub schema_version: String,
+    /// Overall six-state: EMPTY, QUALIFIED, REJECTED, INVALID_EXPERIMENT,
+    /// INSUFFICIENT_EVIDENCE, MALFORMED_SCHEMA (UNQUALIFIED for the honest
+    /// missing-manifest case, which is also EMPTY).
+    pub state: String,
     pub qualification_status: String,
     pub qualified_strategy_count: usize,
     pub registered_strategy_count: usize,
@@ -813,6 +818,324 @@ pub struct QualificationStatusView {
     /// Load/parse error for the optional qualification manifest, if any.
     /// `None` when no manifest was attempted or it loaded cleanly.
     pub manifest_load_error: Option<String>,
+    /// Per-experiment projection entries from the authoritative registry.
+    pub experiments: Vec<QualificationExperimentView>,
+}
+
+/// One experiment in the read-only qualification projection (V6-18).
+/// Derived from the authoritative checkpoint outcomes + registry manifest/result;
+/// never fabricated, always SIMULATION_ONLY, authorizes no live trading.
+#[derive(Clone, Debug, PartialEq)]
+pub struct QualificationExperimentView {
+    pub experiment_id: String,
+    pub attempt_id: String,
+    pub strategy_identity: serde_json::Value,
+    pub candidate_sha256: Option<String>,
+    pub stage: Option<String>,
+    pub outcome: String,
+    pub failed_checks: Vec<String>,
+    pub reason: String,
+    pub sample_info: Option<serde_json::Value>,
+    pub trial_count: usize,
+    pub cost_assumptions: Option<serde_json::Value>,
+    pub identity_resolved: bool,
+    pub simulation_only: bool,
+    pub authorizes_live_trading: bool,
+    pub mutates_oms_or_risk: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct ProjectionFile {
+    schema_version: String,
+    #[serde(default)]
+    qualification_status: Option<String>,
+    #[serde(default)]
+    registered_strategy_count: Option<usize>,
+    #[serde(default)]
+    qualified_strategy_count: Option<usize>,
+    #[serde(default)]
+    eligible_dataset_available: Option<bool>,
+    #[serde(default)]
+    independent_review_complete: Option<bool>,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    simulation_only: Option<bool>,
+    #[serde(default)]
+    experiments: Vec<ProjectionExperiment>,
+}
+
+#[derive(serde::Deserialize)]
+struct ProjectionExperiment {
+    experiment_id: String,
+    #[serde(default)]
+    attempt_id: Option<String>,
+    #[serde(default)]
+    strategy_identity: Option<serde_json::Value>,
+    #[serde(default)]
+    candidate_sha256: Option<String>,
+    #[serde(default)]
+    stage: Option<String>,
+    outcome: String,
+    #[serde(default)]
+    failed_checks: Vec<String>,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    sample_info: Option<serde_json::Value>,
+    #[serde(default)]
+    trial_count: Option<usize>,
+    #[serde(default)]
+    cost_assumptions: Option<serde_json::Value>,
+    #[serde(default)]
+    identity_resolved: Option<bool>,
+    #[serde(default)]
+    simulation_only: Option<bool>,
+    #[serde(default)]
+    authorizes_live_trading: Option<bool>,
+    #[serde(default)]
+    mutates_oms_or_risk: Option<bool>,
+}
+
+#[derive(serde::Deserialize)]
+struct QualificationPublicationFile {
+    status: String,
+    #[serde(default)]
+    projection_sha256: Option<String>,
+}
+
+/// Fail-closed bounded projection reader: rejects symlinks, requires a
+/// regular file, bounds size (limit+1), and distinguishes ErrorKind::NotFound
+/// from other I/O errors.
+const MAX_PROJECTION_BYTES: u64 = 16 * 1024 * 1024;
+
+fn read_bounded_projection_file(path: &Path, limit: u64) -> Result<String, String> {
+    event_journal::reject_reparse_components(path)
+        .map_err(|e| format!("unsafe projection path {}: {e}", path.display()))?;
+    if path.is_symlink() {
+        return Err(format!("projection path is a symlink; refusing {}", path.display()));
+    }
+    let metadata = match fs::metadata(path) {
+        Ok(m) => m,
+        Err(e) => {
+            return if e.kind() == std::io::ErrorKind::NotFound {
+                Err(format!("projection file not found: {}", path.display()))
+            } else {
+                Err(format!("projection I/O error: {e}"))
+            };
+        }
+    };
+    if !metadata.file_type().is_file() {
+        return Err(format!("projection path is not a regular file: {}", path.display()));
+    }
+    if metadata.len() > limit {
+        return Err(format!(
+            "projection file exceeds size bound ({} bytes): {}",
+            limit,
+            path.display()
+        ));
+    }
+    let mut file = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) => return Err(format!("projection open error: {e}")),
+    };
+    let mut content = String::new();
+    if let Err(e) = file.take(limit + 1).read_to_string(&mut content) {
+        return Err(format!("projection read error: {e}"));
+    }
+    if content.len() > limit as usize {
+        return Err(format!(
+            "projection file exceeds size bound ({} bytes): {}",
+            limit,
+            path.display()
+        ));
+    }
+    Ok(content)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    format!("{:x}", hasher.finalize())
+}
+
+/// A projection is authoritative only when the publisher recorded an OK
+/// publication whose projection_sha256 matches the manifest digest. A missing
+/// publication record is allowed for non-QUALIFIED legacy views but never for
+/// QUALIFIED: fail closed rather than show a stale qualification.
+fn qualification_publication_block_reason(
+    manifest_path: &Path,
+    manifest_content: &str,
+    view: &QualificationStatusView,
+) -> Option<String> {
+    let publication_path = manifest_path.with_file_name("qualification_projection_publication.json");
+    let content = match read_bounded_projection_file(&publication_path, MAX_PROJECTION_BYTES) {
+        Ok(c) => c,
+        Err(e) => {
+            return if e.starts_with("projection file not found") && view.qualification_status == "QUALIFIED" {
+                Some(
+                    "qualification publication record missing; refusing to trust a QUALIFIED projection"
+                        .to_string(),
+                )
+            } else if e.starts_with("projection file not found") {
+                None
+            } else {
+                Some(format!("qualification publication unavailable: {e}"))
+            };
+        }
+    };
+    let publication: QualificationPublicationFile = match serde_json::from_str(&content) {
+        Ok(publication) => publication,
+        Err(err) => return Some(format!("qualification publication is unreadable: {err}")),
+    };
+    if publication.status != "OK" {
+        return Some(format!(
+            "qualification publication status is {}; refusing stale projection",
+            publication.status
+        ));
+    }
+    // projection_sha256 verification: when QUALIFIED, the publication must
+    // record a projection_sha256 that matches the manifest digest; a missing
+    // or mismatched digest fails closed (never trust a stale QUALIFIED).
+    if view.qualification_status == "QUALIFIED" {
+        let recorded = match &publication.projection_sha256 {
+            Some(r) => r,
+            None => {
+                return Some(
+                    "qualification publication missing projection_sha256; refusing to trust a QUALIFIED projection"
+                        .to_string(),
+                )
+            }
+        };
+        let actual = sha256_hex(manifest_content.as_bytes());
+        if recorded.trim() != actual {
+            return Some(format!(
+                "qualification projection sha256 digest mismatch (recorded={recorded}, actual={actual}); refusing stale projection"
+            ));
+        }
+    }
+    None
+}
+
+/// Parse and validate the V6-18 qualification projection, mapping it to the
+/// six UI states with fail-closed precedence
+/// INVALID_EXPERIMENT > INSUFFICIENT_EVIDENCE > QUALIFIED > REJECTED > EMPTY.
+/// A QUALIFIED claim without a resolved identity is downgraded to INVALID.
+fn parse_qualification_projection(content: &str) -> Result<QualificationStatusView, String> {
+    let file: ProjectionFile = serde_json::from_str(content)
+        .map_err(|e| format!("malformed qualification projection: {e}"))?;
+    if file.schema_version != "v1" {
+        return Err(format!(
+            "unsupported qualification projection schema_version={:?}",
+            file.schema_version
+        ));
+    }
+    // Entry-level fail-closed: a projection must be explicitly simulation-only.
+    if file.simulation_only != Some(true) {
+        return Err("projection simulation_only must be true; refusing to parse".to_string());
+    }
+    let mut experiments: Vec<QualificationExperimentView> = Vec::new();
+    let mut any_invalid = false;
+    let mut any_insufficient = false;
+    let mut any_rejected = false;
+    let mut any_qualified = false;
+    let projection_simulation_only = file.simulation_only.unwrap_or(false);
+    for pe in &file.experiments {
+        let identity_resolved = pe.identity_resolved.unwrap_or(false);
+        let experiment_simulation_only = pe.simulation_only.unwrap_or(false);
+        let mut failed = pe.failed_checks.clone();
+        let mut reason = pe.reason.clone().unwrap_or_default();
+        let mut effective = pe.outcome.clone();
+        if pe.outcome == "QUALIFIED" && !identity_resolved {
+            effective = "INVALID_EXPERIMENT".to_string();
+            failed.push("identity_unresolved".to_string());
+            reason = "Qualified claim without resolved experiment identity; invalidated.".to_string();
+            any_invalid = true;
+        }
+        if !experiment_simulation_only {
+            effective = "INVALID_EXPERIMENT".to_string();
+            failed.push("simulation_only_not_true".to_string());
+            reason = "Experiment is not simulation-only; invalidated.".to_string();
+            any_invalid = true;
+        }
+        if !projection_simulation_only {
+            effective = "INVALID_EXPERIMENT".to_string();
+            failed.push("projection_simulation_only_not_true".to_string());
+            reason = "Projection is not simulation-only; invalidated.".to_string();
+            any_invalid = true;
+        }
+        match effective.as_str() {
+            "INVALID_EXPERIMENT" => any_invalid = true,
+            "INSUFFICIENT_EVIDENCE" => any_insufficient = true,
+            "REJECTED" => any_rejected = true,
+            "QUALIFIED" => any_qualified = true,
+            other => {
+                // Unknown outcome string is treated as invalid, never qualified.
+                let _ = other;
+                any_invalid = true;
+                effective = "INVALID_EXPERIMENT".to_string();
+                failed.push("unknown_outcome".to_string());
+            }
+        }
+        experiments.push(QualificationExperimentView {
+            experiment_id: pe.experiment_id.clone(),
+            attempt_id: pe.attempt_id.clone().unwrap_or_default(),
+            strategy_identity: pe.strategy_identity.clone().unwrap_or(serde_json::Value::Null),
+            candidate_sha256: pe.candidate_sha256.clone(),
+            stage: pe.stage.clone(),
+            outcome: effective,
+            failed_checks: failed,
+            reason,
+            sample_info: pe.sample_info.clone(),
+            trial_count: pe.trial_count.unwrap_or(0),
+            cost_assumptions: pe.cost_assumptions.clone(),
+            identity_resolved,
+            simulation_only: experiment_simulation_only,
+            // A projection is descriptive only; it can never authorize live
+            // trading or mutate OMS/risk, regardless of its claims.
+            authorizes_live_trading: false,
+            mutates_oms_or_risk: false,
+        });
+    }
+    // Fail-closed aggregate precedence, consistent with the Python producer.
+    let overall = if any_invalid {
+        "INVALID_EXPERIMENT"
+    } else if any_insufficient {
+        "INSUFFICIENT_EVIDENCE"
+    } else if any_qualified {
+        "QUALIFIED"
+    } else if any_rejected {
+        "REJECTED"
+    } else if experiments.is_empty() {
+        "EMPTY"
+    } else {
+        "UNQUALIFIED"
+    };
+    let qualified_count = experiments.iter().filter(|e| e.outcome == "QUALIFIED").count();
+    let reason = match overall {
+        "EMPTY" => "No authoritative qualification projection found.".to_string(),
+        "INVALID_EXPERIMENT" => "One or more experiments reference invalid or unresolvable identities; not qualified.".to_string(),
+        "QUALIFIED" => format!("{qualified_count} qualified experiment(s) under authoritative V6-18 outcomes."),
+        "INSUFFICIENT_EVIDENCE" => "One or more experiments have insufficient evidence; none qualified.".to_string(),
+        "REJECTED" => "One or more experiments rejected; none qualified.".to_string(),
+        other => file.reason.clone().unwrap_or_else(|| format!("No qualified experiment ({other}).")),
+    };
+    Ok(QualificationStatusView {
+        schema_version: file.schema_version.clone(),
+        state: overall.to_string(),
+        qualification_status: overall.to_string(),
+        qualified_strategy_count: qualified_count,
+        registered_strategy_count: experiments.len(),
+        eligible_dataset_available: file.eligible_dataset_available.unwrap_or(false),
+        independent_review_complete: file.independent_review_complete.unwrap_or(false),
+        reason,
+        simulation_only: projection_simulation_only,
+        authorizes_live_trading: false, // a projection never authorizes live trading
+        mutates_oms_or_risk: false,
+        manifest_load_error: None,
+        experiments,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2869,77 +3192,91 @@ impl ControlService {
         }
     }
 
-    /// Honest qualification status (V6-18 / Goal K). This build holds no
-    /// independently reviewed qualified strategy and has no eligible real NSE
-    /// dataset, so the truthful status is UNQUALIFIED. The value is derived
-    /// here from backend facts, never from a caller-supplied or AI-supplied
-    /// qualification claim; qualification remains non-bypassable.
+    /// Honest qualification status (V6-18 / Goal K). Derives the six-state
+    /// projection from the validated `qualification_status.json` written by the
+    /// authoritative supervisor; never fabricated, never authorizes live
+    /// trading, never mutates OMS/risk. Missing/corrupt sources produce
+    /// EMPTY/MALFORMED_SCHEMA, never QUALIFIED.
     fn qualification_status_view(&self) -> QualificationStatusView {
-        // Canonical optional persisted qualification manifest location.
-        // Absence is a valid UNQUALIFIED/empty state; never fabricate results.
         let manifest_path = Path::new(&self.config.data_dir).join("qualification_status.json");
-        let mut eligible_dataset_available = false;
-        let mut independent_review_complete = false;
-        let mut qualified_strategy_count = 0usize;
-        let mut registered_strategy_count = 0usize;
-        let mut manifest_error: Option<String> = None;
-        if manifest_path.exists() {
-            match fs::read_to_string(&manifest_path) {
-                Ok(content) => match serde_json::from_str::<serde_json::Value>(&content) {
-                    Ok(v) => {
-                        eligible_dataset_available = v
-                            .get("eligible_dataset_available")
-                            .and_then(|x| x.as_bool())
-                            .unwrap_or(false);
-                        independent_review_complete = v
-                            .get("independent_review_complete")
-                            .and_then(|x| x.as_bool())
-                            .unwrap_or(false);
-                        qualified_strategy_count = v
-                            .get("qualified_strategy_count")
-                            .and_then(|x| x.as_u64())
-                            .unwrap_or(0) as usize;
-                        registered_strategy_count = v
-                            .get("registered_strategy_count")
-                            .and_then(|x| x.as_u64())
-                            .unwrap_or(0) as usize;
-                    }
-                    Err(e) => manifest_error = Some(format!("invalid qualification manifest: {}", e)),
-                },
-                Err(e) => manifest_error = Some(format!("unreadable qualification manifest: {}", e)),
+        let content = match read_bounded_projection_file(&manifest_path, MAX_PROJECTION_BYTES) {
+            Ok(c) => c,
+            Err(e) => {
+                if e.starts_with("projection file not found") {
+                    return QualificationStatusView {
+                        schema_version: "v1".to_string(),
+                        state: "EMPTY".to_string(),
+                        qualification_status: "UNQUALIFIED".to_string(),
+                        qualified_strategy_count: 0,
+                        registered_strategy_count: 0,
+                        eligible_dataset_available: false,
+                        independent_review_complete: false,
+                        reason: "No eligible real NSE dataset is loaded; qualification requires eligible data plus independent review."
+                            .to_string(),
+                        simulation_only: true,
+                        authorizes_live_trading: false,
+                        mutates_oms_or_risk: false,
+                        manifest_load_error: None,
+                        experiments: Vec::new(),
+                    };
+                }
+                return QualificationStatusView {
+                    schema_version: "v1".to_string(),
+                    state: "MALFORMED_SCHEMA".to_string(),
+                    qualification_status: "MALFORMED_SCHEMA".to_string(),
+                    qualified_strategy_count: 0,
+                    registered_strategy_count: 0,
+                    eligible_dataset_available: false,
+                    independent_review_complete: false,
+                    reason: e.clone(),
+                    simulation_only: true,
+                    authorizes_live_trading: false,
+                    mutates_oms_or_risk: false,
+                    manifest_load_error: Some(e),
+                    experiments: Vec::new(),
+                };
             }
-        }
-        let reason = if let Some(err) = &manifest_error {
-            err.clone()
-        } else if !eligible_dataset_available {
-            "No eligible real NSE dataset is loaded; qualification requires eligible data plus independent review."
-                .to_string()
-        } else if !independent_review_complete {
-            "Eligible data present but independent review is not complete.".to_string()
-        } else if qualified_strategy_count == 0 {
-            "No qualified strategy registered.".to_string()
-        } else {
-            "Qualified strategies registered.".to_string()
         };
-        let status = if manifest_error.is_some() {
-            "UNQUALIFIED"
-        } else if eligible_dataset_available && independent_review_complete && qualified_strategy_count > 0 {
-            "QUALIFIED"
-        } else {
-            "UNQUALIFIED"
-        };
-        QualificationStatusView {
-            schema_version: "v1".to_string(),
-            qualification_status: status.to_string(),
-            qualified_strategy_count,
-            registered_strategy_count,
-            eligible_dataset_available,
-            independent_review_complete,
-            reason,
-            simulation_only: true,
-            authorizes_live_trading: false,
-            mutates_oms_or_risk: false,
-            manifest_load_error: manifest_error,
+        match parse_qualification_projection(&content) {
+            Ok(mut view) => {
+                if let Some(reason) =
+                    qualification_publication_block_reason(Path::new(&manifest_path), &content, &view)
+                {
+                    view.state = "INSUFFICIENT_EVIDENCE".to_string();
+                    view.qualification_status = "INSUFFICIENT_EVIDENCE".to_string();
+                    view.qualified_strategy_count = 0;
+                    view.reason = reason;
+                    view.experiments.clear();
+                }
+                // Fail-closed downgrade: QUALIFIED requires both eligible
+                // dataset and independent review to be present.
+                if view.qualification_status == "QUALIFIED"
+                    && (!view.eligible_dataset_available || !view.independent_review_complete)
+                {
+                    view.state = "INSUFFICIENT_EVIDENCE".to_string();
+                    view.qualification_status = "INSUFFICIENT_EVIDENCE".to_string();
+                    view.qualified_strategy_count = 0;
+                    view.reason = "Qualified projection requires eligible dataset plus independent review; not available."
+                        .to_string();
+                    view.experiments.clear();
+                }
+                view
+            }
+            Err(err) => QualificationStatusView {
+                schema_version: "v1".to_string(),
+                state: "MALFORMED_SCHEMA".to_string(),
+                qualification_status: "MALFORMED_SCHEMA".to_string(),
+                qualified_strategy_count: 0,
+                registered_strategy_count: 0,
+                eligible_dataset_available: false,
+                independent_review_complete: false,
+                reason: err.clone(),
+                simulation_only: true,
+                authorizes_live_trading: false,
+                mutates_oms_or_risk: false,
+                manifest_load_error: Some(err),
+                experiments: Vec::new(),
+            },
         }
     }
 
@@ -4550,6 +4887,249 @@ mod tests {
         assert_eq!(bar.close_paise, 10_100);
         assert_eq!(bar.volume_qty, 10);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn qualification_projection_maps_to_six_states_and_never_authorizes_live() {
+        let dir = test_dir("qualification-projection");
+        let config = test_config(&dir);
+        // Write a valid projection: one QUALIFIED (resolved identity), one
+        // REJECTED, one INSUFFICIENT, one INVALID (unresolved identity).
+        let projection = r#"{
+            "schema_version": "v1",
+            "simulation_only": true,
+            "eligible_dataset_available": true,
+            "independent_review_complete": true,
+            "experiments": [
+                {"experiment_id":"e1","attempt_id":"a1","strategy_identity":{"strategy_id":"s1"},
+                 "candidate_sha256":"c1","stage":"validation","outcome":"QUALIFIED",
+                 "failed_checks":[],"reason":"authoritative qualified","trial_count":0,
+                 "sample_info":{"session_count":2,"net_p_agents":100},"identity_resolved":true,
+                 "simulation_only":true,"authorizes_live_trading":false,"mutates_oms_or_risk":false},
+                {"experiment_id":"e2","attempt_id":"a2","outcome":"REJECTED",
+                 "failed_checks":["STALE_HOLDOUT"],"reason":"rejected","identity_resolved":true,
+                 "simulation_only":true,"authorizes_live_trading":false,"mutates_oms_or_risk":false},
+                {"experiment_id":"e3","attempt_id":"a3","outcome":"INSUFFICIENT_EVIDENCE",
+                 "failed_checks":["LOW_SAMPLE"],"reason":"insufficient","identity_resolved":true,
+                 "simulation_only":true,"authorizes_live_trading":false,"mutates_oms_or_risk":false},
+                {"experiment_id":"e999","attempt_id":"ax","outcome":"QUALIFIED",
+                 "failed_checks":[],"reason":"bad identity","identity_resolved":false,
+                 "simulation_only":true,"authorizes_live_trading":false,"mutates_oms_or_risk":false}
+            ]
+        }"#;
+        fs::write(Path::new(&config.data_dir).join("qualification_status.json"), projection).unwrap();
+        let svc = ControlService::open(config.clone()).unwrap();
+        let v = match svc
+            .handle_command(ControlCommand::ReadQualificationStatus, current_timestamp_ms())
+            .unwrap()
+        {
+            ControlResponse::QualificationStatus(v) => v,
+            _ => panic!("expected QualificationStatus"),
+        };
+        // Fail-closed: the invalid identity forces INVALID_EXPERIMENT overall,
+        // and the qualified e1 must not be silently counted as authorizing live.
+        assert_eq!(v.state, "INVALID_EXPERIMENT");
+        assert_eq!(v.qualification_status, "INVALID_EXPERIMENT");
+        assert_eq!(v.registered_strategy_count, 4);
+        // e1 is legitimately QUALIFIED (resolved identity); e999 is invalid and
+        // not counted. Overall is INVALID (fail-closed) due to e999.
+        assert_eq!(v.qualified_strategy_count, 1);
+        assert_eq!(v.experiments.len(), 4);
+        let e1 = v.experiments.iter().find(|e| e.experiment_id == "e1").unwrap();
+        assert_eq!(e1.outcome, "QUALIFIED");
+        assert!(e1.simulation_only);
+        assert!(!e1.authorizes_live_trading);
+        assert!(!e1.mutates_oms_or_risk);
+        let e999 = v.experiments.iter().find(|e| e.experiment_id == "e999").unwrap();
+        assert_eq!(e999.outcome, "INVALID_EXPERIMENT");
+        assert!(!e999.identity_resolved);
+        // Never authorizes live or mutates, regardless of projection claims.
+        assert!(!v.authorizes_live_trading);
+        assert!(!v.mutates_oms_or_risk);
+        assert!(v.simulation_only);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn qualification_projection_malformed_is_not_qualified() {
+        let dir = test_dir("qualification-malformed");
+        let config = test_config(&dir);
+        fs::write(
+            Path::new(&config.data_dir).join("qualification_status.json"),
+            "{ this is not json ]",
+        )
+        .unwrap();
+        let svc = ControlService::open(config.clone()).unwrap();
+        let v = match svc
+            .handle_command(ControlCommand::ReadQualificationStatus, current_timestamp_ms())
+            .unwrap()
+        {
+            ControlResponse::QualificationStatus(v) => v,
+            _ => panic!("expected QualificationStatus"),
+        };
+        assert_eq!(v.state, "MALFORMED_SCHEMA");
+        assert_eq!(v.qualification_status, "MALFORMED_SCHEMA");
+        assert!(v.manifest_load_error.is_some());
+        assert_ne!(v.qualification_status, "QUALIFIED");
+        assert_eq!(v.qualified_strategy_count, 0);
+        assert!(!v.authorizes_live_trading);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn qualification_projection_requires_ok_publication() {
+        let dir = test_dir("qualification-publication");
+        let config = test_config(&dir);
+        let projection_path = Path::new(&config.data_dir).join("qualification_status.json");
+        let publication_path =
+            Path::new(&config.data_dir).join("qualification_projection_publication.json");
+        let projection = r#"{
+                "schema_version": "v1",
+                "simulation_only": true,
+                "eligible_dataset_available": true,
+                "independent_review_complete": true,
+                "experiments": [
+                    {"experiment_id":"e1","attempt_id":"a1","strategy_identity":{"strategy_id":"s1"},
+                     "candidate_sha256":"c1","stage":"validation","outcome":"QUALIFIED",
+                     "failed_checks":[],"reason":"authoritative qualified","trial_count":0,
+                     "sample_info":{},"identity_resolved":true,
+                     "simulation_only":true,"authorizes_live_trading":false,"mutates_oms_or_risk":false}
+                ]
+            }"#;
+        fs::write(&projection_path, projection).unwrap();
+
+        let read = |svc: &ControlService| -> QualificationStatusView {
+            match svc
+                .handle_command(ControlCommand::ReadQualificationStatus, current_timestamp_ms())
+                .unwrap()
+            {
+                ControlResponse::QualificationStatus(v) => v,
+                _ => panic!("expected QualificationStatus"),
+            }
+        };
+
+        let manifest_digest = sha256_hex(projection.as_bytes());
+
+        // No publication record: a QUALIFIED projection is not trusted.
+        let svc = ControlService::open(config.clone()).unwrap();
+        let v = read(&svc);
+        assert_eq!(v.state, "INSUFFICIENT_EVIDENCE");
+        assert_eq!(v.qualification_status, "INSUFFICIENT_EVIDENCE");
+        assert_eq!(v.qualified_strategy_count, 0);
+        assert!(v.reason.contains("publication"));
+
+        // OK publication with matching projection_sha256: trusted QUALIFIED.
+        fs::write(
+            &publication_path,
+            format!(
+                r#"{{"status":"OK","projection_sha256":"{}"}}"#,
+                manifest_digest
+            )
+            .as_str(),
+        )
+        .unwrap();
+        let svc = ControlService::open(config.clone()).unwrap();
+        let v = read(&svc);
+        assert_eq!(v.state, "QUALIFIED");
+        assert_eq!(v.qualified_strategy_count, 1);
+
+        // Mismatched projection_sha256: fail closed, never trust a stale QUALIFIED.
+        fs::write(
+            &publication_path,
+            r#"{"status":"OK","projection_sha256":"0000000000000000000000000000000000000000000000000000000000000000"}"#,
+        )
+        .unwrap();
+        let svc = ControlService::open(config.clone()).unwrap();
+        let v = read(&svc);
+        assert_eq!(v.state, "INSUFFICIENT_EVIDENCE");
+        assert_eq!(v.qualified_strategy_count, 0);
+        assert!(v.reason.contains("digest mismatch"));
+
+        // Missing projection_sha256: fail closed when QUALIFIED.
+        fs::write(&publication_path, r#"{"status":"OK"}"#).unwrap();
+        let svc = ControlService::open(config).unwrap();
+        let v = read(&svc);
+        assert_eq!(v.state, "INSUFFICIENT_EVIDENCE");
+        assert_eq!(v.qualified_strategy_count, 0);
+        assert!(v.reason.contains("missing projection_sha256"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn qualification_projection_downgrades_qualified_without_eligible_and_review() {
+        let dir = test_dir("qualification-downgrade");
+        let config = test_config(&dir);
+        // QUALIFIED claim but missing eligible_dataset / independent_review -> downgraded.
+        let projection = r#"{
+            "schema_version": "v1",
+            "simulation_only": true,
+            "eligible_dataset_available": false,
+            "independent_review_complete": false,
+            "experiments": [
+                {"experiment_id":"e1","attempt_id":"a1","strategy_identity":{"strategy_id":"s1"},
+                 "candidate_sha256":"c1","stage":"validation","outcome":"QUALIFIED",
+                 "failed_checks":[],"reason":"authoritative qualified","trial_count":0,
+                 "sample_info":{},"identity_resolved":true,
+                 "simulation_only":true,"authorizes_live_trading":false,"mutates_oms_or_risk":false}
+            ]
+        }"#;
+        let manifest_path = Path::new(&config.data_dir).join("qualification_status.json");
+        let publication_path =
+            Path::new(&config.data_dir).join("qualification_projection_publication.json");
+        fs::write(&manifest_path, projection).unwrap();
+        let manifest_digest = sha256_hex(projection.as_bytes());
+        fs::write(
+            &publication_path,
+            format!(
+                r#"{{"status":"OK","projection_sha256":"{}"}}"#,
+                manifest_digest
+            )
+            .as_str(),
+        )
+        .unwrap();
+
+        let svc = ControlService::open(config).unwrap();
+        let v = match svc
+            .handle_command(ControlCommand::ReadQualificationStatus, current_timestamp_ms())
+            .unwrap()
+        {
+            ControlResponse::QualificationStatus(v) => v,
+            _ => panic!("expected QualificationStatus"),
+        };
+        // Downgraded to INSUFFICIENT_EVIDENCE: no eligible data / no review.
+        assert_eq!(v.state, "INSUFFICIENT_EVIDENCE");
+        assert_eq!(v.qualification_status, "INSUFFICIENT_EVIDENCE");
+        assert_eq!(v.qualified_strategy_count, 0);
+        assert!(v.reason.contains("eligible dataset plus independent review"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn qualification_projection_insufficient_and_rejected_states() {
+        let dir = test_dir("qualification-states");
+        let config = test_config(&dir);
+        let projection = r#"{
+            "schema_version": "v1",
+            "simulation_only": true,
+            "experiments": [
+                {"experiment_id":"e1","outcome":"INSUFFICIENT_EVIDENCE","identity_resolved":true,"simulation_only":true,"authorizes_live_trading":false,"mutates_oms_or_risk":false},
+                {"experiment_id":"e2","outcome":"REJECTED","identity_resolved":true,"simulation_only":true,"authorizes_live_trading":false,"mutates_oms_or_risk":false}
+            ]
+        }"#;
+        fs::write(Path::new(&config.data_dir).join("qualification_status.json"), projection).unwrap();
+        let svc = ControlService::open(config.clone()).unwrap();
+        let v = match svc
+            .handle_command(ControlCommand::ReadQualificationStatus, current_timestamp_ms())
+            .unwrap()
+        {
+            ControlResponse::QualificationStatus(v) => v,
+            _ => panic!("expected QualificationStatus"),
+        };
+        // Precedence: INSUFFICIENT > REJECTED when no QUALIFIED and no INVALID.
+        assert_eq!(v.state, "INSUFFICIENT_EVIDENCE");
+        assert_eq!(v.qualified_strategy_count, 0);
+        assert!(!v.authorizes_live_trading);
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -143,7 +143,9 @@ struct DemoApp {
     news_cache: FinancialNewsCache,
     ai: AiExplanationState,
     qualification: Option<hft_app::QualificationStatusView>,
-    qualification_requested: bool,
+    qualification_awaiting: Option<(u64, Instant)>,
+    qualification_error: Option<String>,
+    qualification_retries: u32,
     ohlc_series: Option<OhlcSeries>,
     ohlc_in_flight: Option<(u64, u64, Instant)>,
     ohlc_generation: Option<u64>,
@@ -201,6 +203,10 @@ const OFFLINE_DEMO_AWAIT_TIMEOUT: Duration = Duration::from_millis(5_000);
 /// forever. The sentinel is cleared for a manual retry; the authoritative
 /// refresh loop still reconciles the displayed state.
 const COMMAND_AWAIT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Bound on automatic qualification-reply retries before surfacing a controlled
+/// error. Keeps a single qualification request in flight and bounded.
+const MAX_QUALIFICATION_RETRIES: u32 = 2;
 
 impl DemoApp {
     fn apply_reply(&mut self, reply: BridgeReply) {
@@ -310,9 +316,16 @@ impl DemoApp {
                     Err("Explanation unavailable. Check the topic and facts, then retry."),
                 );
             }
-            BridgeReply::QualificationStatus { id: _, view } => {
-                self.qualification = Some(view);
-                self.qualification_requested = false;
+            BridgeReply::QualificationStatus { id, view } => {
+                // Apply only when the correlation id matches the outstanding
+                // qualification request; a stale/superseded reply is discarded,
+                // never misattributed. Resets the retry budget on success.
+                if self.qualification_awaiting.map_or(false, |(aid, _)| aid == id) {
+                    self.qualification = Some(view);
+                    self.qualification_awaiting = None;
+                    self.qualification_retries = 0;
+                    self.qualification_error = None;
+                }
             }
             BridgeReply::OhlcSeries { id, series } => {
                 if let Some((aid, gen, _)) = self.ohlc_in_flight {
@@ -477,6 +490,11 @@ impl DemoApp {
                     self.session_awaiting = None;
                     self.session_result = Some(format!("Command rejected: {message}"));
                 }
+                if self.qualification_awaiting.map_or(false, |(aid, _)| aid == id) {
+                    self.qualification_awaiting = None;
+                    self.qualification_error = Some(message.clone());
+                    self.qualification_retries = 0;
+                }
                 if let Some((aid, order_id, _)) = self.cancel_awaiting {
                     if aid == id {
                         self.cancel_awaiting = None;
@@ -620,6 +638,26 @@ impl DemoApp {
                 self.awaiting_audit = None;
                 self.audit_dirty = true;
                 self.pending_event_refresh = true;
+            }
+        }
+
+        // Qualification read timeout: bounded automatic retry, then a controlled
+        // error. Only one request is in flight; a late reply no longer matches
+        // the sent id and is discarded.
+        if matches!(self.view, View::Qualification) {
+            if let Some((_, sent_at)) = self.qualification_awaiting {
+                if sent_at.elapsed() >= COMMAND_AWAIT_TIMEOUT {
+                    if self.qualification_retries < MAX_QUALIFICATION_RETRIES {
+                        if let Some(id) = self.bridge.send_request(BridgeRequest::ReadQualificationStatus) {
+                            self.qualification_awaiting = Some((id, Instant::now()));
+                            self.qualification_retries += 1;
+                        }
+                    } else {
+                        self.qualification_awaiting = None;
+                        self.qualification_error = Some("Qualification status did not respond after retries.".to_string());
+                        self.qualification_retries = MAX_QUALIFICATION_RETRIES;
+                    }
+                }
             }
         }
 
@@ -776,6 +814,10 @@ impl DemoApp {
         self.risk_generation = None;
         self.history_generation = None;
         self.audit_generation = None;
+        self.qualification = None;
+        self.qualification_awaiting = None;
+        self.qualification_error = None;
+        self.qualification_retries = 0;
         self.last_snapshot_generation = 0;
         self.order_filter = OrderFilter::All;
         self.selected_order = None;
@@ -917,7 +959,9 @@ impl DemoApp {
             news_cache: FinancialNewsCache::default(),
             ai: AiExplanationState::default(),
             qualification: None,
-            qualification_requested: false,
+            qualification_awaiting: None,
+            qualification_error: None,
+            qualification_retries: 0,
             ohlc_series: None,
             ohlc_in_flight: None,
             ohlc_generation: None,
@@ -1107,9 +1151,27 @@ impl eframe::App for DemoApp {
                     }
                     View::AdvancedMode => render_advanced_mode(ui, tokens, risk, &snapshot, market, self.history.as_ref(), self.activity.len()),
                     View::Qualification => {
-                        if self.qualification.is_none() && !self.qualification_requested {
-                            self.qualification_requested = true;
-                            self.bridge.send_request(BridgeRequest::ReadQualificationStatus);
+                        if self.qualification.is_none()
+                            && self.qualification_awaiting.is_none()
+                            && self.qualification_error.is_none()
+                        {
+                            if self.qualification_retries < MAX_QUALIFICATION_RETRIES {
+                                if let Some(id) = self.bridge.send_request(BridgeRequest::ReadQualificationStatus) {
+                                    self.qualification_awaiting = Some((id, Instant::now()));
+                                }
+                            } else {
+                                self.qualification_error =
+                                    Some("Qualification status did not respond after retries.".to_string());
+                                self.qualification_retries = MAX_QUALIFICATION_RETRIES;
+                            }
+                        }
+                        if let Some(err) = &self.qualification_error {
+                            ui.label(RichText::new(err).color(tokens.error));
+                            if ui.button("Retry").clicked() {
+                                self.qualification_error = None;
+                                self.qualification_retries = 0;
+                                self.qualification_awaiting = None;
+                            }
                         }
                         render_qualification(ui, tokens, self.qualification.as_ref())
                     }

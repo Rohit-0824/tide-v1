@@ -2283,14 +2283,53 @@ pub fn render_qualification(
     ui.add_space(8.0);
     match view {
         Some(v) => {
+            ui.label(
+                RichText::new(format!("State: {}", v.state)).color(tokens.on_surface),
+            );
             ui.label(RichText::new(format!("Status: {}", v.qualification_status)).color(tokens.on_surface));
             ui.label(RichText::new(format!("Qualified strategies: {}", v.qualified_strategy_count)).color(tokens.on_surface));
-            ui.label(RichText::new(format!("Registered strategies: {}", v.registered_strategy_count)).color(tokens.on_surface));
+            ui.label(RichText::new(format!("Registered experiments: {}", v.registered_strategy_count)).color(tokens.on_surface));
             ui.label(RichText::new(format!("Eligible dataset available: {}", v.eligible_dataset_available)).color(tokens.on_surface_variant));
             ui.label(RichText::new(format!("Independent review complete: {}", v.independent_review_complete)).color(tokens.on_surface_variant));
             ui.label(RichText::new(format!("Reason: {}", v.reason)).color(tokens.on_surface_variant));
             if let Some(err) = &v.manifest_load_error {
-                ui.label(RichText::new(format!("Manifest error: {}", err)).color(tokens.on_surface_variant));
+                ui.label(RichText::new(format!("Projection error: {}", err)).color(tokens.error));
+            }
+            if !v.experiments.is_empty() {
+                ui.add_space(4.0);
+                ui.label(RichText::new("Experiments (authoritative V6-18 projection):").color(tokens.on_surface));
+                for e in &v.experiments {
+                    ui.label(
+                        RichText::new(format!(
+                            "  [{}] {} — {} (trials: {}, candidate: {})",
+                            e.outcome,
+                            e.experiment_id,
+                            e.reason,
+                            e.trial_count,
+                            e.candidate_sha256.as_deref().unwrap_or("-")
+                        ))
+                        .color(tokens.on_surface_variant),
+                    );
+                    if !e.failed_checks.is_empty() {
+                        ui.label(
+                            RichText::new(format!("    failed checks: {}", e.failed_checks.join(", ")))
+                                .color(tokens.error),
+                        );
+                    }
+                    if let Some(info) = &e.sample_info {
+                        let sessions = info.get("session_count").and_then(|x| x.as_u64()).unwrap_or(0);
+                        ui.label(
+                            RichText::new(format!(
+                                "    sessions: {}, trials: {}, sim_only: {}, authorizes_live: {}",
+                                sessions,
+                                e.trial_count,
+                                e.simulation_only,
+                                e.authorizes_live_trading
+                            ))
+                            .color(tokens.on_surface_variant),
+                        );
+                    }
+                }
             }
             ui.add_space(4.0);
             ui.label(RichText::new(format!("Schema: {}", v.schema_version)).color(tokens.on_surface_variant));
@@ -2299,7 +2338,7 @@ pub fn render_qualification(
             ui.label(RichText::new(format!("Mutates OMS/risk: {}", v.mutates_oms_or_risk)).color(tokens.on_surface_variant));
         }
         None => {
-            ui.label(RichText::new("Status: Unavailable").color(tokens.on_surface_variant));
+            ui.label(RichText::new("State: EMPTY").color(tokens.on_surface_variant));
             ui.label(RichText::new("Qualification data has not been loaded yet.").color(tokens.on_surface_variant));
         }
     }
