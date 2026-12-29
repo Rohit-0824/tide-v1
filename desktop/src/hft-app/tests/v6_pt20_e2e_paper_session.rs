@@ -24,7 +24,6 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const FIXED_SESSION_ID: u128 = 42_026;
 const FIXED_NOW_MS: u64 = 1_700_000_000_000;
 const TEST_CANDIDATE_SHA: &str =
     "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -81,7 +80,9 @@ fn make_config(dir: &Path, capital: Money) -> AppConfig {
         demo_capital: capital,
         ..AppConfig::default()
     };
-    cfg.risk.session_id = FIXED_SESSION_ID;
+    cfg.risk.session_id = (1u128..1000)
+        .find(|&s| hft_app::derive_account_id_checked(s).is_ok())
+        .expect("valid deterministic session_id");
     cfg.risk.max_capital = capital;
     cfg.risk.live_trading_enabled = false;
     cfg
