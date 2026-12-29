@@ -145,7 +145,7 @@ struct DemoApp {
     qualification: Option<hft_app::QualificationStatusView>,
     qualification_requested: bool,
     ohlc_series: Option<OhlcSeries>,
-    ohlc_in_flight: Option<u64>,
+    ohlc_in_flight: Option<(u64, u64, Instant)>,
     ohlc_generation: Option<u64>,
     emergency_awaiting: Option<(u64, Instant)>,
     /// Correlation sentinel for the explicit offline-feed-demo action,
@@ -315,23 +315,26 @@ impl DemoApp {
                 self.qualification_requested = false;
             }
             BridgeReply::OhlcSeries { id, series } => {
-                if self.ohlc_in_flight == Some(id) {
-                    self.ohlc_in_flight = None;
-                    if series.available && !series.bars.is_empty() {
-                        let mut converted = OhlcSeries::new(series.symbol);
-                        for bar in series.bars {
-                            converted.push(OhlcPoint {
-                                timestamp_ns: bar.bucket_start_ms.saturating_mul(1_000_000),
-                                open_paise: bar.open_paise,
-                                high_paise: bar.high_paise,
-                                low_paise: bar.low_paise,
-                                close_paise: bar.close_paise,
-                                volume_qty: bar.volume_qty,
-                            });
+                if let Some((aid, gen, _)) = self.ohlc_in_flight {
+                    if aid == id {
+                        self.ohlc_in_flight = None;
+                        self.ohlc_generation = Some(gen);
+                        if series.available && !series.bars.is_empty() {
+                            let mut converted = OhlcSeries::new(series.symbol);
+                            for bar in series.bars {
+                                converted.push(OhlcPoint {
+                                    timestamp_ns: bar.bucket_start_ms.saturating_mul(1_000_000),
+                                    open_paise: bar.open_paise,
+                                    high_paise: bar.high_paise,
+                                    low_paise: bar.low_paise,
+                                    close_paise: bar.close_paise,
+                                    volume_qty: bar.volume_qty,
+                                });
+                            }
+                            self.ohlc_series = Some(converted);
+                        } else {
+                            self.ohlc_series = None;
                         }
-                        self.ohlc_series = Some(converted);
-                    } else {
-                        self.ohlc_series = None;
                     }
                 }
             }
@@ -489,6 +492,9 @@ impl DemoApp {
                     self.demo_awaiting = None;
                     self.demo_result = Some(format!("Demo scenario failed: {message}"));
                 }
+                if self.ohlc_in_flight.map_or(false, |(aid, _, _)| aid == id) {
+                    self.ohlc_in_flight = None;
+                }
             }
         }
     }
@@ -512,9 +518,15 @@ impl DemoApp {
     fn refresh(&mut self) {
         let (session, replies) = self.bridge.drain_replies();
         self.observe_workstation_session(session);
-        self.ai.expire(Instant::now(), COMMAND_AWAIT_TIMEOUT);
         for reply in replies {
             self.apply_reply(reply);
+        }
+        self.ai.expire(Instant::now(), COMMAND_AWAIT_TIMEOUT);
+        if self
+            .ohlc_in_flight
+            .is_some_and(|(_, _, sent_at)| sent_at.elapsed() >= COMMAND_AWAIT_TIMEOUT)
+        {
+            self.ohlc_in_flight = None;
         }
         // Strategy evaluation replies (separate worker; no trading authority).
         for reply in self.evaluation.poll() {
@@ -1112,9 +1124,15 @@ impl eframe::App for DemoApp {
                                                     symbol: symbol.clone(),
                                                 },
                                             ) {
-                                                self.ohlc_in_flight = Some(id);
-                                                self.ohlc_generation = Some(m.market_generation);
+                                                self.ohlc_in_flight = Some((
+                                                    id,
+                                                    m.market_generation,
+                                                    Instant::now(),
+                                                ));
                                             }
+                                        } else {
+                                            self.ohlc_series = None;
+                                            self.ohlc_generation = Some(m.market_generation);
                                         }
                                     }
                                 }

@@ -208,6 +208,7 @@ impl ControlService {
         );
         self.mark_bindings.clear();
         self.market_observations.clear();
+        self.ohlc_bars.clear();
         self.market_generation += 1;
         Ok(())
     }
