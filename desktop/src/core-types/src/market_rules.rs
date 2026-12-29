@@ -796,6 +796,12 @@ pub fn validate_market_coverage(contract: &MarketCoverageContract) -> Result<(),
     {
         return Err(MarketCoverageError::UnsupportedFidelity(DataFidelity::ObservedQuote));
     }
+    // ObservedQuote fidelity requires an order book.
+    if contract.supports_fidelity(DataFidelity::ObservedQuote)
+        && !contract.supports_order_book
+    {
+        return Err(MarketCoverageError::UnsupportedFidelity(DataFidelity::ObservedQuote));
+    }
     // Depth levels are bounded above.
     if contract.max_depth_levels > MAX_DEPTH_LEVELS {
         return Err(MarketCoverageError::InvalidDepthLevels {
@@ -822,7 +828,7 @@ pub fn default_coverage(instrument_class: MarketInstrumentClass) -> MarketCovera
         },
         MarketInstrumentClass::NseIndex => MarketCoverageContract {
             instrument_class,
-            supported_fidelities: [false, true, true, true, true, true],
+            supported_fidelities: [false, false, true, true, true, true],
             max_depth_levels: 0,
             supports_candles: true,
             supports_order_book: false,
@@ -850,7 +856,7 @@ pub fn default_coverage(instrument_class: MarketInstrumentClass) -> MarketCovera
         },
         MarketInstrumentClass::BseIndex => MarketCoverageContract {
             instrument_class,
-            supported_fidelities: [false, true, true, true, true, true],
+            supported_fidelities: [false, false, true, true, true, true],
             max_depth_levels: 0,
             supports_candles: true,
             supports_order_book: false,

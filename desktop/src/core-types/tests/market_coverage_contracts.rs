@@ -135,6 +135,16 @@ fn validate_rejects_order_book_without_observed_quote() {
 }
 
 #[test]
+fn validate_rejects_observed_quote_without_order_book() {
+    let mut c = default_coverage(MarketInstrumentClass::NseIndex);
+    c.supported_fidelities[DataFidelity::ObservedQuote as usize] = true;
+    assert!(matches!(
+        validate_market_coverage(&c),
+        Err(MarketCoverageError::UnsupportedFidelity(DataFidelity::ObservedQuote))
+    ));
+}
+
+#[test]
 fn validate_rejects_depth_above_max() {
     let mut c = default_coverage(MarketInstrumentClass::NseCash);
     c.max_depth_levels = core_types::market_rules::MAX_DEPTH_LEVELS + 1;
