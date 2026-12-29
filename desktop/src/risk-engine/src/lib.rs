@@ -1374,10 +1374,16 @@ impl RiskEngine {
             }
         }
 
-        let decision = RiskDecision::Approved;
-        state.processed_idempotency_keys.insert(intent.idempotency_key.clone(), decision.clone());
-        state.order_timestamps.push(risk_now_ms);
-        decision
+        if pending.is_none() {
+            state.processed_idempotency_keys.insert(intent.idempotency_key.clone(), RiskDecision::Approved);
+            state.order_timestamps.push(risk_now_ms);
+        }
+        RiskDecision::Approved
+    }
+
+    /// The serial OMS records validated rate usage after order admission commits.
+    pub fn record_validated_admission(&self, risk_now_ms: u64) {
+        self.state.write().unwrap().order_timestamps.push(risk_now_ms);
     }
 
     /// Risk-reducing exit admission.

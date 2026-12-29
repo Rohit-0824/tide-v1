@@ -2097,7 +2097,14 @@ impl OrderManager {
         let pending_for_instrument = if side == Side::Buy {
             self.orders
                 .values()
-                .filter(|order| order.side == Side::Buy && order.symbol == symbol && order.state.is_active())
+                .filter(|order| {
+                    order.side == Side::Buy
+                        && order.symbol == symbol
+                        && matches!(
+                            order.state,
+                            OrderState::Accepted | OrderState::PartiallyFilled | OrderState::Unknown
+                        )
+                })
                 .try_fold(Money::ZERO, |total, order| total.checked_add(order.reserved_capital))
                 .ok_or(OmsError::Overflow)?
         } else {
@@ -2192,6 +2199,7 @@ impl OrderManager {
                     self.record_intent_audit(idempotency_key, &symbol, side, qty, price, now_ns, audit_outcome);
                     return Err(e);
                 }
+                self.risk_engine.record_validated_admission(risk_now_ms);
                 if let Some(o) = self.orders.get_mut(&order_id) {
                     o.state = OrderState::Accepted;
                     o.reserved_capital = reserved_this;
@@ -5040,7 +5048,8 @@ mod tests {
     #[test]
     fn unknown_status_remains_unknown_after_recovery() {
         let path = tmp_journal("unknown");
-        let cfg = ledger_config();
+        let mut cfg = ledger_config();
+        cfg.max_position_exposure = Money(3_000_000);
         let pending_id: u64;
         {
             let mut oms = OrderManager::new_with_account(
@@ -5088,6 +5097,17 @@ mod tests {
                 oms.get_order(pending_id).unwrap().state,
                 OrderState::Unknown
             );
+            assert_eq!(oms.total_reserved(), Money(10 * 2500_20));
+            oms.set_session_status(SessionStatus::Open);
+            let normalizer = normalizer_with_mark("RELIANCE", 1_000, 2499_00, 2500_00);
+            let bindings = [("s1".to_string(), "RELIANCE".to_string())];
+            assert!(matches!(
+                oms.submit_order_validated(
+                    "unk-pending-exposure", "RELIANCE".into(), Side::Buy, Price(2500_00),
+                    Qty(3), 1_000_000_000, &normalizer, &bindings, 1_000,
+                ),
+                Err(OmsError::RiskRejected(_, reason)) if reason.starts_with("ExceedsMaxExposure:")
+            ));
             assert_eq!(oms.total_reserved(), Money(10 * 2500_20));
             let fill_err = oms
                 .process_simulation_events(
@@ -5965,6 +5985,51 @@ mod tests {
         submit(&mut reopened, "pending-after-cancel", 5).unwrap();
         assert_eq!(reopened.total_reserved(), Money(600));
         drop(reopened);
+        cleanup_journal(&path);
+    }
+
+    #[test]
+    fn failed_validated_admission_does_not_consume_an_order_rate_slot() {
+        use event_journal::test_failure_injection::{clear_all_failures, set_fail_at_order_tx};
+        let _failure_guard = FAILURE_INJECTION_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let _clear_guard = ClearFailuresOnDrop;
+        clear_all_failures();
+        let path = tmp_journal("validated-admission-rate");
+        let mut config = ledger_config();
+        config.max_order_rate_per_sec = 1;
+        let mut oms = OrderManager::new_with_account(
+            config, Some(path.clone()), 208, 6108, START, 1_000_000_000,
+        )
+        .unwrap();
+        oms.set_session_status(SessionStatus::Open);
+        let normalizer = normalizer_with_mark("RELIANCE", 1_000, 99, 100);
+        let bindings = [("s1".to_string(), "RELIANCE".to_string())];
+        let submit = |oms: &mut OrderManager, key| {
+            oms.submit_order_validated(
+                key, "RELIANCE".into(), Side::Buy, Price(100), Qty(1),
+                1_000_000_000, &normalizer, &bindings, 1_000,
+            )
+        };
+        set_fail_at_order_tx(true);
+        let failed = submit(&mut oms, "retry-rate");
+        set_fail_at_order_tx(false);
+        assert!(matches!(
+            failed,
+            Err(OmsError::JournalError(message)) if message.contains("injected failure at order transaction")
+        ));
+        assert_eq!(oms.total_reserved(), Money::ZERO);
+        assert!(oms.journal().unwrap().load_orders().unwrap().is_empty());
+
+        let accepted = submit(&mut oms, "retry-rate").unwrap();
+        assert_eq!(submit(&mut oms, "retry-rate").unwrap(), accepted);
+        assert!(matches!(
+            submit(&mut oms, "retry-rate-other"),
+            Err(OmsError::RiskRejected(_, reason)) if reason.starts_with("OrderRateLimitExceeded:")
+        ));
+        assert_eq!(oms.total_reserved(), Money(120));
+        drop(oms);
         cleanup_journal(&path);
     }
 
