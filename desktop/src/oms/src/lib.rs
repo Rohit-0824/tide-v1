@@ -14,8 +14,8 @@ use ledger::{LedgerAccount, LedgerError, PositionSnapshot, PositionValuationStat
 #[cfg(test)]
 use ledger::{FinancialSummary, MarkSnapshot};
 use risk_engine::{
-    MarketDataSnapshot, OrderIntent, OrderSide, RejectionReason, RiskDecision, RiskEngine,
-    SessionStatus, ValidatedMtmEvidence,
+    MarketDataSnapshot, OrderIntent, OrderSide, PendingBuyExposure, RejectionReason,
+    RiskDecision, RiskEngine, SessionStatus, ValidatedMtmEvidence,
 };
 use serde::{Deserialize, Serialize};
 use simulator::{ExecutionEvent, FillFixture, Simulator};
@@ -2094,6 +2094,15 @@ impl OrderManager {
             }
         }
 
+        let pending_for_instrument = if side == Side::Buy {
+            self.orders
+                .values()
+                .filter(|order| order.side == Side::Buy && order.symbol == symbol && order.state.is_active())
+                .try_fold(Money::ZERO, |total, order| total.checked_add(order.reserved_capital))
+                .ok_or(OmsError::Overflow)?
+        } else {
+            Money::ZERO
+        };
         let mut order = Order {
             order_id,
             idempotency_key: idempotency_key.to_string(),
@@ -2120,8 +2129,16 @@ impl OrderManager {
             price,
             timestamp_ms: now_ns / 1_000_000,
         };
-        let decision = self.risk_engine.evaluate_order_with_validated_mtm_and_fees(
-            &intent, quote.as_ref(), &evidence, risk_now_ms, self.validated_fee_policy,
+        let decision = self.risk_engine.evaluate_order_with_pending_buys(
+            &intent,
+            quote.as_ref(),
+            &evidence,
+            risk_now_ms,
+            self.validated_fee_policy,
+            Some(PendingBuyExposure {
+                for_instrument: pending_for_instrument,
+                total: self.total_reserved,
+            }),
         );
 
         match decision {

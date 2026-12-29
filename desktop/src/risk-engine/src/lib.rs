@@ -184,6 +184,13 @@ pub enum ValidatedMtmEvidence {
     Unknown { has_stale: bool },
 }
 
+/// Fee-inclusive exposure reserved by the OMS for unfilled buys.
+#[derive(Debug, Clone, Copy)]
+pub struct PendingBuyExposure {
+    pub for_instrument: Money,
+    pub total: Money,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MtmObservation {
     /// Complete validated MTM observation.
@@ -1102,6 +1109,21 @@ impl RiskEngine {
         risk_now_ms: u64,
         fee_policy: FeePolicyVersion,
     ) -> RiskDecision {
+        self.evaluate_order_with_pending_buys(
+            intent, market_data, evidence, risk_now_ms, fee_policy, None,
+        )
+    }
+
+    /// Validated OMS admission includes the risks already reserved in open orders.
+    pub fn evaluate_order_with_pending_buys(
+        &self,
+        intent: &OrderIntent,
+        market_data: Option<&MarketDataSnapshot>,
+        evidence: &ValidatedMtmEvidence,
+        risk_now_ms: u64,
+        fee_policy: FeePolicyVersion,
+        pending: Option<PendingBuyExposure>,
+    ) -> RiskDecision {
         let mut state = self.state.write().unwrap();
 
         if state.emergency_locked {
@@ -1116,8 +1138,21 @@ impl RiskEngine {
             };
         }
 
-        if let Some(existing) = state.processed_idempotency_keys.get(&intent.idempotency_key) {
-            return existing.clone();
+        // The OMS resolves durable duplicates before calling this path. A
+        // decision cached before a failed journal write cannot authorize a retry.
+        if pending.is_none() {
+            if let Some(existing) = state.processed_idempotency_keys.get(&intent.idempotency_key) {
+                return existing.clone();
+            }
+        }
+        if pending.is_some_and(|value| {
+            value.for_instrument.0 < 0 || value.total < value.for_instrument
+        }) {
+            return RiskDecision::Rejected {
+                reason: RejectionReason::InvalidMarketData {
+                    detail: "invalid pending buy exposure".to_string(),
+                },
+            };
         }
 
         if self.config.live_trading_enabled {
@@ -1180,6 +1215,7 @@ impl RiskEngine {
             };
         }
 
+        let mut order_exposure = order_val;
         if intent.side == OrderSide::Sell {
             let available_qty = state.positions.get(&intent.instrument_id).map(|p| p.quantity).unwrap_or(Qty::ZERO);
             if intent.quantity.0 > available_qty.0 {
@@ -1208,19 +1244,24 @@ impl RiskEngine {
             }
 
             let position = state.positions.get(&intent.instrument_id);
-            let current_exposure = position.map(|p| p.cost_basis).unwrap_or(Money::ZERO);
-            let new_exposure = match checked_money_add(current_exposure, order_val) {
+            let filled_exposure = position.map(|p| p.cost_basis).unwrap_or(Money::ZERO);
+            let pending_for_symbol = pending.map_or(Money::ZERO, |value| value.for_instrument);
+            let current_exposure = filled_exposure.checked_add(pending_for_symbol).unwrap_or(Money(i64::MAX));
+            if pending.is_some() {
+                order_exposure = required;
+            }
+            let new_exposure = match checked_money_add(current_exposure, order_exposure) {
                 Some(v) => v,
                 None => {
                     return RiskDecision::Rejected {
-                        reason: RejectionReason::ExceedsMaxExposure { current: current_exposure, order: order_val, max: self.config.max_position_exposure },
+                        reason: RejectionReason::ExceedsMaxExposure { current: current_exposure, order: order_exposure, max: self.config.max_position_exposure },
                     };
                 }
             };
 
             if new_exposure.0 > self.config.max_position_exposure.0 {
                 let decision = RiskDecision::Rejected {
-                    reason: RejectionReason::ExceedsMaxExposure { current: current_exposure, order: order_val, max: self.config.max_position_exposure },
+                    reason: RejectionReason::ExceedsMaxExposure { current: current_exposure, order: order_exposure, max: self.config.max_position_exposure },
                 };
                 state.processed_idempotency_keys.insert(intent.idempotency_key.clone(), decision.clone());
                 return decision;
@@ -1317,11 +1358,16 @@ impl RiskEngine {
         }
 
         if intent.side == OrderSide::Buy {
-            let total_exposure: i128 = state.positions.values().map(|p| p.cost_basis.0 as i128).sum();
-            let new_total = total_exposure + order_val.0 as i128;
+            let filled_exposure: i128 = state.positions.values().map(|p| p.cost_basis.0 as i128).sum();
+            let total_exposure = filled_exposure + i128::from(pending.map_or(0, |value| value.total.0));
+            let new_total = total_exposure + i128::from(order_exposure.0);
             if new_total > self.config.max_capital.0 as i128 {
                 let decision = RiskDecision::Rejected {
-                    reason: RejectionReason::ExceedsMaxCapital { current: Money(total_exposure as i64), order: order_val, max: self.config.max_capital },
+                    reason: RejectionReason::ExceedsMaxCapital {
+                        current: Money(i64::try_from(total_exposure).unwrap_or(i64::MAX)),
+                        order: order_exposure,
+                        max: self.config.max_capital,
+                    },
                 };
                 state.processed_idempotency_keys.insert(intent.idempotency_key.clone(), decision.clone());
                 return decision;
