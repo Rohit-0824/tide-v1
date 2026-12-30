@@ -368,7 +368,10 @@ impl EventJournal {
                 .ok();
             let needs_fee_policy_check = fee_policy_check
                 .as_deref()
-                .map(|sql| !sql.contains("fee_policy IN (0,1,2)"))
+                .map(|sql| {
+                    !sql.contains("fee_policy IN (0,1,2)")
+                        || !sql.contains("bound_fee_model_json IS NOT NULL")
+                })
                 .unwrap_or(true);
             if needs_fee_policy_check {
                 tx.execute_batch(
