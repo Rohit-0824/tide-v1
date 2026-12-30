@@ -14,7 +14,7 @@ use crate::{HostResourceSample, MonitorError, SessionEvent, SessionState};
 use std::cell::OnceCell;
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
-use std::path::{Component, Path, Prefix, PrefixComponent};
+use std::path::{Component, Path, Prefix};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender};
@@ -270,7 +270,15 @@ impl PlatformProbe {
         };
 
         if let Some(current) = current_system_times() {
-            if current.kernel >= current.idle {
+            let monotonic = match self.previous_times {
+                Some(previous) => {
+                    current.kernel >= previous.kernel
+                        && current.idle >= previous.idle
+                        && current.user >= previous.user
+                }
+                None => true,
+            };
+            if current.kernel >= current.idle && monotonic {
                 sample.cpu_busy_bps = compute_cpu_bps(self.previous_times, current);
                 self.previous_times = Some(current);
             }
@@ -643,7 +651,7 @@ mod tests {
         let avail = first.avail_phys_bytes.expect("physical available");
         assert!(avail <= total, "available physical memory exceeded total");
         assert!(first.process_working_set_bytes.expect("working set") > 0);
-        assert_eq!(first.disk_avail_bytes, None);
+        assert_eq!(first.disk_avail_bytes, None, "sample() never probes disk");
 
         let (mut monitor, state) = PlatformMonitor::start().unwrap();
         assert!(state.snapshot().permits_operator());
@@ -657,8 +665,15 @@ mod tests {
         }
         let _ = accumulator;
 
-        let second = probe.sample();
-        let bps = second.cpu_busy_bps.expect("second sample CPU busy");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let second = loop {
+            let candidate = probe.sample();
+            if candidate.cpu_busy_bps.is_some() || Instant::now() >= deadline {
+                break candidate;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let bps = second.cpu_busy_bps.expect("second sample CPU busy within 2s");
         assert!((0..=10_000).contains(&bps), "CPU busy out of range: {bps}");
 
         monitor.shutdown();
@@ -800,7 +815,7 @@ mod tests {
     }
 
     #[test]
-    fn compute_cpu_bps_rejects_zero_total() {
+    fn compute_cpu_bps_rejects_zero_total_nonzero_fields() {
         let previous = HostTimes {
             idle: 500,
             kernel: 1_000,
