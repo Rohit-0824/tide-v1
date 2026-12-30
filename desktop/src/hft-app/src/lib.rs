@@ -933,6 +933,10 @@ struct ProjectionFile {
     #[serde(default)]
     simulation_only: Option<bool>,
     #[serde(default)]
+    authorizes_live_trading: Option<bool>,
+    #[serde(default)]
+    mutates_oms_or_risk: Option<bool>,
+    #[serde(default)]
     experiments: Vec<ProjectionExperiment>,
 }
 
@@ -1094,6 +1098,11 @@ fn qualification_publication_block_reason(
 /// INVALID_EXPERIMENT > INSUFFICIENT_EVIDENCE > QUALIFIED > REJECTED > EMPTY.
 /// A QUALIFIED claim without a resolved identity is downgraded to INVALID.
 fn parse_qualification_projection(content: &str) -> Result<QualificationStatusView, String> {
+    if content.len() > MAX_PROJECTION_BYTES as usize {
+        return Err(format!(
+            "qualification projection exceeds size bound of {MAX_PROJECTION_BYTES} bytes"
+        ));
+    }
     let file: ProjectionFile = serde_json::from_str(content)
         .map_err(|e| format!("malformed qualification projection: {e}"))?;
     if file.schema_version != "v1" {
@@ -1105,6 +1114,12 @@ fn parse_qualification_projection(content: &str) -> Result<QualificationStatusVi
     // Entry-level fail-closed: a projection must be explicitly simulation-only.
     if file.simulation_only != Some(true) {
         return Err("projection simulation_only must be true; refusing to parse".to_string());
+    }
+    if file.authorizes_live_trading == Some(true) {
+        return Err("projection claims forbidden live trading authority".to_string());
+    }
+    if file.mutates_oms_or_risk == Some(true) {
+        return Err("projection claims forbidden OMS or risk mutation authority".to_string());
     }
     let mut experiments: Vec<QualificationExperimentView> = Vec::new();
     let mut any_invalid = false;
@@ -1135,6 +1150,18 @@ fn parse_qualification_projection(content: &str) -> Result<QualificationStatusVi
             failed.push("projection_simulation_only_not_true".to_string());
             reason = "Projection is not simulation-only; invalidated.".to_string();
             any_invalid = true;
+        }
+        let claims_live_trading = pe.authorizes_live_trading == Some(true);
+        let claims_mutation = pe.mutates_oms_or_risk == Some(true);
+        if claims_live_trading {
+            failed.push("authorizes_live_trading_true".to_string());
+        }
+        if claims_mutation {
+            failed.push("mutates_oms_or_risk_true".to_string());
+        }
+        if claims_live_trading || claims_mutation {
+            effective = "INVALID_EXPERIMENT".to_string();
+            reason = "Experiment claims authority outside SIMULATION_ONLY.".to_string();
         }
         match effective.as_str() {
             "INVALID_EXPERIMENT" => any_invalid = true,
@@ -1186,7 +1213,7 @@ fn parse_qualification_projection(content: &str) -> Result<QualificationStatusVi
     let qualified_count = experiments.iter().filter(|e| e.outcome == "QUALIFIED").count();
     let reason = match overall {
         "EMPTY" => "No authoritative qualification projection found.".to_string(),
-        "INVALID_EXPERIMENT" => "One or more experiments reference invalid or unresolvable identities; not qualified.".to_string(),
+        "INVALID_EXPERIMENT" => "At least one experiment failed identity or SIMULATION_ONLY validation.".to_string(),
         "QUALIFIED" => format!("{qualified_count} qualified experiment(s) under authoritative V6-18 outcomes."),
         "INSUFFICIENT_EVIDENCE" => "One or more experiments have insufficient evidence; none qualified.".to_string(),
         "REJECTED" => "One or more experiments rejected; none qualified.".to_string(),
@@ -5225,6 +5252,167 @@ mod tests {
         assert_eq!(v.qualified_strategy_count, 0);
         assert!(!v.authorizes_live_trading);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn qualification_projection_rejects_invalid_root_metadata() {
+        let base = serde_json::json!({"schema_version": "v1", "simulation_only": true});
+        let cases = [
+            ("schema_version", serde_json::json!("v2")),
+            ("simulation_only", serde_json::json!(false)),
+            ("authorizes_live_trading", serde_json::json!(true)),
+            ("mutates_oms_or_risk", serde_json::json!(true)),
+            ("authorizes_live_trading", serde_json::json!("false")),
+            ("mutates_oms_or_risk", serde_json::json!(1)),
+        ];
+        for (key, value) in cases {
+            let mut projection = base.clone();
+            projection[key] = value;
+            assert!(parse_qualification_projection(&projection.to_string()).is_err(), "{key}");
+        }
+        assert!(parse_qualification_projection(r#"{"schema_version":"v1"}"#).is_err());
+        assert!(parse_qualification_projection("{").is_err());
+    }
+
+    #[test]
+    fn qualification_projection_invalidates_contradictory_experiments() {
+        let base = serde_json::json!({
+            "schema_version": "v1", "simulation_only": true,
+            "experiments": [
+                {"experiment_id":"eligible", "outcome":"QUALIFIED", "identity_resolved":true,
+                 "simulation_only":true},
+                {"experiment_id":"invalid", "outcome":"REJECTED", "identity_resolved":true,
+                 "simulation_only":true}
+            ]
+        });
+        for flag in ["authorizes_live_trading", "mutates_oms_or_risk"] {
+            let mut projection = base.clone();
+            projection["experiments"][1][flag] = serde_json::json!(true);
+            let view = parse_qualification_projection(&projection.to_string()).unwrap();
+            assert_eq!(view.qualification_status, "INVALID_EXPERIMENT", "{flag}");
+            assert_eq!(view.qualified_strategy_count, 1);
+            assert_eq!(view.experiments[1].outcome, "INVALID_EXPERIMENT");
+            assert!(view.experiments[1].failed_checks.contains(&format!("{flag}_true")));
+            assert!(!view.experiments[1].authorizes_live_trading);
+            assert!(!view.experiments[1].mutates_oms_or_risk);
+
+            projection["experiments"][1][flag] = serde_json::json!("false");
+            assert!(parse_qualification_projection(&projection.to_string()).is_err(), "{flag}");
+        }
+    }
+
+    #[test]
+    fn qualification_projection_v1_accepts_absent_false_and_null_authority_flags() {
+        let base = serde_json::json!({
+            "schema_version":"v1", "simulation_only":true,
+            "experiments":[{"experiment_id":"legacy", "outcome":"QUALIFIED",
+                            "identity_resolved":true, "simulation_only":true}]
+        });
+        for value in [None, Some(serde_json::json!(false)), Some(serde_json::Value::Null)] {
+            let mut projection = base.clone();
+            if let Some(value) = value {
+                for flag in ["authorizes_live_trading", "mutates_oms_or_risk"] {
+                    projection[flag] = value.clone();
+                    projection["experiments"][0][flag] = value.clone();
+                }
+            }
+            let view = parse_qualification_projection(&projection.to_string()).unwrap();
+            assert_eq!(view.qualification_status, "QUALIFIED");
+            assert_eq!(view.qualified_strategy_count, 1);
+            assert!(!view.authorizes_live_trading && !view.mutates_oms_or_risk);
+            assert!(!view.experiments[0].authorizes_live_trading);
+            assert!(!view.experiments[0].mutates_oms_or_risk);
+        }
+    }
+
+    #[test]
+    fn qualification_projection_enforces_size_at_parser_and_file_boundaries() {
+        let dir = test_dir("qualification-size-bound");
+        let config = test_config(&dir);
+        let mut projection = String::from(r#"{"schema_version":"v1","simulation_only":true}"#);
+        projection.push_str(&" ".repeat(MAX_PROJECTION_BYTES as usize + 1 - projection.len()));
+        fs::write(Path::new(&config.data_dir).join("qualification_status.json"), &projection).unwrap();
+        let svc = ControlService::open(config).unwrap();
+        assert_eq!(svc.qualification_status_view().state, "MALFORMED_SCHEMA");
+        drop(svc);
+        fs::remove_dir_all(&dir).unwrap();
+        let error = parse_qualification_projection(&projection).unwrap_err();
+        assert!(error.contains("size bound"));
+    }
+
+    #[test]
+    fn qualification_authority_claim_stops_desktop_admission_paths() {
+        struct CountingEvaluator {
+            identity: StrategyIdentity,
+            calls: usize,
+        }
+        impl PaperStrategyEvaluator for CountingEvaluator {
+            fn identity(&self) -> &StrategyIdentity {
+                &self.identity
+            }
+
+            fn evaluate(&mut self, _: &PaperObservation) -> PaperStrategyDecision {
+                self.calls += 1;
+                PaperStrategyDecision::Abstain(StrategyAbstentionReason::WarmupIncomplete)
+            }
+        }
+
+        let identity = StrategyIdentity {
+            strategy_id: "fixture-paper".into(), strategy_version: "1.0.0".into(),
+            experiment_id: "fixture-experiment".into(), attempt_id: "fixture-attempt".into(),
+            candidate_sha256: "a".repeat(64),
+        };
+        let dir = test_dir("qualification-authority");
+        let config = test_config(&dir);
+        let mut svc = ControlService::open(config).unwrap();
+        let generation = start_fake_market_feed(&mut svc, "paper-feed", "TCS", 100);
+        svc.supervisor_start(100, &|| true, true).unwrap();
+        let mut projection = serde_json::json!({
+            "schema_version":"v1", "simulation_only":true,
+            "eligible_dataset_available":true, "independent_review_complete":true,
+            "experiments":[{"experiment_id":identity.experiment_id, "attempt_id":identity.attempt_id,
+                "strategy_identity":{"strategy_id":identity.strategy_id, "strategy_version":identity.strategy_version},
+                "candidate_sha256":identity.candidate_sha256, "identity_resolved":true,
+                "outcome":"QUALIFIED", "simulation_only":true}]
+        });
+        let publish = |projection: &serde_json::Value| {
+            let content = projection.to_string();
+            fs::write(dir.join("qualification_status.json"), &content).unwrap();
+            let receipt = serde_json::json!({"status":"OK", "projection_sha256":sha256_hex(content.as_bytes())});
+            fs::write(dir.join("qualification_projection_publication.json"), receipt.to_string()).unwrap();
+        };
+        publish(&projection);
+        let mut evaluator = CountingEvaluator { identity: identity.clone(), calls: 0 };
+        let control = svc.autonomous_paper_tick(100, 0, &|| true, "TCS", &mut [&mut evaluator]).unwrap();
+        assert_eq!(control.evaluated_count, 1);
+        assert_eq!(evaluator.calls, 1);
+
+        projection["experiments"][0]["mutates_oms_or_risk"] = serde_json::json!(true);
+        publish(&projection);
+        let report = svc.autonomous_paper_tick(101, 0, &|| true, "TCS", &mut [&mut evaluator]).unwrap();
+        assert_eq!(report.evaluated_count, 0);
+        assert_eq!(evaluator.calls, 1);
+        assert_eq!(report.tick_outcome.orders_submitted, 0);
+        assert_eq!(report.abstentions, vec![(identity.strategy_id.clone(), StrategyAbstentionReason::UnqualifiedStrategy)]);
+        let view = match svc.handle_command(ControlCommand::ReadQualificationStatus, 101).unwrap() {
+            ControlResponse::QualificationStatus(view) => view,
+            _ => panic!("expected qualification status"),
+        };
+        assert_eq!(view.state, "INVALID_EXPERIMENT");
+        let signal = StrategySignal {
+            identity,
+            metadata: StrategySignalMetadata {
+                signal_id: "fixture-signal".into(), classification: TRADING_CLASSIFICATION_SIMULATION_ONLY.into(),
+                generated_at_ms: 101, reduce_only: false, rationale: None, feed_generation: generation,
+                market_generation: svc.market_generation(), tick_sequence: svc.scheduler_tick_sequence(),
+            },
+            symbol: "TCS".into(), side: Side::Buy, price: Price(10_000), qty: Qty(1),
+        };
+        assert!(supervisor::build_qualified_paper_intent(&view, &signal).is_err());
+        assert!(svc.submit_qualified_strategy_signals(101, 0, &|| true, &[signal]).is_err());
+        assert!(svc.oms.orders_sorted().is_empty());
+        drop(svc);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
