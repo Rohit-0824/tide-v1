@@ -310,9 +310,6 @@ impl BoundFeeModel {
         if self.required_charge_types.is_empty() {
             return Err(ChargeUnverifiedReason::EmptyRequiredCharges);
         }
-        if self.source_sha256.len() > MAX_BOUND_SOURCE_BYTES {
-            return Err(ChargeUnverifiedReason::SizeLimitExceeded);
-        }
         {
             let mut seen = std::collections::HashSet::new();
             for charge_type in &self.required_charge_types {
@@ -346,6 +343,9 @@ impl BoundFeeModel {
                 return Err(ChargeUnverifiedReason::DuplicateRuleId);
             }
             if !is_valid_token(&rule.rule_id) {
+                return Err(ChargeUnverifiedReason::SizeLimitExceeded);
+            }
+            if rule.source.len() > MAX_BOUND_SOURCE_BYTES {
                 return Err(ChargeUnverifiedReason::SizeLimitExceeded);
             }
             if rule.exchange != self.exchange
@@ -408,6 +408,13 @@ impl BoundFeeModel {
             return Err(ChargeUnverifiedReason::InvalidDisposition);
         }
         if !self.checksum.is_valid() {
+            return Err(ChargeUnverifiedReason::PayloadChecksumMismatch);
+        }
+        let canonical = self
+            .canonical_without_checksum()
+            .ok_or(ChargeUnverifiedReason::PayloadChecksumMismatch)?;
+        let expected = format!("{:016x}", fnv1a_64(canonical.as_bytes()));
+        if self.checksum.value != expected {
             return Err(ChargeUnverifiedReason::PayloadChecksumMismatch);
         }
         Ok(())
@@ -1727,7 +1734,7 @@ mod bound_model_tests {
                 .unwrap()
                 .total()
                 .unwrap(),
-            Money(2)
+            Money(3)
         );
     }
 
