@@ -275,13 +275,13 @@ impl Order {
         if self.side == Side::Sell {
             return Ok(Money::ZERO);
         }
-        if self.fee_policy == FeePolicyVersion::BoundRulesV1 {
-            let model = self.bound_fee_model.as_ref().ok_or(OmsError::FeeModelUnverified)?;
-            return model.remaining_buy_reservation(progress, self.price, remaining_qty).ok_or(OmsError::Overflow);
-        }
         let remaining_qty = Qty(self.qty.0.checked_sub(progress.executed_qty.0).ok_or(OmsError::Overflow)?);
         if remaining_qty == Qty::ZERO {
             return Ok(Money::ZERO);
+        }
+        if self.fee_policy == FeePolicyVersion::BoundRulesV1 {
+            let model = self.bound_fee_model.as_ref().ok_or(OmsError::FeeModelUnverified)?;
+            return model.remaining_buy_reservation(progress, self.price, remaining_qty).ok_or(OmsError::Overflow);
         }
         if self.fee_policy != FeePolicyVersion::LegacyShare20V1 {
             return self.fee_policy.remaining_buy_reservation(progress, self.price, remaining_qty).ok_or(OmsError::Overflow);
