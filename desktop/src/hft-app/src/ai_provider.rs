@@ -45,7 +45,7 @@ struct Job {
 
 /// One pooled worker: a dedicated channel slot plus its OS thread.
 struct Worker<T: ProviderTransport> {
-    tx: mpsc::Sender<Job>,
+    tx: mpsc::SyncSender<Job>,
     _transport: Arc<T>,
     handle: Option<thread::JoinHandle<()>>,
 }
