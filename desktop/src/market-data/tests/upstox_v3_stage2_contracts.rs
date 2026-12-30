@@ -296,7 +296,7 @@ fn read_only_config_revalidate_passes() {
 #[test]
 fn subscription_manager_ltpc_cap_enforced() {
     let mut mgr = UpstoxV3SubscriptionManager::new();
-    let cap = upstox_v3_mode_cap(UpstoxV3Mode::Ltpc);
+    let cap = upstox_v3_mode_cap(UpstoxV3Mode::Ltpc, false);
     assert_eq!(cap, 5000);
     for i in 0..cap {
         mgr.subscribe(
@@ -317,7 +317,7 @@ fn subscription_manager_ltpc_cap_enforced() {
 #[test]
 fn subscription_manager_full_cap_enforced() {
     let mut mgr = UpstoxV3SubscriptionManager::new();
-    let cap = upstox_v3_mode_cap(UpstoxV3Mode::Full);
+    let cap = upstox_v3_mode_cap(UpstoxV3Mode::Full, false);
     assert_eq!(cap, 2000);
     for i in 0..cap {
         mgr.subscribe(
@@ -336,7 +336,7 @@ fn subscription_manager_full_cap_enforced() {
 #[test]
 fn subscription_manager_full_d30_cap_enforced() {
     let mut mgr = UpstoxV3SubscriptionManager::new();
-    let cap = upstox_v3_mode_cap(UpstoxV3Mode::FullD30);
+    let cap = upstox_v3_mode_cap(UpstoxV3Mode::FullD30, false);
     assert_eq!(cap, 50);
     for i in 0..cap {
         mgr.subscribe(
@@ -359,7 +359,7 @@ fn subscription_manager_full_d30_cap_enforced() {
 #[test]
 fn subscription_manager_option_greeks_cap_enforced() {
     let mut mgr = UpstoxV3SubscriptionManager::new();
-    let cap = upstox_v3_mode_cap(UpstoxV3Mode::OptionGreeks);
+    let cap = upstox_v3_mode_cap(UpstoxV3Mode::OptionGreeks, false);
     assert_eq!(cap, 2000);
     for i in 0..cap {
         mgr.subscribe(
@@ -696,7 +696,7 @@ fn change_mode_success_and_limit_rollback() {
     assert_eq!(mgr.mode_count(UpstoxV3Mode::Full), 0);
     // Rollback: fill Full to cap, then change_mode Ltpc->Full must fail and
     // leave the Ltpc subscription (and all other state) untouched.
-    let cap = upstox_v3_mode_cap(UpstoxV3Mode::Full);
+    let cap = upstox_v3_mode_cap(UpstoxV3Mode::Full, false);
     let rollback_inst = inst_id("NSE_EQ|INE002A01019");
     mgr.subscribe(&rollback_inst, UpstoxV3Mode::Ltpc, 1_003)
         .expect("rollback ltpc subscribe must pass");

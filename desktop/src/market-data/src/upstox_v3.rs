@@ -695,11 +695,17 @@ pub const UPSTOX_V3_AUTHORIZE_URI: &str =
 /// Official WSS redirect path (without subdomain, optional port, or query).
 pub const UPSTOX_V3_WSS_PATH: &str = "/market-data-feeder/v3/upstox-developer-api/feeds";
 
-/// Official Upstox V3 per-mode subscription caps.
+/// Official Upstox V3 per-mode subscription caps (solo = only that mode active).
 pub const UPSTOX_V3_MAX_LTPC: usize = 5000;
 pub const UPSTOX_V3_MAX_FULL: usize = 2000;
 pub const UPSTOX_V3_MAX_FULL_D30: usize = 50;
-pub const UPSTOX_V3_MAX_OPTION_GREEKS: usize = 2000;
+pub const UPSTOX_V3_MAX_OPTION_GREEKS: usize = 3000;
+
+/// Mixed-mode (combined) caps when more than one mode is active simultaneously.
+pub const UPSTOX_V3_MIXED_LTPC: usize = 2000;
+pub const UPSTOX_V3_MIXED_FULL: usize = 1500;
+pub const UPSTOX_V3_MIXED_FULL_D30: usize = 25;
+pub const UPSTOX_V3_MIXED_OPTION_GREEKS: usize = 2000;
 
 /// Default queue capacity for a read-only Upstox V3 session.
 pub const UPSTOX_V3_DEFAULT_QUEUE_CAPACITY: usize = 256;
@@ -841,12 +847,22 @@ pub fn validate_wss_redirect_uri(uri: &str) -> Result<(), UpstoxV3Error> {
 }
 
 /// Per-mode subscription cap lookup.
-pub const fn upstox_v3_mode_cap(mode: UpstoxV3Mode) -> usize {
-    match mode {
-        UpstoxV3Mode::Ltpc => UPSTOX_V3_MAX_LTPC,
-        UpstoxV3Mode::Full => UPSTOX_V3_MAX_FULL,
-        UpstoxV3Mode::FullD30 => UPSTOX_V3_MAX_FULL_D30,
-        UpstoxV3Mode::OptionGreeks => UPSTOX_V3_MAX_OPTION_GREEKS,
+/// `combined` is true when more than one mode has active subscriptions.
+pub const fn upstox_v3_mode_cap(mode: UpstoxV3Mode, combined: bool) -> usize {
+    if combined {
+        match mode {
+            UpstoxV3Mode::Ltpc => UPSTOX_V3_MIXED_LTPC,
+            UpstoxV3Mode::Full => UPSTOX_V3_MIXED_FULL,
+            UpstoxV3Mode::FullD30 => UPSTOX_V3_MIXED_FULL_D30,
+            UpstoxV3Mode::OptionGreeks => UPSTOX_V3_MIXED_OPTION_GREEKS,
+        }
+    } else {
+        match mode {
+            UpstoxV3Mode::Ltpc => UPSTOX_V3_MAX_LTPC,
+            UpstoxV3Mode::Full => UPSTOX_V3_MAX_FULL,
+            UpstoxV3Mode::FullD30 => UPSTOX_V3_MAX_FULL_D30,
+            UpstoxV3Mode::OptionGreeks => UPSTOX_V3_MAX_OPTION_GREEKS,
+        }
     }
 }
 
@@ -923,12 +939,30 @@ impl UpstoxV3SubscriptionManager {
                 mode,
             });
         }
+        let other_modes_active = self.mode_counts.iter().any(|(m, c)| *m != mode && *c > 0);
+        let combined = other_modes_active;
         let count = self.mode_counts.get(&mode).copied().unwrap_or(0);
-        let limit = upstox_v3_mode_cap(mode);
+        let limit = upstox_v3_mode_cap(mode, combined);
         if count >= limit {
             self.provenance.total_rejections = self.provenance.total_rejections.saturating_add(1);
             self.provenance.last_updated_ms = now_ms;
             return Err(UpstoxV3Error::SubscriptionLimitExceeded { mode, count, limit });
+        }
+        // Also check: if this is the first subscription in a new mode, existing modes
+        // may need to tighten. Verify all existing modes still fit under combined caps.
+        if count == 0 && other_modes_active {
+            // New mode being added — check all existing modes fit under combined caps.
+            for (m, c) in &self.mode_counts {
+                if *m == mode { continue; }
+                if *c > 0 {
+                    let mixed_limit = upstox_v3_mode_cap(*m, true);
+                    if *c > mixed_limit {
+                        self.provenance.total_rejections = self.provenance.total_rejections.saturating_add(1);
+                        self.provenance.last_updated_ms = now_ms;
+                        return Err(UpstoxV3Error::SubscriptionLimitExceeded { mode: *m, count: *c, limit: mixed_limit });
+                    }
+                }
+            }
         }
         self.subscriptions.insert(key, ());
         *self.mode_counts.get_mut(&mode).unwrap() = count + 1;
@@ -987,16 +1021,46 @@ impl UpstoxV3SubscriptionManager {
             })
             .collect();
         // Pre-check cap for the new mode BEFORE mutating state.
+        // Determine if combined mode is needed (other modes active besides old modes of this instrument).
+        let old_modes_set: std::collections::BTreeSet<UpstoxV3Mode> = old_modes.iter().copied().collect();
+        let other_modes_active = self.mode_counts.iter().any(|(m, c)| {
+            *c > 0 && !old_modes_set.contains(m) && *m != new_mode
+        });
+        // After adding new_mode, combined if any other mode (besides old modes being removed) is active.
+        let combined_after = other_modes_active || (old_modes_set.len() > 1);
         let count = self.mode_counts.get(&new_mode).copied().unwrap_or(0);
-        let limit = upstox_v3_mode_cap(new_mode);
-        if count >= limit {
+        // Adjust count: subtract old mode counts if new_mode was already counted in old modes.
+        let effective_count = if old_modes_set.contains(&new_mode) {
+            count.saturating_sub(1)
+        } else {
+            count
+        };
+        let limit = upstox_v3_mode_cap(new_mode, combined_after);
+        if effective_count >= limit {
             self.provenance.total_rejections = self.provenance.total_rejections.saturating_add(1);
             self.provenance.last_updated_ms = now_ms;
             return Err(UpstoxV3Error::SubscriptionLimitExceeded {
                 mode: new_mode,
-                count,
+                count: effective_count,
                 limit,
             });
+        }
+        // Also verify all remaining modes fit under combined caps after mutation.
+        if combined_after {
+            for (m, c) in &self.mode_counts {
+                if old_modes_set.contains(m) && *m != new_mode { continue; }
+                let adjusted = if *m == new_mode { effective_count + 1 } else { *c };
+                let mixed_limit = upstox_v3_mode_cap(*m, true);
+                if adjusted > mixed_limit {
+                    self.provenance.total_rejections = self.provenance.total_rejections.saturating_add(1);
+                    self.provenance.last_updated_ms = now_ms;
+                    return Err(UpstoxV3Error::SubscriptionLimitExceeded {
+                        mode: *m,
+                        count: adjusted,
+                        limit: mixed_limit,
+                    });
+                }
+            }
         }
         // Remove all old subscriptions for this instrument.
         for old in &old_modes {
@@ -1019,7 +1083,8 @@ impl UpstoxV3SubscriptionManager {
 
     /// Cap for `mode`.
     pub fn mode_cap(&self, mode: UpstoxV3Mode) -> usize {
-        upstox_v3_mode_cap(mode)
+        let other_active = self.mode_counts.iter().any(|(m, c)| *m != mode && *c > 0);
+        upstox_v3_mode_cap(mode, other_active)
     }
 
     /// All subscribed instrument IDs for `mode`.
