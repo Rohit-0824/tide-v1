@@ -135,3 +135,63 @@ impl SessionLockMonitor {
     }
 }
 
+/// A single, non-blocking observation of host resource usage.
+///
+/// Every field is `None` when the corresponding Win32 query failed or was not
+/// collected; this crate never fabricates a zero for a failed metric.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HostResourceSample {
+    /// Total physical memory in bytes, when available.
+    pub total_phys_bytes: Option<u64>,
+    /// Available physical memory in bytes, when available.
+    pub avail_phys_bytes: Option<u64>,
+    /// Private (committed, non-shared) bytes of this process, when available.
+    pub process_private_bytes: Option<u64>,
+    /// Working set size of this process in bytes, when available.
+    pub process_working_set_bytes: Option<u64>,
+    /// Busy system CPU in parts per 10,000 (`0` idle, `10_000` full), `None`
+    /// on the first sample or when the counters cannot be trusted.
+    pub cpu_busy_bps: Option<u16>,
+    /// Free space on the probed volume in bytes, when a disk probe was run.
+    pub disk_avail_bytes: Option<u64>,
+}
+
+/// Samples host resources without exposing handles, pointers, or raw FFI types.
+///
+/// The first [`HostResourceProbe::sample`] returns `cpu_busy_bps: None` because
+/// no previous system-time counters exist; later samples return a bounded busy
+/// ratio. Failures are per metric and fail closed.
+pub struct HostResourceProbe {
+    platform: platform::PlatformProbe,
+}
+
+impl HostResourceProbe {
+    /// Creates a probe with no previous CPU counters.
+    pub fn new() -> Self {
+        Self {
+            platform: platform::PlatformProbe::new(),
+        }
+    }
+
+    /// Collects one resource snapshot. RAM and process metrics are collected
+    /// independently; a failure in one leaves only that metric as `None`.
+    pub fn sample(&mut self) -> HostResourceSample {
+        self.platform.sample()
+    }
+
+    /// Returns free space available to the calling process on the volume
+    /// backing `path`.
+    ///
+    /// The path is canonicalized first. UNC and server-UNC paths are rejected
+    /// before the probe because `GetDiskFreeSpaceExW` can block on them. A
+    /// nonexistent or offline path, or an API failure, returns `None`.
+    pub fn disk_available(&self, path: &std::path::Path) -> Option<u64> {
+        self.platform.disk_available(path)
+    }
+}
+
+impl Default for HostResourceProbe {
+    fn default() -> Self {
+        Self::new()
+    }
+}
