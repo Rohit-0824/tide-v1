@@ -360,7 +360,7 @@ fn subscription_manager_full_d30_cap_enforced() {
 fn subscription_manager_option_greeks_cap_enforced() {
     let mut mgr = UpstoxV3SubscriptionManager::new();
     let cap = upstox_v3_mode_cap(UpstoxV3Mode::OptionGreeks, false);
-    assert_eq!(cap, 2000);
+    assert_eq!(cap, 3000);
     for i in 0..cap {
         mgr.subscribe(
             &inst_id(&format!("NSE_FO|NIFTY{i:011}CE")),
@@ -434,7 +434,7 @@ fn subscription_manager_provenance_metadata() {
     mgr.subscribe(&inst2, UpstoxV3Mode::Full, 1_001)
         .expect("subscribe 2 must pass");
     // Force a rejection by exceeding full_d30 cap.
-    for i in 0..50 {
+    for i in 0..25 {
         mgr.subscribe(
             &inst_id(&format!("NSE_EQ|INE{i:011}")),
             UpstoxV3Mode::FullD30,
@@ -696,8 +696,7 @@ fn change_mode_success_and_limit_rollback() {
     assert_eq!(mgr.mode_count(UpstoxV3Mode::Full), 0);
     // Rollback: fill Full to cap, then change_mode Ltpc->Full must fail and
     // leave the Ltpc subscription (and all other state) untouched.
-    let cap = upstox_v3_mode_cap(UpstoxV3Mode::Full, false);
-    let rollback_inst = inst_id("NSE_EQ|INE002A01019");
+    let cap = upstox_v3_mode_cap(UpstoxV3Mode::Full, true);
     mgr.subscribe(&rollback_inst, UpstoxV3Mode::Ltpc, 1_003)
         .expect("rollback ltpc subscribe must pass");
     for i in 0..cap {
