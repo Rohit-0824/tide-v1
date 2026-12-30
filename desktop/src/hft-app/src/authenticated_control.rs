@@ -309,6 +309,16 @@ impl AuthenticatedControlService {
         self.service.event_sink = None;
         self.suspend_entries()
     }
+
+    /// Source-scoped cohort identity for this authenticated session. Distinct
+    /// per `(data_dir, journal_path)` workstation/session scope; never reused
+    /// across disjoint authenticated contexts.
+    pub fn cohort_identity(&self) -> String {
+        format!(
+            "auth:{}:{}",
+            self.service.config.data_dir, self.service.config.journal_path
+        )
+    }
 }
 
 /// Typed local operator requests; credentials and capabilities have redacted

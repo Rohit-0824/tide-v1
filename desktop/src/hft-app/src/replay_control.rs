@@ -80,6 +80,11 @@ pub struct ReplayView {
     pub frames_applied: u64,
     pub gaps: u64,
     pub fault: Option<String>,
+    /// Source-scoped cohort identity derived from `(stream_id, instrument_id)`.
+    /// Distinct per replay data source; never reused across disjoint sources.
+    pub cohort_id: String,
+    /// Monotonic cohort sequence bumped on every successfully applied cohort batch.
+    pub cohort_seq: u64,
 }
 
 pub(super) struct ActiveReplay {
@@ -171,6 +176,11 @@ impl ActiveReplay {
             frames_applied: self.frames_applied,
             gaps: self.gaps,
             fault: self.fault.clone(),
+            cohort_id: format!(
+                "{}:{}",
+                self.registration.stream_id, self.registration.instrument.instrument_id
+            ),
+            cohort_seq: self.cohort_seq,
         }
     }
 

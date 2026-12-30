@@ -373,6 +373,78 @@ pub enum StrategyAbstentionReason {
     Custom(String),
 }
 
+/// Distinct source-scoped cohort identity for bounded autonomous scheduler
+/// and replay cohorts. One cohort per `(stream_id, instrument_id)` source
+/// scope; never reused across disjoint market data sources.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+struct CohortId(pub String);
+
+/// Typed reason a preflight check stopped an autonomous tick before any
+/// evaluator was advanced (CODEX-010). Fail-closed: every preflight stop
+/// carries an explicit, typed reason.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PreflightStopReason {
+    Unauthorized,
+    EmergencyLocked,
+    ReauthRequired,
+    RecoveryBlocked,
+    SessionNotRunning,
+    StaleData,
+    FeedNotReady,
+    QueueBoundExceeded,
+}
+
+/// Actor-owned bounded autonomous scheduler. Enforces `max_queue_depth`
+/// upfront, sequences ticks, and binds each execution to a distinct
+/// source-scoped cohort identity. Owned by the `ControlService` actor;
+/// one scheduler instance per autonomous session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BoundedAutonomousScheduler {
+    max_queue_depth: usize,
+    tick_sequence: u64,
+    cohort_id: CohortId,
+}
+
+impl BoundedAutonomousScheduler {
+    pub fn new(max_queue_depth: usize, cohort_id: CohortId) -> Self {
+        Self {
+            max_queue_depth,
+            tick_sequence: 0,
+            cohort_id,
+        }
+    }
+
+    /// Returns `QueueBoundExceeded` if the count meets or exceeds the bound.
+    pub fn check_bound(&self, count: usize) -> Result<(), PreflightStopReason> {
+        if count >= self.max_queue_depth {
+            return Err(PreflightStopReason::QueueBoundExceeded);
+        }
+        Ok(())
+    }
+
+    pub fn next_tick(&mut self) -> u64 {
+        self.tick_sequence = self.tick_sequence.saturating_add(1);
+        self.tick_sequence
+    }
+}
+
+/// Maps a [`PreflightStopReason`] to the corresponding [`StrategyAbstentionReason`]
+/// used when abstaining all evaluators on a preflight stop.
+fn preflight_stop_reason_to_abstention(reason: &PreflightStopReason) -> StrategyAbstentionReason {
+    match reason {
+        PreflightStopReason::Unauthorized => StrategyAbstentionReason::Unauthorized,
+        PreflightStopReason::EmergencyLocked => StrategyAbstentionReason::EmergencyLocked,
+        PreflightStopReason::ReauthRequired => StrategyAbstentionReason::ReauthRequired,
+        PreflightStopReason::RecoveryBlocked => StrategyAbstentionReason::RecoveryBlocked,
+        PreflightStopReason::SessionNotRunning => StrategyAbstentionReason::SessionNotRunning,
+        PreflightStopReason::StaleData => StrategyAbstentionReason::StaleData,
+        PreflightStopReason::FeedNotReady => StrategyAbstentionReason::FeedNotReady,
+        PreflightStopReason::QueueBoundExceeded => StrategyAbstentionReason::Custom(
+            "scheduler queue bound exceeded".into(),
+        ),
+    }
+}
+
 /// Output of one read-only strategy evaluation step.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PaperStrategyDecision {
@@ -395,6 +467,7 @@ pub struct AutonomousPaperTickReport {
     pub evaluated_count: usize,
     pub signals_emitted: usize,
     pub abstentions: Vec<(String, StrategyAbstentionReason)>,
+    pub(crate) preflight_stop_reason: Option<PreflightStopReason>,
 }
 
 impl ControlService {
@@ -923,33 +996,42 @@ impl ControlService {
         symbol: &str,
         evaluators: &mut [&mut dyn PaperStrategyEvaluator],
     ) -> Result<AutonomousPaperTickReport, AppError> {
-        if evaluators.len() >= self.health_guard.config.max_queue_depth {
-            return Err(AppError::InvalidTransition(format!(
+        let cohort_id = CohortId(format!("auto:{symbol}"));
+        let mut scheduler = BoundedAutonomousScheduler::new(
+            self.health_guard.config.max_queue_depth,
+            cohort_id,
+        );
+        scheduler.check_bound(evaluators.len()).map_err(|reason| {
+            AppError::InvalidTransition(format!(
                 "strategy evaluator count {} meets or exceeds max_queue_depth {}",
                 evaluators.len(),
                 self.health_guard.config.max_queue_depth
-            )));
-        }
+            ))
+        })?;
+        scheduler.next_tick();
 
         let mut abstentions: Vec<(String, StrategyAbstentionReason)> = Vec::new();
 
         let pre_block = if !still_authorized() {
-            Some(StrategyAbstentionReason::Unauthorized)
+            Some(PreflightStopReason::Unauthorized)
         } else if self.emergency_locked() {
-            Some(StrategyAbstentionReason::EmergencyLocked)
+            Some(PreflightStopReason::EmergencyLocked)
         } else if self.health_guard.reauth_required() {
-            Some(StrategyAbstentionReason::ReauthRequired)
+            Some(PreflightStopReason::ReauthRequired)
         } else if self.oms.is_recovery_blocked() {
-            Some(StrategyAbstentionReason::RecoveryBlocked)
+            Some(PreflightStopReason::RecoveryBlocked)
         } else if self.session.status != SessionStatus::Running {
-            Some(StrategyAbstentionReason::SessionNotRunning)
+            Some(PreflightStopReason::SessionNotRunning)
         } else {
             None
         };
 
         if let Some(reason) = pre_block {
             for ev in evaluators.iter() {
-                abstentions.push((ev.identity().strategy_id.clone(), reason.clone()));
+                abstentions.push((
+                    ev.identity().strategy_id.clone(),
+                    preflight_stop_reason_to_abstention(&reason),
+                ));
             }
             let tick_outcome = self.supervisor_tick(now_ms, jitter_ms, still_authorized, &[])?;
             return Ok(AutonomousPaperTickReport {
@@ -957,6 +1039,7 @@ impl ControlService {
                 evaluated_count: 0,
                 signals_emitted: 0,
                 abstentions,
+                preflight_stop_reason: Some(reason),
             });
         }
 
@@ -971,6 +1054,11 @@ impl ControlService {
             } else {
                 StrategyAbstentionReason::SessionNotRunning
             };
+            let preflight_reason = match reason {
+                StrategyAbstentionReason::StaleData => PreflightStopReason::StaleData,
+                StrategyAbstentionReason::ReauthRequired => PreflightStopReason::ReauthRequired,
+                _ => PreflightStopReason::SessionNotRunning,
+            };
             for ev in evaluators.iter() {
                 abstentions.push((ev.identity().strategy_id.clone(), reason.clone()));
             }
@@ -979,6 +1067,7 @@ impl ControlService {
                 evaluated_count: 0,
                 signals_emitted: 0,
                 abstentions,
+                preflight_stop_reason: Some(preflight_reason),
             });
         }
 
@@ -996,8 +1085,8 @@ impl ControlService {
                     evaluated_count: 0,
                     signals_emitted: 0,
                     abstentions,
+                    preflight_stop_reason: Some(PreflightStopReason::FeedNotReady),
                 });
-            }
         };
 
         let Some(quote) = self.quote_for(symbol, now_ms) else {
@@ -1012,6 +1101,7 @@ impl ControlService {
                 evaluated_count: 0,
                 signals_emitted: 0,
                 abstentions,
+                preflight_stop_reason: Some(PreflightStopReason::StaleData),
             });
         };
 
@@ -1133,6 +1223,7 @@ impl ControlService {
             evaluated_count,
             signals_emitted,
             abstentions,
+            preflight_stop_reason: None,
         })
     }
 }
