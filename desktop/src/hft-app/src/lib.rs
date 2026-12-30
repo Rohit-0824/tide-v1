@@ -933,6 +933,10 @@ struct ProjectionFile {
     #[serde(default)]
     simulation_only: Option<bool>,
     #[serde(default)]
+    authorizes_live_trading: Option<bool>,
+    #[serde(default)]
+    mutates_oms_or_risk: Option<bool>,
+    #[serde(default)]
     experiments: Vec<ProjectionExperiment>,
 }
 
@@ -1094,6 +1098,11 @@ fn qualification_publication_block_reason(
 /// INVALID_EXPERIMENT > INSUFFICIENT_EVIDENCE > QUALIFIED > REJECTED > EMPTY.
 /// A QUALIFIED claim without a resolved identity is downgraded to INVALID.
 fn parse_qualification_projection(content: &str) -> Result<QualificationStatusView, String> {
+    if content.len() > MAX_PROJECTION_BYTES as usize {
+        return Err(format!(
+            "qualification projection exceeds size bound of {MAX_PROJECTION_BYTES} bytes"
+        ));
+    }
     let file: ProjectionFile = serde_json::from_str(content)
         .map_err(|e| format!("malformed qualification projection: {e}"))?;
     if file.schema_version != "v1" {
@@ -1105,6 +1114,12 @@ fn parse_qualification_projection(content: &str) -> Result<QualificationStatusVi
     // Entry-level fail-closed: a projection must be explicitly simulation-only.
     if file.simulation_only != Some(true) {
         return Err("projection simulation_only must be true; refusing to parse".to_string());
+    }
+    if file.authorizes_live_trading == Some(true) {
+        return Err("projection claims forbidden live trading authority".to_string());
+    }
+    if file.mutates_oms_or_risk == Some(true) {
+        return Err("projection claims forbidden OMS or risk mutation authority".to_string());
     }
     let mut experiments: Vec<QualificationExperimentView> = Vec::new();
     let mut any_invalid = false;
@@ -1135,6 +1150,18 @@ fn parse_qualification_projection(content: &str) -> Result<QualificationStatusVi
             failed.push("projection_simulation_only_not_true".to_string());
             reason = "Projection is not simulation-only; invalidated.".to_string();
             any_invalid = true;
+        }
+        let claims_live_trading = pe.authorizes_live_trading == Some(true);
+        let claims_mutation = pe.mutates_oms_or_risk == Some(true);
+        if claims_live_trading {
+            failed.push("authorizes_live_trading_true".to_string());
+        }
+        if claims_mutation {
+            failed.push("mutates_oms_or_risk_true".to_string());
+        }
+        if claims_live_trading || claims_mutation {
+            effective = "INVALID_EXPERIMENT".to_string();
+            reason = "Experiment claims authority outside SIMULATION_ONLY.".to_string();
         }
         match effective.as_str() {
             "INVALID_EXPERIMENT" => any_invalid = true,
@@ -1186,7 +1213,7 @@ fn parse_qualification_projection(content: &str) -> Result<QualificationStatusVi
     let qualified_count = experiments.iter().filter(|e| e.outcome == "QUALIFIED").count();
     let reason = match overall {
         "EMPTY" => "No authoritative qualification projection found.".to_string(),
-        "INVALID_EXPERIMENT" => "One or more experiments reference invalid or unresolvable identities; not qualified.".to_string(),
+        "INVALID_EXPERIMENT" => "At least one experiment failed identity or SIMULATION_ONLY validation.".to_string(),
         "QUALIFIED" => format!("{qualified_count} qualified experiment(s) under authoritative V6-18 outcomes."),
         "INSUFFICIENT_EVIDENCE" => "One or more experiments have insufficient evidence; none qualified.".to_string(),
         "REJECTED" => "One or more experiments rejected; none qualified.".to_string(),
