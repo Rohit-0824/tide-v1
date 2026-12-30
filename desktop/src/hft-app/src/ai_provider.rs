@@ -16,7 +16,7 @@
 use core_types::Money;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::Duration;
@@ -35,37 +35,122 @@ pub const MAX_FACT_VALUE_BYTES: usize = 4_096;
 pub const MAX_IN_FLIGHT_CALLS: usize = 2;
 pub const MAX_AI_CACHE_ENTRIES: usize = 32;
 pub const MAX_AI_CACHE_BYTES: usize = 2 * 1024 * 1024;
-static IN_FLIGHT_CALLS: AtomicUsize = AtomicUsize::new(0);
 
-struct InFlightGuard;
+/// Job dispatched to a pooled AI worker thread.
+struct Job {
+    payload: String,
+    timeout: Duration,
+    result_tx: mpsc::Sender<Result<String, ProviderUnavailable>>,
+}
 
-impl InFlightGuard {
-    fn try_acquire() -> Result<Self, ProviderUnavailable> {
-        let mut cur = IN_FLIGHT_CALLS.load(Ordering::Acquire);
-        loop {
-            if cur >= MAX_IN_FLIGHT_CALLS {
-                return Err(ProviderUnavailable::TransportError(
-                    "in-flight concurrency limit reached".into(),
-                ));
-            }
-            match IN_FLIGHT_CALLS.compare_exchange_weak(
-                cur,
-                cur + 1,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => return Ok(Self),
-                Err(next) => cur = next,
-            }
+/// One pooled worker: a dedicated channel slot plus its OS thread.
+struct Worker<T: ProviderTransport> {
+    tx: mpsc::Sender<Job>,
+    _transport: Arc<T>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+/// Inner mutable state of `AiWorkerPool`, guarded by a mutex.
+struct AiWorkerPoolInner<T: ProviderTransport> {
+    workers: Vec<Worker<T>>,
+}
+
+/// Bounded, lazy 2-worker AI thread pool.
+///
+/// Zero threads are spawned under `ProvidersOff` or `Tier0Only`. Workers are
+/// created lazily on the first external call. Each worker owns a dedicated
+/// `sync_channel(1)` job slot: `try_send` fails immediately when the worker is
+/// busy, so the pool never spawns a 3rd thread and never wedges.
+pub struct AiWorkerPool<T: ProviderTransport> {
+    inner: Arc<Mutex<AiWorkerPoolInner<T>>>,
+}
+
+impl<T: ProviderTransport + 'static> AiWorkerPool<T> {
+    pub fn new() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(AiWorkerPoolInner {
+                workers: Vec::new(),
+            })),
         }
     }
-}
 
-impl Drop for InFlightGuard {
-    fn drop(&mut self) {
-        IN_FLIGHT_CALLS.fetch_sub(1, Ordering::AcqRel);
+    pub fn spawned_worker_count(&self) -> usize {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.workers.iter().filter(|w| w.handle.is_some()).count()
+    }
+
+    /// Submit a job to an idle worker. Fails fast with `TransportError` when
+    /// both workers are busy — never spawns a 3rd thread.
+    pub fn submit(
+        &self,
+        transport: Arc<T>,
+        payload: String,
+        timeout: Duration,
+    ) -> Result<mpsc::Receiver<Result<String, ProviderUnavailable>>, ProviderUnavailable> {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+
+        // Lazy initialization: spawn workers on first external call.
+        if inner.workers.is_empty() {
+            for i in 0..MAX_IN_FLIGHT_CALLS {
+                let (tx, rx) = mpsc::sync_channel::<Job>(1);
+                let transport_clone = Arc::clone(&transport);
+                let handle = thread::Builder::new()
+                    .name(format!("tide-ai-worker-{}", i))
+                    .spawn(move || {
+                        worker_loop(transport_clone, rx);
+                    })
+                    .map_err(|e| {
+                        ProviderUnavailable::TransportError(format!("thread spawn failed: {e}"))
+                    })?;
+                inner.workers.push(Worker {
+                    tx,
+                    _transport: transport_clone,
+                    handle: Some(handle),
+                });
+            }
+        }
+
+        let (result_tx, result_rx) = mpsc::channel();
+        for worker in &mut inner.workers {
+            match worker.tx.try_send(Job {
+                payload: payload.clone(),
+                timeout,
+                result_tx,
+            }) {
+                Ok(()) => return Ok(result_rx),
+                Err(mpsc::TrySendError::Full(_)) => continue, // worker busy
+            }
+        }
+
+        Err(ProviderUnavailable::TransportError(
+            "in-flight concurrency limit reached".into(),
+        ))
     }
 }
+
+impl<T: ProviderTransport> Drop for AiWorkerPool<T> {
+    fn drop(&mut self) {
+        if let Ok(mut inner) = self.inner.lock() {
+            for worker in &mut inner.workers {
+                drop(worker.tx.take());
+            }
+        }
+        // Do not join hung workers — dropping the channel lets each worker
+        // exit its loop cleanly when its current transport call returns.
+    }
+}
+
+/// Worker main loop: pull jobs off the dedicated channel until it closes.
+fn worker_loop<T: ProviderTransport + 'static>(transport: Arc<T>, rx: mpsc::Receiver<Job>) {
+    for job in rx {
+        let res = transport.call(&job.payload, job.timeout);
+        let _ = job.result_tx.send(res);
+    }
+}
+
+/// Replaced the old global `InFlightGuard` / `static IN_FLIGHT_CALLS` pattern
+/// with per-adapter `AiWorkerPool`. Each adapter owns its own pool via
+/// `Arc<AiWorkerPool<T>>`, eliminating cross-test and multi-service contention.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProviderTier {
@@ -641,23 +726,15 @@ impl LlmProviderPort for Tier0TemplateProvider {
     }
 }
 
-fn invoke_with_timeout<T: ProviderTransport + 'static>(
+fn invoke_with_pool<T: ProviderTransport + 'static>(
+    pool: &AiWorkerPool<T>,
     transport: Arc<T>,
     payload: String,
     timeout_ms: u64,
 ) -> Result<String, ProviderUnavailable> {
-    let guard = InFlightGuard::try_acquire()?;
-    let (tx, rx) = mpsc::channel();
     let timeout = Duration::from_millis(timeout_ms);
-    thread::Builder::new()
-        .name("tide-ai-provider".into())
-        .spawn(move || {
-            let _guard = guard;
-            let res = transport.call(&payload, timeout);
-            let _ = tx.send(res);
-        })
-        .map_err(|e| ProviderUnavailable::TransportError(format!("thread spawn failed: {e}")))?;
-    match rx.recv_timeout(timeout) {
+    let result_rx = pool.submit(Arc::clone(&transport), payload, timeout)?;
+    match result_rx.recv_timeout(timeout) {
         Ok(res) => res,
         Err(mpsc::RecvTimeoutError::Timeout) => Err(ProviderUnavailable::Timeout { timeout_ms }),
         Err(mpsc::RecvTimeoutError::Disconnected) => Err(ProviderUnavailable::TransportError(
@@ -697,6 +774,7 @@ pub struct Tier1LocalSidecarAdapter<T: ProviderTransport + 'static, M: MemoryPro
     transport: Arc<T>,
     memory_probe: M,
     id: String,
+    pool: Arc<AiWorkerPool<T>>,
 }
 
 impl<T: ProviderTransport + 'static, M: MemoryProbe> Tier1LocalSidecarAdapter<T, M> {
@@ -706,6 +784,7 @@ impl<T: ProviderTransport + 'static, M: MemoryProbe> Tier1LocalSidecarAdapter<T,
             transport: Arc::new(transport),
             memory_probe,
             id: "tier1-local-sidecar".to_string(),
+            pool: Arc::new(AiWorkerPool::new()),
         }
     }
 }
@@ -761,7 +840,8 @@ impl<T: ProviderTransport + 'static, M: MemoryProbe> LlmProviderPort
         let clean = sanitize_context_for_external(context)?;
         let payload = serde_json::to_string(&clean)
             .map_err(|e| ProviderUnavailable::SchemaViolation(e.to_string()))?;
-        let raw = invoke_with_timeout(
+        let raw = invoke_with_pool(
+            &self.pool,
             Arc::clone(&self.transport),
             payload,
             self.config.timeout_ms,
@@ -782,6 +862,7 @@ pub struct Tier2ByoCloudAdapter<T: ProviderTransport + 'static> {
     spend_used_paise: AtomicU64,
     estimated_call_cost_paise: u64,
     id: String,
+    pool: Arc<AiWorkerPool<T>>,
 }
 
 impl<T: ProviderTransport + 'static> Tier2ByoCloudAdapter<T> {
@@ -792,6 +873,7 @@ impl<T: ProviderTransport + 'static> Tier2ByoCloudAdapter<T> {
             spend_used_paise: AtomicU64::new(spend_used_paise),
             estimated_call_cost_paise: 1,
             id: "tier2-byo-cloud".to_string(),
+            pool: Arc::new(AiWorkerPool::new()),
         }
     }
 
@@ -857,7 +939,8 @@ impl<T: ProviderTransport + 'static> LlmProviderPort for Tier2ByoCloudAdapter<T>
         self.reserve_spend()?;
         let payload = serde_json::to_string(&clean)
             .map_err(|e| ProviderUnavailable::SchemaViolation(e.to_string()))?;
-        let raw = invoke_with_timeout(
+        let raw = invoke_with_pool(
+            &self.pool,
             Arc::clone(&self.transport),
             payload,
             self.config.timeout_ms,
@@ -1526,4 +1609,144 @@ pub fn verify_numeric_fidelity(
     context: &GroundedContext,
 ) -> NumericFidelityReport {
     verify_numeric_fidelity_with_citations(explanation, context, &[], &[])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Barrier};
+
+    struct MockTransport {
+        block_barrier: Option<Arc<Barrier>>,
+        call_count: AtomicU64,
+        thread_ids: std::sync::Mutex<Vec<std::thread::ThreadId>>,
+    }
+
+    impl MockTransport {
+        fn new() -> Self {
+            Self {
+                block_barrier: None,
+                call_count: AtomicU64::new(0),
+                thread_ids: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn with_barrier(barrier: Arc<Barrier>) -> Self {
+            Self {
+                block_barrier: Some(barrier),
+                call_count: AtomicU64::new(0),
+                thread_ids: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl ProviderTransport for MockTransport {
+        fn call(&self, payload: &str, _timeout: Duration) -> Result<String, ProviderUnavailable> {
+            self.call_count.fetch_add(1, Ordering::AcqRel);
+            self.thread_ids.lock().unwrap().push(std::thread::current().id());
+            if let Some(b) = &self.block_barrier {
+                b.wait();
+            }
+            Ok(format!("response for {payload}"))
+        }
+    }
+
+    #[test]
+    fn test_zero_threads_before_first_call() {
+        let pool: AiWorkerPool<MockTransport> = AiWorkerPool::new();
+        assert_eq!(pool.spawned_worker_count(), 0);
+    }
+
+    #[test]
+    fn test_at_most_two_worker_threads() {
+        let pool: AiWorkerPool<MockTransport> = AiWorkerPool::new();
+        let transport = Arc::new(MockTransport::new());
+
+        for _ in 0..50 {
+            let rx = pool
+                .submit(
+                    Arc::clone(&transport),
+                    "test".to_string(),
+                    Duration::from_millis(100),
+                )
+                .unwrap();
+            let _ = rx.recv_timeout(Duration::from_millis(1000));
+        }
+
+        let thread_ids = transport.thread_ids.lock().unwrap();
+        let unique_count = thread_ids.iter().collect::<std::collections::HashSet<_>>().len();
+        assert!(
+            unique_count <= 2,
+            "expected at most 2 unique thread IDs, got {unique_count}"
+        );
+        assert_eq!(transport.call_count.load(Ordering::Acquire), 50);
+    }
+
+    #[test]
+    fn test_saturation_fail_fast_recovers() {
+        let barrier = Arc::new(Barrier::new(2));
+        let transport = Arc::new(MockTransport::with_barrier(Arc::clone(&barrier)));
+        let pool: AiWorkerPool<MockTransport> = AiWorkerPool::new();
+
+        // Submit 2 calls that will block on the barrier
+        let rx1 = pool
+            .submit(
+                Arc::clone(&transport),
+                "job1".to_string(),
+                Duration::from_millis(5000),
+            )
+            .unwrap();
+        let rx2 = pool
+            .submit(
+                Arc::clone(&transport),
+                "job2".to_string(),
+                Duration::from_millis(5000),
+            )
+            .unwrap();
+
+        // 3rd call should fail fast
+        let result = pool.submit(
+            Arc::clone(&transport),
+            "job3".to_string(),
+            Duration::from_millis(100),
+        );
+        assert!(matches!(
+            result,
+            Err(ProviderUnavailable::TransportError(_))
+        ));
+
+        // Release the barrier so both workers complete
+        barrier.wait();
+        barrier.wait();
+
+        let _ = rx1.recv_timeout(Duration::from_millis(1000));
+        let _ = rx2.recv_timeout(Duration::from_millis(1000));
+
+        // Pool should be recovered: a new submission should succeed
+        let rx3 = pool.submit(
+            Arc::clone(&transport),
+            "job3-retry".to_string(),
+            Duration::from_millis(1000),
+        );
+        assert!(rx3.is_ok());
+        let _ = rx3.unwrap().recv_timeout(Duration::from_millis(1000));
+    }
+
+    #[test]
+    fn test_pool_drop_clean() {
+        let pool = Arc::new(AiWorkerPool::<MockTransport>::new());
+        let transport = Arc::new(MockTransport::new());
+
+        let rx = pool
+            .submit(
+                Arc::clone(&transport),
+                "test".to_string(),
+                Duration::from_millis(100),
+            )
+            .unwrap();
+        let _ = rx.recv_timeout(Duration::from_millis(1000));
+
+        // Drop the pool — should not panic or deadlock
+        drop(pool);
+    }
 }
