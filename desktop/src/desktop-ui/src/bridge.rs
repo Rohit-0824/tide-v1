@@ -720,10 +720,10 @@ const REDACTED_EMERGENCY_ERROR: &str = "Emergency lock could not be confirmed";
 fn redact_operator_error(error: &hft_app::AppError) -> String {
     match error {
         hft_app::AppError::Auth(auth_err) => match auth_err {
-            hft_app::AuthError::Failed => "Authentication failed".into(),
-            hft_app::AuthError::AlreadyEnrolled => "Already enrolled".into(),
-            hft_app::AuthError::InvalidEnrollment => "Invalid enrollment".into(),
-            hft_app::AuthError::Unavailable => "Authentication unavailable".into(),
+            AuthError::Failed => "Authentication failed".into(),
+            AuthError::AlreadyEnrolled => "Already enrolled".into(),
+            AuthError::InvalidEnrollment => "Invalid enrollment".into(),
+            AuthError::Unavailable => "Authentication unavailable".into(),
         },
         hft_app::AppError::Io(_) => "I/O error".into(),
         hft_app::AppError::Journal(_) => "Journal error".into(),
@@ -912,7 +912,7 @@ mod tests {
     }
     #[test]
     fn redact_operator_error_auth_failed() {
-        let err = hft_app::AppError::Auth(hft_app::AuthError::Failed);
+        let err = hft_app::AppError::Auth(AuthError::Failed);
         assert_eq!(redact_operator_error(&err), "Authentication failed");
     }
 
