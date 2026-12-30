@@ -189,6 +189,8 @@ pub enum OmsError {
     RiskEngine(#[from] risk_engine::RiskError),
     #[error("arithmetic overflow")]
     Overflow,
+    #[error("fee model unverified")]
+    FeeModelUnverified,
     #[error("insufficient available funds for order {0}: required {1}, available {2}")]
     InsufficientAvailableFunds(u64, Money, Money),
     #[error("insufficient holdings for order {0} ({1}): required {2}, available {3}")]
@@ -1774,11 +1776,12 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
             }
             let reg = self.charge_rule_registry.as_ref().ok_or(OmsError::FeeModelUnverified)?;
             let ctx = self.fee_resolution_context.as_ref().ok_or(OmsError::FeeModelUnverified)?;
-            let model = reg.resolve_bound_fee_model(ctx, side).map_err(|_| OmsError::FeeModelUnverified)?;
-            let json = model.to_bounded_json().map_err(|_| OmsError::FeeModelUnverified)?;
-            let _ = json;
+            let mut order_ctx = ctx.clone();
+            order_ctx.side = side;
+            let model = reg.resolve_bound_fee_model(&order_ctx).map_err(|_| OmsError::FeeModelUnverified)?;
+            let _ = model.to_bounded_json().ok_or(OmsError::FeeModelUnverified)?;
             let required = if side == Side::Buy {
-                model.buy_reservation(price, qty).map_err(|_| OmsError::Overflow)?
+                model.buy_reservation(price, qty).ok_or(OmsError::Overflow)?
             } else {
                 Money::ZERO
             };
