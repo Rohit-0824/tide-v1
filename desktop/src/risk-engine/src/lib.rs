@@ -17,6 +17,7 @@ pub enum RejectionReason {
     ExceedsMaxExposure { current: Money, order: Money, max: Money },
     InsufficientFunds { required: Money, available: Money },
     InsufficientHoldings { required: Qty, available: Qty },
+    FeeModelUnverified,
     ExceedsDailyLossLimit { current_loss: Money, limit: Money },
     ExceedsMaxDrawdown { current_drawdown: Money, limit: Money },
     StaleMarketData { age_ms: u64, threshold_ms: u64 },
@@ -47,6 +48,7 @@ impl fmt::Display for RejectionReason {
             RejectionReason::InsufficientHoldings { required, available } => {
                 write!(f, "InsufficientHoldings: required={}, available={}", required.0, available.0)
             }
+            RejectionReason::FeeModelUnverified => write!(f, "FeeModelUnverified"),
             RejectionReason::ExceedsDailyLossLimit { current_loss, limit } => {
                 write!(f, "ExceedsDailyLossLimit: current_loss={}, limit={}", current_loss.0, limit.0)
             }

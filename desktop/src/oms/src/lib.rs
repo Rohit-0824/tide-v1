@@ -189,6 +189,8 @@ pub enum OmsError {
     RiskEngine(#[from] risk_engine::RiskError),
     #[error("arithmetic overflow")]
     Overflow,
+    #[error("fee model unverified")]
+    FeeModelUnverified,
     #[error("insufficient available funds for order {0}: required {1}, available {2}")]
     InsufficientAvailableFunds(u64, Money, Money),
     #[error("insufficient holdings for order {0} ({1}): required {2}, available {3}")]
@@ -216,6 +218,8 @@ pub struct Order {
     pub filled_qty: Qty,
     #[serde(default)]
     pub fee_policy: FeePolicyVersion,
+    #[serde(default)]
+    pub bound_fee_model: Option<core_types::fees::BoundFeeModel>,
     #[serde(skip)]
     executed_turnover: Money,
     pub state: OrderState,
@@ -250,6 +254,10 @@ impl Order {
     }
 
     fn preview_fee(&self, prior: FeeProgress, price: Price, qty: Qty) -> Result<(FeeProgress, FeeBreakdown), OmsError> {
+        if self.fee_policy == FeePolicyVersion::BoundRulesV1 {
+            let model = self.bound_fee_model.as_ref().ok_or(OmsError::FeeModelUnverified)?;
+            return model.preview_fill(self.side, prior, price, qty).ok_or(OmsError::Overflow);
+        }
         if self.fee_policy == FeePolicyVersion::LegacyShare20V1 {
             let executed_qty = Qty(prior.executed_qty.0.checked_add(qty.0).ok_or(OmsError::Overflow)?);
             let compatibility = ledger::fee_for_qty(qty).ok_or(OmsError::Overflow)?;
@@ -270,6 +278,10 @@ impl Order {
         let remaining_qty = Qty(self.qty.0.checked_sub(progress.executed_qty.0).ok_or(OmsError::Overflow)?);
         if remaining_qty == Qty::ZERO {
             return Ok(Money::ZERO);
+        }
+        if self.fee_policy == FeePolicyVersion::BoundRulesV1 {
+            let model = self.bound_fee_model.as_ref().ok_or(OmsError::FeeModelUnverified)?;
+            return model.remaining_buy_reservation(progress, self.price, remaining_qty).ok_or(OmsError::Overflow);
         }
         if self.fee_policy != FeePolicyVersion::LegacyShare20V1 {
             return self.fee_policy.remaining_buy_reservation(progress, self.price, remaining_qty).ok_or(OmsError::Overflow);
@@ -393,12 +405,20 @@ pub struct OrderManager {
     ledger: LedgerAccount,
     total_reserved: Money,
     validated_fee_policy: FeePolicyVersion,
+    charge_rule_registry: Option<core_types::fees::ChargeRuleRegistry>,
+    fee_resolution_context: Option<core_types::fees::FeeResolutionContext>,
     committed_cohorts: HashMap<(u64, u64), MatcherCohortRecord>,
     max_matcher_run_id: u64,
     recovery_blocked: bool,
     recovery_error: Option<String>,
     paper_capability: PaperExecutionCapability,
     intent_audits: VecDeque<OrderIntentAudit>,
+}
+
+pub struct ResolvedOrderFee {
+    pub fee_policy: FeePolicyVersion,
+    pub bound_fee_model: Option<core_types::fees::BoundFeeModel>,
+    pub required_buy_debit: Money,
 }
 
 fn inconsistent<T>(msg: String) -> Result<T, OmsError> {
@@ -478,6 +498,8 @@ impl OrderManager {
                 recovery_error: None,
                 paper_capability: PaperExecutionCapability::simulation_only(),
                 intent_audits: VecDeque::new(),
+                charge_rule_registry: None,
+                fee_resolution_context: None,
             }),
             Some(p) => {
                 let mut journal =
@@ -491,7 +513,7 @@ impl OrderManager {
                             return Err(OmsError::RecoveryInconsistent(format!("starting capital mismatch: persisted {}, requested {}; create an explicit new simulation account instead", acct.starting_capital, starting_capital.0)));
                         }
                         Self::recover_from_journal(journal, risk_config, session_id, sim_start_ns)
-                    }
+                    },
                     Ok(None) => {
                         journal
                             .record_account(&AccountRecord {
@@ -529,6 +551,8 @@ impl OrderManager {
                             recovery_error: None,
                             paper_capability: PaperExecutionCapability::simulation_only(),
                             intent_audits: VecDeque::new(),
+                charge_rule_registry: None,
+                fee_resolution_context: None,
                         };
                         if oms.journal.as_ref().expect("persistent account journal")
                             .load_emergency_lock().map_err(|error| OmsError::JournalError(error.to_string()))?
@@ -537,7 +561,7 @@ impl OrderManager {
                         }
                         oms.persist_risk_state()?;
                         Ok(oms)
-                    }
+                    },
                     Err(e) => Err(OmsError::RecoveryInconsistent(e.to_string())),
                 }
             }
@@ -647,6 +671,8 @@ impl OrderManager {
                     recovery_error: Some(e.to_string()),
                     paper_capability: PaperExecutionCapability::simulation_only(),
                     intent_audits: VecDeque::new(),
+                    charge_rule_registry: None,
+                    fee_resolution_context: None,
                 })
             }
         }
@@ -815,6 +841,7 @@ impl OrderManager {
                     qty: Qty(rec.qty),
                     filled_qty: Qty(rec.filled_qty),
                     fee_policy: rec.fee_policy,
+                    bound_fee_model: rec.bound_fee_model.clone(),
                     executed_turnover: Money::ZERO,
                     state,
                     reserved_capital: Money(rec.reserved_amount),
@@ -1233,6 +1260,8 @@ impl OrderManager {
             recovery_error: None,
             paper_capability: PaperExecutionCapability::simulation_only(),
             intent_audits: VecDeque::new(),
+            charge_rule_registry: None,
+            fee_resolution_context: None,
         })
     }
 
@@ -1746,6 +1775,42 @@ impl OrderManager {
     pub fn set_validated_fee_policy(&mut self, policy: FeePolicyVersion) {
         self.validated_fee_policy = policy;
     }
+    pub fn set_charge_rule_registry(&mut self, r: core_types::fees::ChargeRuleRegistry) {
+        self.charge_rule_registry = Some(r);
+    }
+    pub fn set_fee_resolution_context(&mut self, c: core_types::fees::FeeResolutionContext) {
+        self.fee_resolution_context = Some(c);
+    }
+
+pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, side: Side, price: Price, qty: Qty) -> Result<ResolvedOrderFee, OmsError> {
+    match requested_policy {
+        FeePolicyVersion::LegacyShare20V1 | FeePolicyVersion::NseCashIntradayEstimate2026V1 => {
+            let required = if side == Side::Buy {
+                requested_policy.buy_reservation(price, qty).ok_or(OmsError::Overflow)?
+            } else {
+                Money::ZERO
+            };
+            Ok(ResolvedOrderFee { fee_policy: requested_policy, bound_fee_model: None, required_buy_debit: required })
+        }
+        FeePolicyVersion::BoundRulesV1 => {
+            if qty.0 == 0 || price.0 <= 0 {
+                return Err(OmsError::FeeModelUnverified);
+            }
+            let reg = self.charge_rule_registry.as_ref().ok_or(OmsError::FeeModelUnverified)?;
+            let ctx = self.fee_resolution_context.as_ref().ok_or(OmsError::FeeModelUnverified)?;
+            let mut order_ctx = ctx.clone();
+            order_ctx.side = side;
+            let model = reg.resolve_bound_fee_model(&order_ctx).map_err(|_| OmsError::FeeModelUnverified)?;
+            let _ = model.to_bounded_json().ok_or(OmsError::FeeModelUnverified)?;
+            let required = if side == Side::Buy {
+                model.buy_reservation(price, qty).ok_or(OmsError::Overflow)?
+            } else {
+                Money::ZERO
+            };
+            Ok(ResolvedOrderFee { fee_policy: FeePolicyVersion::BoundRulesV1, bound_fee_model: Some(model), required_buy_debit: required })
+        }
+    }
+}
 
     /// Installs authoritative session evidence. Once set, the risk engine's
     /// session gate stays required for every admission path: risk-increasing
@@ -2118,6 +2183,7 @@ impl OrderManager {
             qty,
             filled_qty: Qty::ZERO,
             fee_policy: self.validated_fee_policy,
+            bound_fee_model: None,
             executed_turnover: Money::ZERO,
             state: OrderState::New,
             reserved_capital: Money::ZERO,
@@ -2293,6 +2359,7 @@ impl OrderManager {
             qty,
             filled_qty: Qty::ZERO,
             fee_policy: self.validated_fee_policy,
+            bound_fee_model: None,
             executed_turnover: Money::ZERO,
             state: OrderState::New,
             reserved_capital: Money::ZERO,
@@ -2508,6 +2575,7 @@ impl OrderManager {
             qty,
             filled_qty: Qty::ZERO,
             fee_policy: FeePolicyVersion::LegacyShare20V1,
+            bound_fee_model: None,
             executed_turnover: Money::ZERO,
             state: OrderState::New,
             reserved_capital: Money::ZERO,
@@ -2720,6 +2788,7 @@ impl OrderManager {
             qty,
             filled_qty: Qty::ZERO,
             fee_policy: FeePolicyVersion::LegacyShare20V1,
+            bound_fee_model: None,
             executed_turnover: Money::ZERO,
             state: OrderState::New,
             reserved_capital: Money::ZERO,
@@ -2852,6 +2921,7 @@ impl OrderManager {
             qty,
             filled_qty: Qty::ZERO,
             fee_policy: FeePolicyVersion::LegacyShare20V1,
+            bound_fee_model: None,
             executed_turnover: Money::ZERO,
             state: OrderState::Rejected,
             reserved_capital: Money::ZERO,
@@ -2895,7 +2965,7 @@ impl OrderManager {
             created_at_ns: i64_ns(o.created_at_ns),
             updated_at_ns: i64_ns(o.updated_at_ns),
             reduce_only: Some(o.reduce_only),
-            bound_fee_model: None,
+            bound_fee_model: o.bound_fee_model.clone(),
         }
     }
 
