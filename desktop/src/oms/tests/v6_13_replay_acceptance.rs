@@ -4,7 +4,11 @@
 //! `Market` + `Some(price)` rejection), late fills, and cohort causality /
 //! determinism / idempotency.
 
-use core_types::fees::FeePolicyVersion;
+use core_types::fees::{
+    AssessmentUnit, ChargeBasis, ChargeExchange, ChargeRuleRegistry, ChargeSegment, ChargeSideScope,
+    ExactRate, FeeEvidenceLabel, FeePolicyVersion, FeeResolutionContext, InstrumentClass,
+    RoundingMethod, VersionedChargeRule,
+};
 use core_types::market_rules::{
     admit_order_for_session, CasEligibility, ExchangeCalendar, IstTimeSeconds,
     OrderAdmissionDecision, OrderAdmissionRejection, RuleOrderType, TickRuleInput,
@@ -406,6 +410,68 @@ fn scenario_b_restart_recovery_authoritative_cancel_and_dup_cancel_idempotency()
     assert_inventory(&recovered, "RELIANCE", 85, 0, 85);
     assert_eq!(recovered.ledger().cash_balance, cash_after_cancel);
 
+    drop(recovered);
+    cleanup_db(&db);
+}
+
+#[test]
+fn bound_paper_fee_admission_reserves_and_recovers_immutable_model() {
+    let db = tmp_db("bound-fee-admission");
+    let start = Money(5_000_000);
+    let config = risk_config(start, 1310);
+    let mut oms = OrderManager::new_with_account(config.clone(), Some(db.clone()), 1310, 7010, start, 1).unwrap();
+    let trade_date = EffectiveDate::new(2026, 1, 1).unwrap();
+    let mut registry = ChargeRuleRegistry::new();
+    registry.register(VersionedChargeRule {
+        rule_id: "fixture-turnover-fee".into(), charge_type: "BROKERAGE".into(),
+        exchange: ChargeExchange::Nse, segment: ChargeSegment::EquityCash,
+        instrument_class: InstrumentClass::EquityIntraday, side: ChargeSideScope::BothSides,
+        effective_from: trade_date, effective_to: None, basis: ChargeBasis::TurnoverPaise,
+        exact_rate: ExactRate { numerator: 1, denominator: 1_000 }, exclusions: Vec::new(),
+        assessment_unit: AssessmentUnit::Order, rounding_quantum_paise: 1,
+        rounding_method: RoundingMethod::HalfUp, source: "synthetic-fee-admission-test".into(),
+        source_sha256: "a".repeat(64), verified: true,
+    });
+    let context = FeeResolutionContext {
+        exchange: ChargeExchange::Nse, segment: ChargeSegment::EquityCash,
+        instrument_class: InstrumentClass::EquityIntraday, side: Side::Buy, trade_date,
+        instrument_groups: Vec::new(), required_charge_types: vec!["BROKERAGE".into()],
+        source_sha256: "b".repeat(64), evidence_label: FeeEvidenceLabel::SyntheticTestOnly,
+    };
+    let expected_model = registry.resolve_bound_fee_model(&context).unwrap();
+    assert!(!expected_model.is_statutory_ready());
+    assert_eq!(expected_model.buy_reservation(Price(10_000), Qty(10)), Some(Money(100_100)));
+    oms.set_validated_fee_policy(FeePolicyVersion::BoundRulesV1);
+    oms.set_charge_rule_registry(registry);
+    oms.set_fee_resolution_context(context);
+    oms.set_session_status(SessionStatus::Open);
+    let (normalizer, bindings) = norm("TCS", 9_999, 10_001, 1_000);
+
+    let order_id = oms.submit_order_validated(
+        "bound-buy", "TCS".into(), Side::Buy, Price(10_000), Qty(10),
+        1_000_000_000, &normalizer, &bindings, 1_000,
+    ).expect("validated admission must resolve and bind the supplied charge model");
+    assert_eq!(oms.total_reserved(), Money(100_100));
+    assert_eq!(oms.get_order(order_id).unwrap().bound_fee_model.as_ref(), Some(&expected_model));
+
+    let fill = |quantity, cumulative, timestamp_ns| ExecutionEvent::Fill {
+        classification: EventClassification::SIMULATION_ONLY,
+        order_id, symbol: "TCS".into(), side: Side::Buy, price: Price(10_000),
+        qty: Qty(quantity), cumulative_qty: Qty(cumulative), timestamp_ns,
+    };
+    oms.process_simulation_events(&[fill(4, 4, 1_001_000_000)], 1_001_000_000).unwrap();
+    assert_eq!(oms.ledger().cash_balance, Money(4_959_960));
+    assert_eq!(oms.total_reserved(), Money(60_060));
+    drop(oms);
+
+    let mut recovered = OrderManager::recover(config, db.clone(), 1310, 7010, 1_002_000_000).unwrap();
+    assert!(!recovered.is_recovery_blocked());
+    assert_eq!(recovered.total_reserved(), Money(60_060));
+    assert_eq!(recovered.get_order(order_id).unwrap().bound_fee_model.as_ref(), Some(&expected_model));
+    recovered.process_simulation_events(&[fill(6, 10, 1_003_000_000)], 1_003_000_000).unwrap();
+    assert_eq!(recovered.ledger().cash_balance, Money(4_899_900));
+    assert_eq!(recovered.ledger().held_quantity("TCS"), Qty(10));
+    assert_eq!(recovered.total_reserved(), Money::ZERO);
     drop(recovered);
     cleanup_db(&db);
 }
