@@ -786,17 +786,21 @@ fn subscription_manager_mixed_mode_caps_enforced() {
     assert_eq!(mgr.mode_cap(UpstoxV3Mode::Full), 1500);
     assert_eq!(mgr.mode_cap(UpstoxV3Mode::OptionGreeks), 2000);
 
-    // Try change_mode with 2002 Ltpc solo -> fails with count 2001, limit 2000.
-    // First subscribe back to 2001 Ltpc to set up the scenario.
-    mgr.subscribe(&inst_id("NSE_EQ|INE_EXTRA_1"), UpstoxV3Mode::Ltpc, 10_001)
-        .expect("re-subscribe ltpc must pass");
-    assert_eq!(mgr.mode_count(UpstoxV3Mode::Ltpc), 2001);
-    // Subscribe 2 fresh Ltpc (so Ltpc == 2002, Full == 1), THEN call change_mode -> projects 2001 Ltpc + 2 Full -> fails
+    // Clear mixed mode FIRST so Ltpc returns to solo cap.
+    assert!(mgr.unsubscribe(&change_inst, UpstoxV3Mode::Full, 10_001));
+    assert_eq!(mgr.mode_count(UpstoxV3Mode::Full), 0);
+    assert_eq!(mgr.mode_cap(UpstoxV3Mode::Ltpc), 5000);
+
+    // Subscribe 2 fresh Ltpc solo (monotonic timestamps).
+    mgr.subscribe(&inst_id("NSE_EQ|INE_EXTRA_1"), UpstoxV3Mode::Ltpc, 10_002)
+        .expect("extra ltpc subscribe must pass");
     mgr.subscribe(&inst_id("NSE_EQ|INE_EXTRA_2"), UpstoxV3Mode::Ltpc, 10_003)
         .expect("extra ltpc subscribe must pass");
     assert_eq!(mgr.mode_count(UpstoxV3Mode::Ltpc), 2002);
+
+    // change_mode projects 2001 Ltpc + 1 Full -> fails.
     let err2 = mgr
-        .change_mode(&inst_id("NSE_EQ|INE_EXTRA_1"), UpstoxV3Mode::Full, 10_002)
+        .change_mode(&inst_id("NSE_EQ|INE_EXTRA_1"), UpstoxV3Mode::Full, 10_004)
         .expect_err("change_mode must fail: projected Ltpc exceeds mixed cap");
     assert!(matches!(
         err2,
@@ -806,17 +810,10 @@ fn subscription_manager_mixed_mode_caps_enforced() {
             limit: 2000,
         }
     ));
+
     // State unchanged.
     assert_eq!(mgr.mode_count(UpstoxV3Mode::Ltpc), 2002);
-    assert_eq!(mgr.mode_count(UpstoxV3Mode::Full), 1);
-
-    // Clear mixed mode: unsubscribe the Full subscription.
-    let unsub_result = mgr.unsubscribe(&change_inst, UpstoxV3Mode::Full, 20_001);
-    assert!(unsub_result, "unsubscribe must return true for existing subscription");
     assert_eq!(mgr.mode_count(UpstoxV3Mode::Full), 0);
-
-    // Now Ltpc should use solo cap again (dynamic mode_cap).
-    assert_eq!(mgr.mode_cap(UpstoxV3Mode::Ltpc), 5000);
 }
 
 #[test]
