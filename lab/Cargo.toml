@@ -6,4 +6,7 @@ publish = false
 default-run = "tide-lab"
 
 [profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
 overflow-checks = true
