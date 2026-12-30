@@ -2394,7 +2394,7 @@ mod tests {
             lots_for_symbol: std::slice::from_ref(&lot1),
             risk: None,
         }];
-        EventJournal::request_emergency_stop(&path).unwrap();
+        EventJournal::request_emergency_stop(&path.with_extension("sqlite")).unwrap();
         assert!(matches!(
             journal.record_matcher_cohort_and_fills(&cohort, &bundle),
             Err(JournalError::EmergencyLocked)
