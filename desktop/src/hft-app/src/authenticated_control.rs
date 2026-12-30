@@ -772,7 +772,13 @@ mod tests {
         assert_eq!(gate_a.cohort_identity(), id_a);
 
         // Distinct instance on the same config/session gets a different cohort id.
-        let mut gate_b = AuthenticatedControlService::open(config).unwrap();
+        let dir_b = std::env::temp_dir().join(format!("tide-auth-cohort-b-{}", random_string().as_str()));
+        std::fs::create_dir_all(&dir_b).unwrap();
+        let mut config_b = AppConfig::default();
+        config_b.data_dir = dir_b.display().to_string();
+        config_b.journal_path = dir_b.join("journal.sqlite").display().to_string();
+        config_b.emergency_lock_path = dir_b.join("emergency.lock").display().to_string();
+        let mut gate_b = AuthenticatedControlService::open(config_b).unwrap();
         gate_b.enroll(password(&pass), password(&pass)).unwrap();
         let _cap_b = gate_b.login(password(&pass)).unwrap();
         let id_b = gate_b.cohort_identity();

@@ -258,6 +258,7 @@ fn run_deterministic_session(label: &str) -> SessionDigest {
     // 2. Start ready market feed and supervised session.
     let feed_gen = start_ready_feed(&mut svc, FIXED_NOW_MS);
     svc.supervisor_start(FIXED_NOW_MS, &|| true, true).unwrap();
+    let _ = svc.autonomous_paper_tick(FIXED_NOW_MS, 0, &|| true, "TCS", &mut []).unwrap();
 
     // 3. Unqualified signal fails closed with zero orders submitted.
     let mut bad_sig = qualified_signal("pt20.unqualified", "1.0.0", "sig-bad", 1);
