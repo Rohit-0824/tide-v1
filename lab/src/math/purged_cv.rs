@@ -9,8 +9,9 @@
 
 use crate::math::MathError;
 
-/// A single observation interval [start_ms, end_ms] with a label availability
-/// timestamp. `start_ms <= end_ms` is required.
+/// A single inclusive observation interval with a label availability timestamp.
+/// Purging extends its end through `max(end_ms, label_available_ms)`.
+/// `start_ms <= end_ms` is required.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ObservationInterval {
     pub index: usize,
@@ -62,9 +63,10 @@ pub struct FoldRangeSummary {
     pub interval_count: usize,
 }
 
-/// Build one purged fold: train = intervals before test group minus purge,
-/// test = the test group, purged = intervals within purge_ms of test,
-/// embargoed = intervals within embargo_ms after test.
+/// Build one fold from the selected test positions. Purge any candidate whose
+/// effective interval touches a test interval padded by `purge_ms` on both
+/// sides. Embargo remaining candidates that start within `embargo_ms` after
+/// any test interval's effective end. The remaining candidates form training.
 pub fn build_purged_fold(
     intervals: &[ObservationInterval],
     test_group_indices: &[usize],
@@ -85,6 +87,7 @@ pub fn build_purged_fold(
     }
     let mut test_set: std::collections::HashSet<usize> =
         std::collections::HashSet::with_capacity(test_group_indices.len());
+    let mut unique_test_indices = Vec::with_capacity(test_group_indices.len());
     for &gi in test_group_indices {
         if gi >= intervals.len() {
             return Err(MathError::InvalidWindow {
@@ -92,7 +95,26 @@ pub fn build_purged_fold(
                 series_len: intervals.len(),
             });
         }
-        test_set.insert(gi);
+        if test_set.insert(gi) {
+            unique_test_indices.push(gi);
+        }
+    }
+
+    let mut test_bounds = Vec::with_capacity(unique_test_indices.len());
+    for gi in unique_test_indices {
+        let test = &intervals[gi];
+        let test_end = test.end_ms.max(test.label_available_ms);
+        let purge_start = test
+            .start_ms
+            .checked_sub(purge_ms)
+            .ok_or(MathError::NumericalOverflow)?;
+        let purge_end = test_end
+            .checked_add(purge_ms)
+            .ok_or(MathError::NumericalOverflow)?;
+        let embargo_end = test_end
+            .checked_add(embargo_ms)
+            .ok_or(MathError::NumericalOverflow)?;
+        test_bounds.push((purge_start, purge_end, test_end, embargo_end));
     }
 
     let mut train_indices = Vec::new();
@@ -105,28 +127,15 @@ pub fn build_purged_fold(
             test_indices.push(i);
             continue;
         }
-        // Purged: interval overlaps [test_start - purge_ms, test_end + purge_ms]
+        let iv_end = iv.end_ms.max(iv.label_available_ms);
         let mut is_purged = false;
         let mut is_embargoed = false;
-        for &gi in test_group_indices {
-            let test = &intervals[gi];
-            // Checked arithmetic to avoid i64 overflow.
-            let purge_lo = test.start_ms.checked_sub(purge_ms).ok_or(MathError::NumericalOverflow)?;
-            let purge_hi = test
-                .end_ms
-                .checked_add(purge_ms)
-                .ok_or(MathError::NumericalOverflow)?;
-            let iv_effective_end = iv.end_ms.max(iv.label_available_ms);
-            if iv.start_ms <= purge_hi && iv_effective_end >= purge_lo {
+        for &(purge_start, purge_end, test_end, embargo_end) in &test_bounds {
+            if iv.start_ms <= purge_end && iv_end >= purge_start {
                 is_purged = true;
+                break;
             }
-            // Embargoed: interval starts strictly after test end and within
-            // embargo_ms after it: (test.end_ms, test.end_ms + embargo_ms].
-            let embargo_hi = test
-                .end_ms
-                .checked_add(embargo_ms)
-                .ok_or(MathError::NumericalOverflow)?;
-            if iv.start_ms > test.end_ms && iv.start_ms <= embargo_hi {
+            if iv.start_ms > test_end && iv.start_ms <= embargo_end {
                 is_embargoed = true;
             }
         }
