@@ -84,6 +84,7 @@ pub struct ReplayView {
     /// Distinct per replay data source; never reused across disjoint sources.
     pub cohort_id: String,
     /// Monotonic cohort sequence bumped on every successfully applied cohort batch.
+    pub instance_nonce: String,
     pub cohort_seq: u64,
 }
 
@@ -95,6 +96,7 @@ pub(super) struct ActiveReplay {
     last_receive_ms: Option<u64>,
     frames_applied: u64,
     cohort_seq: u64,
+    instance_nonce: String,
     paper_matching_enabled: bool,
     gaps: u64,
     fault: Option<String>,
@@ -152,6 +154,7 @@ impl ActiveReplay {
             last_receive_ms: None,
             frames_applied: 0,
             cohort_seq: 0,
+            instance_nonce: crate::supervisor::generate_instance_nonce()?,
             paper_matching_enabled: false,
             gaps: 0,
             fault: None,
@@ -176,10 +179,12 @@ impl ActiveReplay {
             frames_applied: self.frames_applied,
             gaps: self.gaps,
             fault: self.fault.clone(),
-            cohort_id: format!(
-                "replay:{}:{}",
-                self.registration.stream_id, self.registration.instrument.instrument_id
-            ),
+            cohort_id: crate::supervisor::encode_cohort_id("replay", &[
+                &self.clock.run_id().to_string(),
+                &self.instance_nonce,
+                self.registration.stream_id.as_str(),
+                self.registration.instrument.instrument_id.as_str(),
+            ]),
             cohort_seq: self.cohort_seq,
         }
     }

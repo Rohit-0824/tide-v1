@@ -12,6 +12,7 @@ pub struct AuthenticatedControlService {
     auth: LocalAuth,
     service: ControlService,
     local_session: Option<(session_lock::SessionLockMonitor, SessionState, SessionSnapshot)>,
+    instance_nonce: String,
 }
 
 impl AuthenticatedControlService {
@@ -27,7 +28,8 @@ impl AuthenticatedControlService {
             .unwrap_or_else(|| Path::new("."));
         let auth = LocalAuth::open(journal_dir)?;
         let service = ControlService::open(config)?;
-        Ok(Self { auth, service, local_session: None })
+        let instance_nonce = crate::supervisor::generate_instance_nonce()?;
+        Ok(Self { auth, service, local_session: None, instance_nonce })
     }
 
     /// One-shot CLI sessions hold the observation taken before the credential
@@ -314,11 +316,10 @@ impl AuthenticatedControlService {
     /// per session scope; uses instance nonce + length-prefixed encoding to
     /// prevent collisions across restarts and `:`-joined IDs.
     pub fn cohort_identity(&self) -> String {
-        format!(
-            "auth:{}:{}",
-            self.service.session.session_id,
-            self.service.generation
-        )
+        crate::supervisor::encode_cohort_id("auth", &[
+            &self.service.session.session_id.to_string(),
+            &self.instance_nonce,
+        ])
     }
 }
 

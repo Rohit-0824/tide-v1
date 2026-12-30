@@ -62,10 +62,12 @@ mod replay_control;
 pub use replay_control::{ReplayCommand, ReplayRegistration, ReplayView};
 mod supervisor;
 pub use supervisor::{
-    AutonomousPaperTickReport, PaperObservation, PaperOrderIntent, PaperStrategyDecision,
-    PaperStrategyEvaluator, QualifiedPaperOrderIntent, RuntimeHealthConfig, RuntimeHealthGuard,
+    AutonomousPaperTickReport, BoundedAutonomousScheduler, CohortId, PaperObservation,
+    PaperOrderIntent, PaperStrategyDecision, PaperStrategyEvaluator, PreflightStopReason,
+    QualifiedPaperOrderIntent, RuntimeHealthConfig, RuntimeHealthGuard,
     RuntimeHealthState, StrategyAbstentionReason, StrategyIdentity, StrategySignal,
     StrategySignalMetadata, SupervisorDrainReport, SupervisorReadiness, SupervisorTickOutcome,
+    encode_cohort_id, generate_instance_nonce,
 };
 pub use market_data::replay::{ReplaySpeed, ReplayState};
 pub use market_data::SourceClass;
@@ -1619,6 +1621,7 @@ impl ControlService {
     pub fn open(config: AppConfig) -> Result<Self, AppError> {
         validate_config(&config)?;
         let session_id128 = config.risk.session_id;
+        let instance_nonce = supervisor::generate_instance_nonce()?;
         let (session_id64, account_id) =
             checked_identity_ids(session_id128).map_err(AppError::Config)?;
 
@@ -1677,7 +1680,10 @@ impl ControlService {
             last_heartbeat_ms: None,
             bounded_scheduler: supervisor::BoundedAutonomousScheduler::new(
                 RuntimeHealthConfig::default().max_queue_depth,
-                supervisor::CohortId(format!("session:{}", session_id128)),
+                supervisor::CohortId(supervisor::encode_cohort_id("session", &[
+                    &session_id128.to_string(),
+                    &instance_nonce,
+                ])),
             ),
         };
 

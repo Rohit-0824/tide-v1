@@ -229,6 +229,21 @@ fn validate_strategy_signal(signal: &StrategySignal) -> Result<(), AppError> {
             "strategy signal generated_at_ms must be non-zero".into(),
         ));
     }
+    if signal.metadata.feed_generation == 0 {
+        return Err(AppError::InvalidTransition(
+            "strategy signal feed_generation must be non-zero".into(),
+        ));
+    }
+    if signal.metadata.market_generation == 0 {
+        return Err(AppError::InvalidTransition(
+            "strategy signal market_generation must be non-zero".into(),
+        ));
+    }
+    if signal.metadata.tick_sequence == 0 {
+        return Err(AppError::InvalidTransition(
+            "strategy signal tick_sequence must be non-zero".into(),
+        ));
+    }
     Ok(())
 }
 
@@ -360,6 +375,7 @@ pub struct PaperObservation {
     pub feed_generation: u64,
     pub market_generation: u64,
     pub market_ready: bool,
+    pub tick_sequence: u64,
 }
 
 /// Explicit typed abstention reason emitted when a strategy evaluator cannot or
@@ -390,6 +406,24 @@ pub enum StrategyAbstentionReason {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) struct CohortId(pub String);
 
+/// Injective length-prefixed cohort ID encoding. Strictly injective across
+/// `:`, empty strings, and digit-only parts. Zero workstation paths.
+pub(crate) fn encode_cohort_id(namespace: &str, parts: &[&str]) -> String {
+    let mut result = format!("{}:{}", namespace.len(), namespace);
+    for part in parts {
+        result.push_str(&format!(":{}:{}", part.len(), part));
+    }
+    result
+}
+
+/// Generate a 128-bit lowercase hex nonce via OsRng.
+pub(crate) fn generate_instance_nonce() -> Result<String, AppError> {
+    use argon2::password_hash::rand_core::{OsRng, RngCore};
+    let mut bytes = [0u8; 16];
+    OsRng.fill_bytes(&mut bytes);
+    Ok(bytes.iter().map(|b| format!("{:02x}", b)).collect())
+}
+
 /// Typed reason a preflight check stopped an autonomous tick before any
 /// evaluator was advanced (CODEX-010). Fail-closed: every preflight stop
 /// carries an explicit, typed reason.
@@ -403,6 +437,7 @@ pub enum PreflightStopReason {
     StaleData,
     FeedNotReady,
     QueueBoundExceeded,
+    StaleCohort,
 }
 
 /// Actor-owned bounded autonomous scheduler. Enforces `max_queue_depth`
@@ -450,9 +485,8 @@ fn preflight_stop_reason_to_abstention(reason: &PreflightStopReason) -> Strategy
         PreflightStopReason::SessionNotRunning => StrategyAbstentionReason::SessionNotRunning,
         PreflightStopReason::StaleData => StrategyAbstentionReason::StaleData,
         PreflightStopReason::FeedNotReady => StrategyAbstentionReason::FeedNotReady,
-        PreflightStopReason::QueueBoundExceeded => StrategyAbstentionReason::Custom(
-            "scheduler queue bound exceeded".into(),
-        ),
+        PreflightStopReason::QueueBoundExceeded => StrategyAbstentionReason::QueueBoundExceeded,
+        PreflightStopReason::StaleCohort => StrategyAbstentionReason::StaleCohort,
     }
 }
 
