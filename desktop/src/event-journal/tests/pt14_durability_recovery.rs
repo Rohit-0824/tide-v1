@@ -304,14 +304,14 @@ fn tampered_bound_fee_model_json_is_rejected_on_load() {
             account_id: None,
         })
         .unwrap();
-        let mut conn = Connection::open(base.with_extension("sqlite")).unwrap();
+        let conn = Connection::open(base.with_extension("sqlite")).unwrap();
         conn.execute(
             "INSERT INTO orders (id, session_id, symbol, qty, price, status, classification, side, idempotency_key, filled_qty, reserved_amount, created_at_ns, updated_at_ns, reduce_only, fee_policy, bound_fee_model_json) VALUES (1, 10, 'X', 1, 100, 'New', 'SIMULATION_ONLY', 'Buy', NULL, 0, 100, 1, 1, 0, 2, '0000000000000000')",
             [],
         ).unwrap();
     }
     {
-        let j = EventJournal::open(&base).expect("reopen v8");
+        let mut j = EventJournal::open(&base).expect("reopen v8");
         assert!(j.load_orders().is_err(), "tampered bound_fee_model_json must be rejected");
     }
     let _ = std::fs::remove_dir_all(&dir);
