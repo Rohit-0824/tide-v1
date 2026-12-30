@@ -17,6 +17,7 @@ pub enum RejectionReason {
     ExceedsMaxExposure { current: Money, order: Money, max: Money },
     InsufficientFunds { required: Money, available: Money },
     InsufficientHoldings { required: Qty, available: Qty },
+    FeeModelUnverified,
     ExceedsDailyLossLimit { current_loss: Money, limit: Money },
     ExceedsMaxDrawdown { current_drawdown: Money, limit: Money },
     StaleMarketData { age_ms: u64, threshold_ms: u64 },
