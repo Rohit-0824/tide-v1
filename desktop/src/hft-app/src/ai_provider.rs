@@ -137,7 +137,6 @@ impl<T: ProviderTransport> Drop for AiWorkerPool<T> {
         let _ = self.inner.lock();
     }
 }
-}
 
 /// Worker main loop: pull jobs off the dedicated channel until it closes.
 fn worker_loop<T: ProviderTransport + 'static>(transport: Arc<T>, rx: mpsc::Receiver<Job>) {
