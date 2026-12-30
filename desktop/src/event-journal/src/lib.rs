@@ -346,15 +346,56 @@ impl EventJournal {
                      CHECK(extra_cost_qty >= 0 AND extra_cost_qty <= qty_remaining);",
                 )?;
             }
-            Self::add_column_if_missing(
-                &tx, "orders", "fee_policy",
-                "INTEGER NOT NULL DEFAULT 0 CHECK(fee_policy IN (0,1,2))",
-            )?;
             let bound_fee_model_exists: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('orders') WHERE name='bound_fee_model_json')",
                 [], |row| row.get(0))?;
             if !bound_fee_model_exists {
                 tx.execute_batch("ALTER TABLE orders ADD COLUMN bound_fee_model_json TEXT")?;
+            }
+            let fee_policy_check: Option<String> = tx
+                .query_row(
+                    "SELECT sql FROM sqlite_master WHERE type='table' AND name='orders'",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .ok();
+            let needs_fee_policy_check = fee_policy_check
+                .as_deref()
+                .map(|sql| !sql.contains("fee_policy IN (0,1,2)"))
+                .unwrap_or(true);
+            if needs_fee_policy_check {
+                tx.execute_batch(
+                    "CREATE TABLE orders_v8 (
+                        id INTEGER PRIMARY KEY,
+                        session_id INTEGER NOT NULL,
+                        symbol TEXT NOT NULL,
+                        qty INTEGER NOT NULL CHECK(qty >= 0),
+                        price INTEGER NOT NULL CHECK(price > 0),
+                        status TEXT NOT NULL,
+                        classification TEXT NOT NULL CHECK(classification='SIMULATION_ONLY'),
+                        side TEXT,
+                        idempotency_key TEXT,
+                        filled_qty INTEGER,
+                        reserved_amount INTEGER,
+                        created_at_ns INTEGER,
+                        updated_at_ns INTEGER,
+                        reduce_only INTEGER NOT NULL DEFAULT 0,
+                        fee_policy INTEGER NOT NULL DEFAULT 0 CHECK(fee_policy IN (0,1,2)),
+                        bound_fee_model_json TEXT,
+                        FOREIGN KEY(session_id) REFERENCES sessions(id),
+                        CHECK((fee_policy = 2 AND bound_fee_model_json IS NOT NULL)
+                            OR (fee_policy IN (0,1) AND bound_fee_model_json IS NULL))
+                    );
+                     INSERT INTO orders_v8 (id, session_id, symbol, qty, price, status, classification, side, idempotency_key, filled_qty, reserved_amount, created_at_ns, updated_at_ns, reduce_only, fee_policy, bound_fee_model_json)
+                     SELECT id, session_id, symbol, qty, price, status, classification, side, idempotency_key, filled_qty, reserved_amount, created_at_ns, updated_at_ns, COALESCE(reduce_only,0), COALESCE(fee_policy,0), bound_fee_model_json FROM orders;
+                     DROP TABLE orders;
+                     ALTER TABLE orders_v8 RENAME TO orders;
+                     CREATE INDEX IF NOT EXISTS idx_orders_session_id ON orders(session_id);",
+                )?;
+                let fk_rows: i64 = tx.query_row("PRAGMA foreign_key_check", [], |row| row.get::<_, i64>(0))?;
+                if fk_rows != 0 {
+                    return Err(JournalError::Constraint("orders v8 rebuild violated foreign keys".into()));
+                }
             }
             Self::add_column_if_missing(&tx, "fills", "fee_components", "TEXT")?;
             tx.execute_batch(
@@ -749,14 +790,19 @@ impl EventJournal {
                 let model = o.bound_fee_model.as_ref().ok_or_else(|| {
                     JournalError::Constraint("bound rules v1 requires a bound fee model".into())
                 })?;
-                let json = serde_json::to_string(model).map_err(|e| {
-                    JournalError::Constraint(format!("bound fee model serialization failed: {e}"))
+                model.validate().map_err(|reason| {
+                    JournalError::Constraint(format!(
+                        "bound fee model failed validation: {reason:?}"
+                    ))
+                })?;
+                let json = model.to_bounded_json().ok_or_else(|| {
+                    JournalError::Constraint("bound fee model exceeded 64 KiB or serialization failed".into())
                 })?;
                 (2, Some(json))
             }
         };
         tx.execute(
-            "INSERT INTO orders (id, session_id, symbol, qty, price, status, classification, side, idempotency_key, filled_qty, reserved_amount, created_at_ns, updated_at_ns, reduce_only, fee_policy, bound_fee_model_json) VALUES (?1,?2,?3,?4,?5,?6,'SIMULATION_ONLY',?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
+            "INSERT INTO orders (id, session_id, symbol, qty, price, status, classification, side, idempotency_key, filled_qty, reserved_amount, created_at_ns, updated_at_ns, reduce_only, fee_policy, bound_fee_model_json) VALUES (?1,?2,?3,?4,?5,?6,'SIMULATION_ONLY',?7,?8,?9,?10,?11,?12,?13,?14,?15)",
             params![sql_id(o.id)?, sql_id(o.session_id)?, o.symbol, o.qty, o.price, o.status, o.side, o.idempotency_key, o.filled_qty, o.reserved_amount, o.created_at_ns, o.updated_at_ns, i64::from(o.reduce_only.unwrap_or(false)), fee_policy, bound_fee_model_json],
         )?;
         if let Some(rec) = idem {
@@ -1289,11 +1335,29 @@ impl EventJournal {
             let bound_json: Option<String> = r.get::<_, Option<String>>(14)?;
             let bound_fee_model = match bound_json {
                 Some(json) => Some(
-                    serde_json::from_str(&json)
-                        .map_err(|e| rusqlite::Error::FromSqlConversionFailure(14, rusqlite::types::Type::Text, Box::new(e)))?,
+                    BoundFeeModel::from_bounded_json(&json).ok_or_else(|| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            14,
+                            rusqlite::types::Type::Text,
+                            Box::new(JournalError::Constraint(
+                                "bound fee model JSON checksum/validate failure".into(),
+                            )),
+                        )
+                    })?,
                 ),
                 None => None,
             };
+            let fee_policy = match r.get::<_, i64>(13)? {
+                0 => FeePolicyVersion::LegacyShare20V1,
+                1 => FeePolicyVersion::NseCashIntradayEstimate2026V1,
+                2 => FeePolicyVersion::BoundRulesV1,
+                version => return Err(rusqlite::Error::IntegralValueOutOfRange(13, version)),
+            };
+            if (fee_policy == FeePolicyVersion::BoundRulesV1 && bound_fee_model.is_none())
+                || (fee_policy != FeePolicyVersion::BoundRulesV1 && bound_fee_model.is_some())
+            {
+                return Err(rusqlite::Error::IntegralValueOutOfRange(14, 0));
+            }
             Ok(OrderRecord {
                 id: sql_id_from(r, 0)?,
                 session_id: sql_id_from(r, 1)?,
@@ -1308,12 +1372,7 @@ impl EventJournal {
                 created_at_ns: r.get::<_, Option<i64>>(10)?.unwrap_or(0),
                 updated_at_ns: r.get::<_, Option<i64>>(11)?.unwrap_or(0),
                 reduce_only: r.get::<_, Option<i64>>(12)?.map(|v| v != 0),
-                fee_policy: match r.get::<_, i64>(13)? {
-                    0 => FeePolicyVersion::LegacyShare20V1,
-                    1 => FeePolicyVersion::NseCashIntradayEstimate2026V1,
-                    2 => FeePolicyVersion::BoundRulesV1,
-                    version => return Err(rusqlite::Error::IntegralValueOutOfRange(13, version)),
-                },
+                fee_policy,
                 bound_fee_model,
             })
         })?;
