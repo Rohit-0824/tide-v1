@@ -179,7 +179,8 @@ impl HostResourceProbe {
         self.platform.sample()
     }
 
-    /// Returns free space on the volume backing `path`.
+    /// Returns free space available to the calling process on the volume
+    /// backing `path`.
     ///
     /// The path is canonicalized first. UNC and server-UNC paths are rejected
     /// before the probe because `GetDiskFreeSpaceExW` can block on them. A
