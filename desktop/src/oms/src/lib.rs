@@ -254,10 +254,6 @@ impl Order {
     }
 
     fn preview_fee(&self, prior: FeeProgress, price: Price, qty: Qty) -> Result<(FeeProgress, FeeBreakdown), OmsError> {
-        if self.fee_policy == FeePolicyVersion::BoundRulesV1 {
-            let model = self.bound_fee_model.as_ref().ok_or(OmsError::FeeModelUnverified)?;
-            return model.preview_fill(self.side, prior, price, qty).ok_or(OmsError::Overflow);
-        }
         if self.fee_policy == FeePolicyVersion::LegacyShare20V1 {
             let executed_qty = Qty(prior.executed_qty.0.checked_add(qty.0).ok_or(OmsError::Overflow)?);
             let compatibility = ledger::fee_for_qty(qty).ok_or(OmsError::Overflow)?;
@@ -267,6 +263,10 @@ impl Order {
         }
         if (self.side == Side::Buy && price > self.price) || (self.side == Side::Sell && price < self.price) {
             return Err(OmsError::IllegalStateTransition(self.order_id, self.state, "fill outside order limit".into()));
+        }
+        if self.fee_policy == FeePolicyVersion::BoundRulesV1 {
+            let model = self.bound_fee_model.as_ref().ok_or(OmsError::FeeModelUnverified)?;
+            return model.preview_fill(self.side, prior, price, qty).ok_or(OmsError::Overflow);
         }
         self.fee_policy.preview_fill(self.side, prior, price, qty).ok_or(OmsError::Overflow)
     }
@@ -739,6 +739,13 @@ impl OrderManager {
                 Some(s) => s,
                 None => return inconsistent(format!("order {} invalid side {:?}", rec.id, side_s)),
             };
+            match (rec.fee_policy, rec.bound_fee_model.as_ref()) {
+                (FeePolicyVersion::BoundRulesV1, Some(model)) if model.side == side => {}
+                (FeePolicyVersion::BoundRulesV1, _) | (_, Some(_)) => {
+                    return inconsistent(format!("order {} fee model does not match policy or side", rec.id));
+                }
+                (_, None) => {}
+            }
             let state = match OrderState::parse(&rec.status) {
                 Some(s) => s,
                 None => {
@@ -797,10 +804,14 @@ impl OrderManager {
                     }
                 }
                 (Side::Buy, OrderState::Unknown) => {
-                    let max_reservation = if rec.fee_policy == FeePolicyVersion::LegacyShare20V1 {
-                        full_reserved
-                    } else {
-                        i128::from(rec.fee_policy.buy_reservation(Price(rec.price), Qty(rec.qty)).ok_or(OmsError::Overflow)?.0)
+                    let max_reservation = match (&rec.bound_fee_model, rec.fee_policy) {
+                        (Some(model), _) => i128::from(model
+                            .buy_reservation(Price(rec.price), Qty(rec.qty))
+                            .ok_or(OmsError::Overflow)?.0),
+                        (None, FeePolicyVersion::LegacyShare20V1) => full_reserved,
+                        (None, policy) => i128::from(policy
+                            .buy_reservation(Price(rec.price), Qty(rec.qty))
+                            .ok_or(OmsError::Overflow)?.0),
                     };
                     if rec.reserved_amount as i128 > max_reservation {
                         return inconsistent(format!(
@@ -1782,35 +1793,45 @@ impl OrderManager {
         self.fee_resolution_context = Some(c);
     }
 
-pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, side: Side, price: Price, qty: Qty) -> Result<ResolvedOrderFee, OmsError> {
-    match requested_policy {
-        FeePolicyVersion::LegacyShare20V1 | FeePolicyVersion::NseCashIntradayEstimate2026V1 => {
-            let required = if side == Side::Buy {
+    pub fn resolve_and_bind_order_fee(
+        &self,
+        requested_policy: FeePolicyVersion,
+        side: Side,
+        price: Price,
+        qty: Qty,
+    ) -> Result<ResolvedOrderFee, OmsError> {
+        if requested_policy != FeePolicyVersion::BoundRulesV1 {
+            let required_buy_debit = if side == Side::Buy && qty.0 > 0 && price.0 > 0 {
                 requested_policy.buy_reservation(price, qty).ok_or(OmsError::Overflow)?
             } else {
                 Money::ZERO
             };
-            Ok(ResolvedOrderFee { fee_policy: requested_policy, bound_fee_model: None, required_buy_debit: required })
+            return Ok(ResolvedOrderFee { fee_policy: requested_policy, bound_fee_model: None, required_buy_debit });
         }
-        FeePolicyVersion::BoundRulesV1 => {
-            if qty.0 == 0 || price.0 <= 0 {
-                return Err(OmsError::FeeModelUnverified);
-            }
-            let reg = self.charge_rule_registry.as_ref().ok_or(OmsError::FeeModelUnverified)?;
-            let ctx = self.fee_resolution_context.as_ref().ok_or(OmsError::FeeModelUnverified)?;
-            let mut order_ctx = ctx.clone();
-            order_ctx.side = side;
-            let model = reg.resolve_bound_fee_model(&order_ctx).map_err(|_| OmsError::FeeModelUnverified)?;
-            let _ = model.to_bounded_json().ok_or(OmsError::FeeModelUnverified)?;
-            let required = if side == Side::Buy {
-                model.buy_reservation(price, qty).ok_or(OmsError::Overflow)?
-            } else {
-                Money::ZERO
-            };
-            Ok(ResolvedOrderFee { fee_policy: FeePolicyVersion::BoundRulesV1, bound_fee_model: Some(model), required_buy_debit: required })
+        if qty.0 <= 0 || price.0 <= 0 {
+            return Err(OmsError::FeeModelUnverified);
         }
+        let registry = self.charge_rule_registry.as_ref().ok_or(OmsError::FeeModelUnverified)?;
+        let mut context = self.fee_resolution_context.clone().ok_or(OmsError::FeeModelUnverified)?;
+        context.side = side;
+        let model = registry.resolve_bound_fee_model(&context).map_err(|_| OmsError::FeeModelUnverified)?;
+        if model.to_bounded_json().is_none() {
+            return Err(OmsError::FeeModelUnverified);
+        }
+        let required_buy_debit = if side == Side::Buy {
+            model.buy_reservation(price, qty).ok_or(OmsError::Overflow)?
+        } else {
+            let turnover = price.checked_mul_qty_money(qty).ok_or(OmsError::Overflow)?;
+            model.cumulative_fee(side, FeeProgress { executed_qty: qty, turnover })
+                .and_then(|fee| fee.total()).ok_or(OmsError::Overflow)?;
+            Money::ZERO
+        };
+        Ok(ResolvedOrderFee {
+            fee_policy: requested_policy,
+            bound_fee_model: Some(model),
+            required_buy_debit,
+        })
     }
-}
 
     /// Installs authoritative session evidence. Once set, the risk engine's
     /// session gate stays required for every admission path: risk-increasing
@@ -2066,6 +2087,15 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
             return Err(OmsError::SessionNotConfigured);
         }
 
+        // Reject new, unresolvable bound policies before changing marked risk
+        // state. A retry uses its durable order even after registry replacement.
+        let bound_fee = if self.validated_fee_policy == FeePolicyVersion::BoundRulesV1
+            && !self.idempotency_map.contains_key(idempotency_key)
+        {
+            Some(self.resolve_and_bind_order_fee(self.validated_fee_policy, side, price, qty)?)
+        } else {
+            None
+        };
         let outcome = self.observe_normalized_market(normalizer, bindings, risk_now_ms)?;
 
         let mut streams = bindings.iter().filter(|(_, instrument)| instrument == &symbol);
@@ -2105,13 +2135,12 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
         if order_value.0 < 0 {
             return Err(OmsError::Overflow);
         }
-        let order_id = self.allocate_order_id()?;
-
-        let required_buy = if side == Side::Buy && qty.0 > 0 && price.0 > 0 {
-            self.validated_fee_policy.buy_reservation(price, qty).ok_or(OmsError::Overflow)?
-        } else {
-            Money::ZERO
+        let fee = match bound_fee {
+            Some(fee) => fee,
+            None => self.resolve_and_bind_order_fee(self.validated_fee_policy, side, price, qty)?,
         };
+        let required_buy = fee.required_buy_debit;
+        let order_id = self.allocate_order_id()?;
         let available = self.available_funds().ok_or(OmsError::Overflow)?;
 
         if qty.0 > 0 && price.0 > 0 {
@@ -2130,6 +2159,7 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
                     price,
                     qty,
                     now_ns,
+                    Some(&fee),
                     decision,
                     OmsError::InsufficientAvailableFunds(order_id, required_buy, available),
                 ));
@@ -2151,6 +2181,7 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
                         price,
                         qty,
                         now_ns,
+                        Some(&fee),
                         decision,
                         OmsError::InsufficientHoldings(order_id, symbol.clone(), qty, sellable),
                     ));
@@ -2182,8 +2213,8 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
             price,
             qty,
             filled_qty: Qty::ZERO,
-            fee_policy: self.validated_fee_policy,
-            bound_fee_model: None,
+            fee_policy: fee.fee_policy,
+            bound_fee_model: fee.bound_fee_model,
             executed_turnover: Money::ZERO,
             state: OrderState::New,
             reserved_capital: Money::ZERO,
@@ -2201,16 +2232,17 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
             price,
             timestamp_ms: now_ns / 1_000_000,
         };
-        let decision = self.risk_engine.evaluate_order_with_pending_buys(
+        let decision = self.risk_engine.evaluate_order_with_pending_buys_and_debit(
             &intent,
             quote.as_ref(),
             &evidence,
             risk_now_ms,
-            self.validated_fee_policy,
+            order.fee_policy,
             Some(PendingBuyExposure {
                 for_instrument: pending_for_instrument,
                 total: self.total_reserved,
             }),
+            order.bound_fee_model.is_some().then_some(required_buy),
         );
 
         match decision {
@@ -2349,6 +2381,7 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
         if qty.0 > sellable.0 {
             return Err(OmsError::InsufficientHoldings(0, symbol.clone(), qty, sellable));
         }
+        let fee = self.resolve_and_bind_order_fee(self.validated_fee_policy, side, price, qty)?;
         let order_id = self.allocate_order_id()?;
         let mut order = Order {
             order_id,
@@ -2358,8 +2391,8 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
             price,
             qty,
             filled_qty: Qty::ZERO,
-            fee_policy: self.validated_fee_policy,
-            bound_fee_model: None,
+            fee_policy: fee.fee_policy,
+            bound_fee_model: fee.bound_fee_model,
             executed_turnover: Money::ZERO,
             state: OrderState::New,
             reserved_capital: Money::ZERO,
@@ -2538,6 +2571,7 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
                     price,
                     qty,
                     now_ns,
+                    None,
                     decision,
                     OmsError::InsufficientAvailableFunds(order_id, required_buy, available),
                 ));
@@ -2559,6 +2593,7 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
                         price,
                         qty,
                         now_ns,
+                        None,
                         decision,
                         OmsError::InsufficientHoldings(order_id, symbol.clone(), qty, sellable),
                     ));
@@ -2751,6 +2786,7 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
                     price,
                     qty,
                     now_ns,
+                    None,
                     decision,
                     OmsError::InsufficientAvailableFunds(order_id, required_buy, available),
                 ));
@@ -2772,6 +2808,7 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
                         price,
                         qty,
                         now_ns,
+                        None,
                         decision,
                         OmsError::InsufficientHoldings(order_id, symbol.clone(), qty, sellable),
                     ));
@@ -2909,6 +2946,7 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
         price: Price,
         qty: Qty,
         now_ns: u64,
+        fee: Option<&ResolvedOrderFee>,
         decision: RiskDecision,
         err: OmsError,
     ) -> OmsError {
@@ -2920,8 +2958,8 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
             price,
             qty,
             filled_qty: Qty::ZERO,
-            fee_policy: FeePolicyVersion::LegacyShare20V1,
-            bound_fee_model: None,
+            fee_policy: fee.map_or(FeePolicyVersion::LegacyShare20V1, |fee| fee.fee_policy),
+            bound_fee_model: fee.and_then(|fee| fee.bound_fee_model.clone()),
             executed_turnover: Money::ZERO,
             state: OrderState::Rejected,
             reserved_capital: Money::ZERO,

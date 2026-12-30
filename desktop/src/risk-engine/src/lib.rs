@@ -1152,7 +1152,26 @@ impl RiskEngine {
         fee_policy: FeePolicyVersion,
         pending: Option<PendingBuyExposure>,
     ) -> RiskDecision {
+        self.evaluate_order_with_pending_buys_and_debit(
+            intent, market_data, evidence, risk_now_ms, fee_policy, pending, None,
+        )
+    }
+
+    /// Serial OMS admission supplies the debit from the fee model it will persist.
+    /// The debit covers consideration and charges for buys and is zero for sells.
+    pub fn evaluate_order_with_pending_buys_and_debit(
+        &self,
+        intent: &OrderIntent,
+        market_data: Option<&MarketDataSnapshot>,
+        evidence: &ValidatedMtmEvidence,
+        risk_now_ms: u64,
+        fee_policy: FeePolicyVersion,
+        pending: Option<PendingBuyExposure>,
+        required_buy_debit: Option<Money>,
+    ) -> RiskDecision {
         let mut state = self.state.write().unwrap();
+        let bound_fees = fee_policy == FeePolicyVersion::BoundRulesV1;
+        let cache_allowed = pending.is_none() && !bound_fees;
 
         if state.emergency_locked {
             return RiskDecision::Rejected {
@@ -1168,7 +1187,7 @@ impl RiskEngine {
 
         // The OMS resolves durable duplicates before calling this path. A
         // decision cached before a failed journal write cannot authorize a retry.
-        if pending.is_none() {
+        if cache_allowed {
             if let Some(existing) = state.processed_idempotency_keys.get(&intent.idempotency_key) {
                 return existing.clone();
             }
@@ -1210,7 +1229,15 @@ impl RiskEngine {
             }
         };
 
-        let cache_allowed = pending.is_none();
+        let bound_debit = if bound_fees {
+            match (intent.side, required_buy_debit) {
+                (OrderSide::Buy, Some(debit)) if debit >= order_val => Some(debit),
+                (OrderSide::Sell, Some(Money::ZERO)) => Some(Money::ZERO),
+                _ => return RiskDecision::Rejected { reason: RejectionReason::FeeModelUnverified },
+            }
+        } else {
+            None
+        };
 
         if order_val.0 > self.config.max_order_size.0 {
             let decision = RiskDecision::Rejected {
@@ -1256,7 +1283,7 @@ impl RiskEngine {
                 return decision;
             }
         } else {
-            let required = match fee_policy.buy_reservation(intent.price, intent.quantity) {
+            let required = match bound_debit.or_else(|| fee_policy.buy_reservation(intent.price, intent.quantity)) {
                 Some(v) => v,
                 None => {
                     return RiskDecision::Rejected {
@@ -1277,7 +1304,7 @@ impl RiskEngine {
             let filled_exposure = position.map(|p| p.cost_basis).unwrap_or(Money::ZERO);
             let pending_for_symbol = pending.map_or(Money::ZERO, |value| value.for_instrument);
             let current_exposure = filled_exposure.checked_add(pending_for_symbol).unwrap_or(Money(i64::MAX));
-            if pending.is_some() {
+            if pending.is_some() || bound_fees {
                 order_exposure = required;
             }
             let new_exposure = match checked_money_add(current_exposure, order_exposure) {
@@ -1409,7 +1436,7 @@ impl RiskEngine {
             }
         }
 
-        if pending.is_none() {
+        if cache_allowed {
             state.processed_idempotency_keys.insert(intent.idempotency_key.clone(), RiskDecision::Approved);
             state.order_timestamps.push(risk_now_ms);
         }
