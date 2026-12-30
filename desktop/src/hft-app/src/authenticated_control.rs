@@ -763,7 +763,7 @@ mod tests {
         gate_a.enroll(password(&pass), password(&pass)).unwrap();
         let cap = gate_a.login(password(&pass)).unwrap();
         let id_a = gate_a.cohort_identity();
-        assert!(id_a.starts_with("5:auth:"), "cohort_identity must be length-prefixed: got {id_a}");
+        assert!(id_a.starts_with("4:auth:"), "cohort_identity must be length-prefixed: got {id_a}");
         assert!(!id_a.contains('/'));
         assert!(!id_a.contains('\\'));
 
@@ -774,7 +774,7 @@ mod tests {
         // Distinct instance on the same config/session gets a different cohort id.
         let mut gate_b = AuthenticatedControlService::open(config).unwrap();
         gate_b.enroll(password(&pass), password(&pass)).unwrap();
-        let cap_b = gate_b.login(password(&pass)).unwrap();
+        let _cap_b = gate_b.login(password(&pass)).unwrap();
         let id_b = gate_b.cohort_identity();
         assert_ne!(id_a, id_b, "distinct instances must have distinct cohort ids");
 

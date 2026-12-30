@@ -1922,7 +1922,7 @@ mod tests {
         let _warmup = svc.autonomous_paper_tick(100, 0, &|| true, "TCS", &mut []).unwrap();
 
         // Read live stamps instead of hardcoding (1,1,1).
-        let feed_gen = svc.generation();
+        let feed_gen = match svc.feed_status() { FeedStatus::BookReady { generation } => generation, _ => panic!("feed not ready") };
         let mkt_gen = svc.market_generation();
         let tick_seq = svc.scheduler_tick_sequence();
 
@@ -1967,7 +1967,7 @@ mod tests {
         let _warmup = svc.autonomous_paper_tick(100, 0, &|| true, "TCS", &mut []).unwrap();
 
         // Read live stamps instead of hardcoding (1,1,1).
-        let feed_gen = svc.generation();
+        let feed_gen = match svc.feed_status() { FeedStatus::BookReady { generation } => generation, _ => panic!("feed not ready") };
         let mkt_gen = svc.market_generation();
         let tick_seq = svc.scheduler_tick_sequence();
         let valid_sig = sample_signal("momentum.v1", "1.2.3", TEST_CANDIDATE_SHA, "sig-empty", feed_gen, mkt_gen, tick_seq, 120);
@@ -2140,7 +2140,10 @@ mod tests {
         assert!(svc.oms.orders_sorted().is_empty());
 
         // Past-stale generated_at_ms rejected: age_ms > signal_max_age_ms().
-        let stale = pt_signal("momentum.v1", "1.2.3", TEST_CANDIDATE_SHA, "past-stale", 1, 1, 1, 100);
+        // Refresh book at 10_000ms so feed is ready, then test stale timestamp.
+        let gen = match svc.feed_status() { FeedStatus::BookReady { generation } => generation, _ => panic!("feed not ready") };
+        bring_existing_generation_ready(&mut svc, gen, 10_000);
+        let stale = pt_signal("momentum.v1", "1.2.3", TEST_CANDIDATE_SHA, "past-stale", gen, svc.market_generation(), svc.scheduler_tick_sequence(), 100);
         assert!(svc.submit_qualified_strategy_signals(10_000, 0, &|| true, &[stale]).is_err());
         assert!(svc.oms.orders_sorted().is_empty());
 
@@ -2160,7 +2163,7 @@ mod tests {
         let sig = pt_signal("momentum.v1", "1.2.3", TEST_CANDIDATE_SHA, "sig-1", 1, 1, 1, 100);
         let mut eval = FixedSignalEvaluator {
             identity: sig.identity.clone(),
-            decision: Some(PaperStrategyDecision::Signal(sig.clone())),
+            decision: Some(PaperStrategyDecision::Abstain(StrategyAbstentionReason::WarmupIncomplete)),
             calls: 0,
         };
         let report = svc.autonomous_paper_tick(100, 0, &|| true, "TCS", &mut [&mut eval]).unwrap();
@@ -2180,7 +2183,7 @@ mod tests {
         svc.supervisor_resume(120, &|| true, true).unwrap();
 
         // Post-reconnect signal with live stamps (gen2, mkt_gen_2, tick_seq=2).
-        let feed_gen = svc.generation();
+        let feed_gen = gen2;
         let mkt_gen = svc.market_generation();
         let tick_seq = svc.scheduler_tick_sequence(); // == 1
 
