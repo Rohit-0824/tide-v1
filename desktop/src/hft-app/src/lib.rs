@@ -1677,7 +1677,7 @@ impl ControlService {
             last_heartbeat_ms: None,
             bounded_scheduler: supervisor::BoundedAutonomousScheduler::new(
                 RuntimeHealthConfig::default().max_queue_depth,
-                supervisor::CohortId("default".to_string()),
+                supervisor::CohortId(format!("session:{}", session_id128)),
             ),
         };
 

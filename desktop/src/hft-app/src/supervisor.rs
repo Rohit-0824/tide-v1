@@ -53,6 +53,12 @@ pub struct StrategySignalMetadata {
     pub reduce_only: bool,
     #[serde(default)]
     pub rationale: Option<String>,
+    #[serde(default)]
+    pub feed_generation: u64,
+    #[serde(default)]
+    pub market_generation: u64,
+    #[serde(default)]
+    pub tick_sequence: u64,
 }
 
 /// Read-only strategy signal input. Carries ZERO execution or broker authority;
@@ -216,6 +222,10 @@ fn validate_strategy_signal(signal: &StrategySignal) -> Result<(), AppError> {
     if signal.metadata.reduce_only && signal.side != Side::Sell {
         return Err(AppError::InvalidTransition(
             "reduce-only strategy signal must be a Sell exit".into(),
+        ));
+    if signal.metadata.generated_at_ms == 0 {
+        return Err(AppError::InvalidTransition(
+            "strategy signal generated_at_ms must be non-zero".into(),
         ));
     }
     Ok(())
@@ -383,7 +393,7 @@ pub(crate) struct CohortId(pub String);
 /// evaluator was advanced (CODEX-010). Fail-closed: every preflight stop
 /// carries an explicit, typed reason.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum PreflightStopReason {
+pub enum PreflightStopReason {
     Unauthorized,
     EmergencyLocked,
     ReauthRequired,
@@ -467,7 +477,7 @@ pub struct AutonomousPaperTickReport {
     pub evaluated_count: usize,
     pub signals_emitted: usize,
     pub abstentions: Vec<(String, StrategyAbstentionReason)>,
-    pub(crate) preflight_stop_reason: Option<PreflightStopReason>,
+    pub preflight_stop_reason: Option<PreflightStopReason>,
 }
 
 impl ControlService {
@@ -996,9 +1006,9 @@ impl ControlService {
         symbol: &str,
         evaluators: &mut [&mut dyn PaperStrategyEvaluator],
     ) -> Result<AutonomousPaperTickReport, AppError> {
-        self.bounded_scheduler.check_bound(evaluators.len()).map_err(|reason| {
+        self.bounded_scheduler.check_bound(evaluators.len()).map_err(|_reason| {
             AppError::InvalidTransition(format!(
-                "strategy evaluator count {} meets or exceeds max_queue_depth {}",
+                "strategy evaluator count {} meets or exceeds max_queue_depth {} (QueueBoundExceeded)",
                 evaluators.len(),
                 self.health_guard.config.max_queue_depth
             ))
@@ -1082,6 +1092,7 @@ impl ControlService {
                     abstentions,
                     preflight_stop_reason: Some(PreflightStopReason::FeedNotReady),
                 });
+        }
         };
 
         let Some(quote) = self.quote_for(symbol, now_ms) else {
@@ -1189,7 +1200,8 @@ impl ControlService {
                     }
                     // Reject signals with future or stale generated_at_ms.
                     if sig.metadata.generated_at_ms > now_ms
-                        || now_ms.saturating_sub(sig.metadata.generated_at_ms) > 60_000
+                        || now_ms.saturating_sub(sig.metadata.generated_at_ms)
+                            > self.config.risk.stale_data_threshold_ms.min(self.config.risk.max_mark_age_ms)
                     {
                         abstentions.push((
                             expected_id.strategy_id,
