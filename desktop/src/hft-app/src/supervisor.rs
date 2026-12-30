@@ -1027,6 +1027,11 @@ impl ControlService {
         if signals.is_empty() {
             return self.supervisor_tick(now_ms, jitter_ms, still_authorized, &[]);
         }
+        // Emergency lock has precedence over feed/status and batch validation:
+        // fail closed before any signal can be converted or submitted.
+        if self.emergency_locked() {
+            return self.supervisor_tick(now_ms, jitter_ms, still_authorized, &[]);
+        }
         if signals.len() >= self.health_guard.config.max_queue_depth {
             return Err(AppError::InvalidTransition(format!(
                 "strategy signal batch size {} meets or exceeds max_queue_depth {}",
@@ -2057,23 +2062,30 @@ mod tests {
         let cohort = svc.scheduler_cohort_id().to_string();
         let sched = &mut svc.bounded_scheduler;
         let tick0 = sched.current_tick();
-        // Regressed feed_generation.
-        let bad = CohortStamp { cohort_id: CohortId(cohort.clone()), feed_generation: 0, market_generation: 5, timestamp_ms: 100 };
-        assert!(matches!(sched.admit_tick(bad), Err(PreflightStopReason::StaleCohort)));
-        assert_eq!(sched.current_tick(), tick0);
-        // Regressed market_generation.
-        let bad = CohortStamp { cohort_id: CohortId(cohort.clone()), feed_generation: 5, market_generation: 0, timestamp_ms: 100 };
-        assert!(matches!(sched.admit_tick(bad), Err(PreflightStopReason::StaleCohort)));
-        assert_eq!(sched.current_tick(), tick0);
-        // Identical stamp (re-submit) rejected without incrementing.
+        // Seed a valid cohort first so stale/duplicate stamps are rejected against it.
         let good = CohortStamp { cohort_id: CohortId(cohort.clone()), feed_generation: 5, market_generation: 5, timestamp_ms: 100 };
-        assert!(matches!(sched.admit_tick(good.clone()), Ok(_)));
-        assert_eq!(sched.current_tick(), tick0 + 1);
+        assert!(sched.admit_tick(good.clone()).is_ok());
+        let seeded_tick = sched.current_tick();
+        assert_eq!(seeded_tick, tick0 + 1);
+        // Regressed feed_generation.
+        let bad = CohortStamp { cohort_id: CohortId(cohort.clone()), feed_generation: 4, market_generation: 5, timestamp_ms: 100 };
+        assert!(matches!(sched.admit_tick(bad), Err(PreflightStopReason::StaleCohort)));
+        assert_eq!(sched.current_tick(), seeded_tick);
+        // Regressed market_generation.
+        let bad = CohortStamp { cohort_id: CohortId(cohort.clone()), feed_generation: 5, market_generation: 4, timestamp_ms: 100 };
+        assert!(matches!(sched.admit_tick(bad), Err(PreflightStopReason::StaleCohort)));
+        assert_eq!(sched.current_tick(), seeded_tick);
+        // Regressed timestamp.
+        let bad = CohortStamp { cohort_id: CohortId(cohort.clone()), feed_generation: 5, market_generation: 5, timestamp_ms: 99 };
+        assert!(matches!(sched.admit_tick(bad), Err(PreflightStopReason::StaleCohort)));
+        assert_eq!(sched.current_tick(), seeded_tick);
+        // Identical stamp (re-submit) rejected without incrementing.
         assert!(matches!(sched.admit_tick(good), Err(PreflightStopReason::StaleCohort)));
-        assert_eq!(sched.current_tick(), tick0 + 1);
+        assert_eq!(sched.current_tick(), seeded_tick);
         // Wrong cohort id rejected.
         let wrong = CohortStamp { cohort_id: CohortId("wrong".into()), feed_generation: 6, market_generation: 6, timestamp_ms: 101 };
         assert!(matches!(sched.admit_tick(wrong), Err(PreflightStopReason::StaleCohort)));
+        assert_eq!(sched.current_tick(), seeded_tick);
         drop(svc);
         let _ = std::fs::remove_dir_all(dir);
     }
