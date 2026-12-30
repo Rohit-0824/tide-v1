@@ -20,7 +20,10 @@ use market_data::{
     SourceClass, SourceEvent, StreamId,
 };
 use oms::{OmsError, OrderManager, OrderState, ReplayCohortInput};
-use risk_engine::{MarketDataSnapshot, RiskConfig, SessionStatus};
+use risk_engine::{
+    MarketDataSnapshot, OrderIntent, OrderSide, PendingBuyExposure, RejectionReason, RiskConfig,
+    RiskDecision, RiskEngine, SessionStatus, ValidatedMtmEvidence,
+};
 use simulator::broker::{
     BrokerAuthContract, BrokerError, BrokerOrderRequest, BrokerOrderType, BrokerPort,
     MockBrokerServer, MockOrderBehavior,
@@ -442,11 +445,19 @@ fn bound_paper_fee_admission_reserves_and_recovers_immutable_model() {
     assert!(!expected_model.is_statutory_ready());
     assert_eq!(expected_model.buy_reservation(Price(10_000), Qty(10)), Some(Money(100_100)));
     oms.set_validated_fee_policy(FeePolicyVersion::BoundRulesV1);
-    oms.set_charge_rule_registry(registry);
-    oms.set_fee_resolution_context(context);
     oms.set_session_status(SessionStatus::Open);
     let (normalizer, bindings) = norm("TCS", 9_999, 10_001, 1_000);
 
+    assert!(matches!(oms.submit_order_validated(
+        "bound-buy", "TCS".into(), Side::Buy, Price(10_000), Qty(10),
+        1_000_000_000, &normalizer, &bindings, 1_000,
+    ), Err(OmsError::FeeModelUnverified)));
+    assert_eq!(oms.order_count(), 0);
+    assert_eq!(oms.total_reserved(), Money::ZERO);
+    assert_eq!(oms.ledger().cash_balance, start);
+
+    oms.set_charge_rule_registry(registry.clone());
+    oms.set_fee_resolution_context(context.clone());
     let order_id = oms.submit_order_validated(
         "bound-buy", "TCS".into(), Side::Buy, Price(10_000), Qty(10),
         1_000_000_000, &normalizer, &bindings, 1_000,
@@ -454,12 +465,31 @@ fn bound_paper_fee_admission_reserves_and_recovers_immutable_model() {
     assert_eq!(oms.total_reserved(), Money(100_100));
     assert_eq!(oms.get_order(order_id).unwrap().bound_fee_model.as_ref(), Some(&expected_model));
 
-    let fill = |quantity, cumulative, timestamp_ns| ExecutionEvent::Fill {
+    // A registry change applies to future admission, including after restart.
+    oms.set_charge_rule_registry(ChargeRuleRegistry::new());
+    let duplicate = oms.submit_order_validated(
+        "bound-buy", "TCS".into(), Side::Buy, Price(10_000), Qty(10),
+        1_000_000_000, &normalizer, &bindings, 1_000,
+    ).unwrap();
+    assert_eq!(duplicate, order_id);
+    assert!(matches!(oms.submit_order_validated(
+        "new-buy", "TCS".into(), Side::Buy, Price(10_000), Qty(1),
+        1_000_000_000, &normalizer, &bindings, 1_000,
+    ), Err(OmsError::FeeModelUnverified)));
+    assert_eq!(oms.order_count(), 1);
+
+    let fill = |price, quantity, cumulative, timestamp_ns| ExecutionEvent::Fill {
         classification: EventClassification::SIMULATION_ONLY,
-        order_id, symbol: "TCS".into(), side: Side::Buy, price: Price(10_000),
+        order_id, symbol: "TCS".into(), side: Side::Buy, price: Price(price),
         qty: Qty(quantity), cumulative_qty: Qty(cumulative), timestamp_ns,
     };
-    oms.process_simulation_events(&[fill(4, 4, 1_001_000_000)], 1_001_000_000).unwrap();
+    assert!(matches!(
+        oms.process_simulation_events(&[fill(10_001, 4, 4, 1_001_000_000)], 1_001_000_000),
+        Err(OmsError::IllegalStateTransition(id, _, detail)) if id == order_id && detail == "fill outside order limit"
+    ));
+    assert_eq!(oms.ledger().cash_balance, start);
+    assert_eq!(oms.total_reserved(), Money(100_100));
+    oms.process_simulation_events(&[fill(10_000, 4, 4, 1_001_000_000)], 1_001_000_000).unwrap();
     assert_eq!(oms.ledger().cash_balance, Money(4_959_960));
     assert_eq!(oms.total_reserved(), Money(60_060));
     drop(oms);
@@ -468,12 +498,102 @@ fn bound_paper_fee_admission_reserves_and_recovers_immutable_model() {
     assert!(!recovered.is_recovery_blocked());
     assert_eq!(recovered.total_reserved(), Money(60_060));
     assert_eq!(recovered.get_order(order_id).unwrap().bound_fee_model.as_ref(), Some(&expected_model));
-    recovered.process_simulation_events(&[fill(6, 10, 1_003_000_000)], 1_003_000_000).unwrap();
+    recovered.process_simulation_events(&[fill(10_000, 6, 10, 1_003_000_000)], 1_003_000_000).unwrap();
     assert_eq!(recovered.ledger().cash_balance, Money(4_899_900));
     assert_eq!(recovered.ledger().held_quantity("TCS"), Qty(10));
     assert_eq!(recovered.total_reserved(), Money::ZERO);
+
+    recovered.set_validated_fee_policy(FeePolicyVersion::BoundRulesV1);
+    recovered.set_charge_rule_registry(registry);
+    recovered.set_fee_resolution_context(context);
+    recovered.set_session_status(SessionStatus::Open);
+    let sale = recovered.submit_order_validated(
+        "bound-sell", "TCS".into(), Side::Sell, Price(10_000), Qty(2),
+        1_004_000_000, &normalizer, &bindings, 1_000,
+    ).unwrap();
+    let bound_sale = recovered.get_order(sale).unwrap();
+    assert_eq!(bound_sale.bound_fee_model.as_ref().unwrap().side, Side::Sell);
+    assert_eq!(bound_sale.reserved_capital, Money::ZERO);
+    recovered.process_simulation_events(&[ExecutionEvent::Fill {
+        classification: EventClassification::SIMULATION_ONLY,
+        order_id: sale, symbol: "TCS".into(), side: Side::Sell, price: Price(10_000),
+        qty: Qty(2), cumulative_qty: Qty(2), timestamp_ns: 1_005_000_000,
+    }], 1_005_000_000).unwrap();
+    assert_eq!(recovered.ledger().held_quantity("TCS"), Qty(8));
+    assert_eq!(recovered.ledger().cash_balance, Money(4_919_880));
+
+    recovered.engage_emergency_lock().unwrap();
+    let mark = MarketDataSnapshot {
+        instrument_id: "TCS".into(), bid: Price(9_999), ask: Price(10_001), timestamp_ms: 1_000,
+    };
+    let exit = recovered.submit_reduce_only_exit(
+        "bound-exit", "TCS".into(), Price(10_000), Qty(2), Some(&mark), 1_006_000_000, 1_000,
+    ).unwrap();
+    let order = recovered.get_order(exit).unwrap();
+    assert!(order.reduce_only);
+    assert_eq!(order.bound_fee_model.as_ref().unwrap().side, Side::Sell);
+    recovered.process_simulation_events(&[ExecutionEvent::Fill {
+        classification: EventClassification::SIMULATION_ONLY,
+        order_id: exit, symbol: "TCS".into(), side: Side::Sell, price: Price(10_000),
+        qty: Qty(2), cumulative_qty: Qty(2), timestamp_ns: 1_007_000_000,
+    }], 1_007_000_000).unwrap();
+    assert_eq!(recovered.ledger().held_quantity("TCS"), Qty(6));
+    assert_eq!(recovered.ledger().cash_balance, Money(4_939_860));
     drop(recovered);
     cleanup_db(&db);
+}
+
+#[test]
+fn bound_risk_admission_counts_the_full_debit_with_pending_buys() {
+    let capital = Money(5_000_000);
+    let mut config = risk_config(capital, 1311);
+    config.max_position_exposure = Money(100_199);
+    let risk = RiskEngine::new(config).unwrap();
+    risk.set_session_gate(true, SessionStatus::Open);
+    let intent = OrderIntent {
+        idempotency_key: "bound-risk-buy".into(), instrument_id: "TCS".into(),
+        side: OrderSide::Buy, quantity: Qty(10), price: Price(10_000), timestamp_ms: 1_000,
+    };
+    let mark = MarketDataSnapshot {
+        instrument_id: "TCS".into(), bid: Price(9_999), ask: Price(10_001), timestamp_ms: 1_000,
+    };
+    let evidence = ValidatedMtmEvidence::Complete { equity: capital };
+    let pending = PendingBuyExposure { for_instrument: Money(100), total: Money(100) };
+    let evaluate = |debit, pending| risk.evaluate_order_with_pending_buys_and_debit(
+        &intent, Some(&mark), &evidence, 1_000, FeePolicyVersion::BoundRulesV1,
+        Some(pending), debit,
+    );
+    for debit in [None, Some(Money(99_999))] {
+        assert!(matches!(evaluate(debit, pending), RiskDecision::Rejected {
+            reason: RejectionReason::FeeModelUnverified,
+        }));
+    }
+    let decision = evaluate(Some(Money(100_100)), pending);
+    assert!(matches!(decision, RiskDecision::Rejected {
+        reason: RejectionReason::ExceedsMaxExposure {
+            current: Money(100), order: Money(100_100), max: Money(100_199),
+        },
+    }));
+    let pending = PendingBuyExposure { for_instrument: Money(99), total: Money(99) };
+    assert!(matches!(evaluate(Some(Money(100_100)), pending), RiskDecision::Approved));
+}
+
+#[test]
+fn uncommitted_reduce_only_approval_does_not_mask_stale_quotes() {
+    let risk = RiskEngine::new(risk_config(Money(5_000_000), 1312)).unwrap();
+    risk.set_session_gate(true, SessionStatus::Open);
+    risk.apply_fill("TCS", OrderSide::Buy, Qty(10), Price(10_000)).unwrap();
+    risk.engage_emergency_lock();
+    let intent = OrderIntent {
+        idempotency_key: "uncommitted-exit".into(), instrument_id: "TCS".into(),
+        side: OrderSide::Sell, quantity: Qty(2), price: Price(10_000), timestamp_ms: 1_000,
+    };
+    let mark = MarketDataSnapshot {
+        instrument_id: "TCS".into(), bid: Price(9_999), ask: Price(10_001), timestamp_ms: 1_000,
+    };
+    assert!(risk.evaluate_reduce_only_exit_for_admission(&intent, Some(&mark), 1_000).is_approved());
+    assert!(matches!(risk.evaluate_reduce_only_exit_for_admission(&intent, Some(&mark), 7_000),
+        RiskDecision::Rejected { reason: RejectionReason::StaleMarketData { .. } }));
 }
 
 #[test]

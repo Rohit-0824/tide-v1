@@ -1466,6 +1466,26 @@ impl RiskEngine {
         market_data: Option<&MarketDataSnapshot>,
         risk_now_ms: u64,
     ) -> RiskDecision {
+        self.check_reduce_only_exit(intent, market_data, risk_now_ms, true)
+    }
+
+    /// The OMS records approval and rate usage after the order commits.
+    pub fn evaluate_reduce_only_exit_for_admission(
+        &self,
+        intent: &OrderIntent,
+        market_data: Option<&MarketDataSnapshot>,
+        risk_now_ms: u64,
+    ) -> RiskDecision {
+        self.check_reduce_only_exit(intent, market_data, risk_now_ms, false)
+    }
+
+    fn check_reduce_only_exit(
+        &self,
+        intent: &OrderIntent,
+        market_data: Option<&MarketDataSnapshot>,
+        risk_now_ms: u64,
+        cache_allowed: bool,
+    ) -> RiskDecision {
         let mut state = self.state.write().unwrap();
 
         if intent.side != OrderSide::Sell {
@@ -1483,8 +1503,10 @@ impl RiskEngine {
             };
         }
 
-        if let Some(existing) = state.processed_idempotency_keys.get(&intent.idempotency_key) {
-            return existing.clone();
+        if cache_allowed {
+            if let Some(existing) = state.processed_idempotency_keys.get(&intent.idempotency_key) {
+                return existing.clone();
+            }
         }
 
         if self.config.live_trading_enabled {
@@ -1513,7 +1535,7 @@ impl RiskEngine {
             let decision = RiskDecision::Rejected {
                 reason: RejectionReason::ExceedsMaxOrderSize { order: order_val, max: self.config.max_order_size },
             };
-            state.processed_idempotency_keys.insert(intent.idempotency_key.clone(), decision.clone());
+            Self::cache_decision_if_unmanaged(&mut state, cache_allowed, &intent.idempotency_key, &decision);
             return decision;
         }
 
@@ -1528,7 +1550,7 @@ impl RiskEngine {
                 let decision = RiskDecision::Rejected {
                     reason: RejectionReason::StaleMarketData { age_ms: age, threshold_ms: self.config.stale_data_threshold_ms },
                 };
-                state.processed_idempotency_keys.insert(intent.idempotency_key.clone(), decision.clone());
+                Self::cache_decision_if_unmanaged(&mut state, cache_allowed, &intent.idempotency_key, &decision);
                 return decision;
             }
             if md.bid.0 <= 0 || md.ask.0 <= 0 || md.ask.0 < md.bid.0 {
@@ -1542,9 +1564,14 @@ impl RiskEngine {
             };
         }
 
-        if let Some(reason) = self.rate_limit_reason(&mut state, risk_now_ms) {
+        let rate_reason = if cache_allowed {
+            self.rate_limit_reason(&mut state, risk_now_ms)
+        } else {
+            self.rate_limit_reason_readonly(&state, risk_now_ms)
+        };
+        if let Some(reason) = rate_reason {
             let decision = RiskDecision::Rejected { reason };
-            state.processed_idempotency_keys.insert(intent.idempotency_key.clone(), decision.clone());
+            Self::cache_decision_if_unmanaged(&mut state, cache_allowed, &intent.idempotency_key, &decision);
             return decision;
         }
 
@@ -1559,20 +1586,21 @@ impl RiskEngine {
                         detail: "reduce-only quantity overflow".to_string(),
                     },
                 };
-                state.processed_idempotency_keys.insert(intent.idempotency_key.clone(), decision.clone());
+                Self::cache_decision_if_unmanaged(&mut state, cache_allowed, &intent.idempotency_key, &decision);
                 return decision;
             }
         };
         if let Err(reason) = ExposureReductionGuard::validate_reduce_only(available_qty.0, delta) {
             let decision = RiskDecision::Rejected { reason };
-            state.processed_idempotency_keys.insert(intent.idempotency_key.clone(), decision.clone());
+            Self::cache_decision_if_unmanaged(&mut state, cache_allowed, &intent.idempotency_key, &decision);
             return decision;
         }
 
-        let decision = RiskDecision::Approved;
-        state.processed_idempotency_keys.insert(intent.idempotency_key.clone(), decision.clone());
-        state.order_timestamps.push(risk_now_ms);
-        decision
+        if cache_allowed {
+            state.processed_idempotency_keys.insert(intent.idempotency_key.clone(), RiskDecision::Approved);
+            state.order_timestamps.push(risk_now_ms);
+        }
+        RiskDecision::Approved
     }
 
     pub fn apply_fill(&self, instrument_id: &str, side: OrderSide, quantity: Qty, price: Price) -> Result<(), RiskError> {

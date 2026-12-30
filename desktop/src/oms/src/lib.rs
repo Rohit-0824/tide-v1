@@ -2409,7 +2409,7 @@ impl OrderManager {
             price,
             timestamp_ms: now_ns / 1_000_000,
         };
-        let decision = self.risk_engine.evaluate_reduce_only_exit(&intent, market_data, risk_now_ms);
+        let decision = self.risk_engine.evaluate_reduce_only_exit_for_admission(&intent, market_data, risk_now_ms);
         match decision {
             RiskDecision::Approved => {
                 self.idempotency_map.insert(idempotency_key.to_string(), order_id);
@@ -2442,6 +2442,7 @@ impl OrderManager {
                     o.state = OrderState::Accepted;
                     o.updated_at_ns = now_ns;
                 }
+                self.risk_engine.record_validated_admission(idempotency_key, risk_now_ms);
                 let audit_outcome = reconcile_intent_outcome(
                     true,
                     None,
