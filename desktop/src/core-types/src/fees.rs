@@ -22,6 +22,9 @@ pub enum FeePolicyVersion {
     /// No broker contract-note validation is claimed.
     #[serde(rename = "nse-cash-intraday-estimate-2026-12-v1")]
     NseCashIntradayEstimate2026V1,
+    /// Bound fee model: durable, verified charge rules with provenance.
+    #[serde(rename = "bound-rules-v1")]
+    BoundRulesV1,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -72,6 +75,25 @@ pub struct FeeProgress {
 }
 
 impl FeePolicyVersion {
+    /// Database code for this fee policy version.
+    pub fn db_code(self) -> i64 {
+        match self {
+            Self::LegacyShare20V1 => 0,
+            Self::NseCashIntradayEstimate2026V1 => 1,
+            Self::BoundRulesV1 => 2,
+        }
+    }
+
+    /// Parse a database code into a fee policy version.
+    pub fn from_db_code(code: i64) -> Option<Self> {
+        match code {
+            0 => Some(Self::LegacyShare20V1),
+            1 => Some(Self::NseCashIntradayEstimate2026V1),
+            2 => Some(Self::BoundRulesV1),
+            _ => None,
+        }
+    }
+
     /// Charge each component to the nearest paise, half up. The estimated
     /// brokerage cap is applied once to cumulative per-order turnover. GST is
     /// calculated on the unrounded taxable base; IPFT is included in the
@@ -89,6 +111,9 @@ impl FeePolicyVersion {
                 compatibility: simulated_fee_for_qty(progress.executed_qty)?,
                 ..Default::default()
             });
+        }
+        if self == Self::BoundRulesV1 {
+            return None;
         }
         let turnover = i128::from(progress.turnover.0);
         let brokerage = (turnover * 10_000).min(2_000 * RATE_SCALE);
@@ -122,6 +147,9 @@ impl FeePolicyVersion {
         price: Price,
         qty: Qty,
     ) -> Option<(FeeProgress, FeeBreakdown)> {
+        if self == Self::BoundRulesV1 {
+            return None;
+        }
         if qty.0 <= 0 || price.0 <= 0 {
             return None;
         }
@@ -140,6 +168,9 @@ impl FeePolicyVersion {
     /// Entire new buy order at its worst allowable price: reserve both
     /// consideration and the cumulative charge. Never subtract spread twice.
     pub fn buy_reservation(self, cap: Price, qty: Qty) -> Option<Money> {
+        if self == Self::BoundRulesV1 {
+            return None;
+        }
         if qty.0 <= 0 {
             return None;
         }
@@ -155,6 +186,9 @@ impl FeePolicyVersion {
         cap: Price,
         remaining_qty: Qty,
     ) -> Option<Money> {
+        if self == Self::BoundRulesV1 {
+            return None;
+        }
         if cap.0 <= 0 || remaining_qty.0 < 0 {
             return None;
         }
