@@ -48,6 +48,7 @@ impl fmt::Display for RejectionReason {
             RejectionReason::InsufficientHoldings { required, available } => {
                 write!(f, "InsufficientHoldings: required={}, available={}", required.0, available.0)
             }
+            RejectionReason::FeeModelUnverified => write!(f, "FeeModelUnverified"),
             RejectionReason::ExceedsDailyLossLimit { current_loss, limit } => {
                 write!(f, "ExceedsDailyLossLimit: current_loss={}, limit={}", current_loss.0, limit.0)
             }
