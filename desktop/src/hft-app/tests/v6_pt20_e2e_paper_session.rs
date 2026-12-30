@@ -224,6 +224,9 @@ fn qualified_signal(strategy_id: &str, version: &str, signal_id: &str, qty: i64)
             generated_at_ms: FIXED_NOW_MS,
             reduce_only: false,
             rationale: Some("pt20 deterministic signal".into()),
+            feed_generation: 0,
+            market_generation: 0,
+            tick_sequence: 0,
         },
         symbol: "TCS".into(),
         side: Side::Buy,
@@ -253,18 +256,25 @@ fn run_deterministic_session(label: &str) -> SessionDigest {
     assert!(!qual.mutates_oms_or_risk);
 
     // 2. Start ready market feed and supervised session.
-    start_ready_feed(&mut svc, FIXED_NOW_MS);
+    let feed_gen = start_ready_feed(&mut svc, FIXED_NOW_MS);
     svc.supervisor_start(FIXED_NOW_MS, &|| true, true).unwrap();
+    let _ = svc.autonomous_paper_tick(FIXED_NOW_MS, 0, &|| true, "TCS", &mut []).unwrap();
 
     // 3. Unqualified signal fails closed with zero orders submitted.
-    let bad_sig = qualified_signal("pt20.unqualified", "1.0.0", "sig-bad", 1);
+    let mut bad_sig = qualified_signal("pt20.unqualified", "1.0.0", "sig-bad", 1);
+    bad_sig.metadata.feed_generation = feed_gen;
+    bad_sig.metadata.market_generation = svc.market_generation();
+    bad_sig.metadata.tick_sequence = svc.scheduler_tick_sequence();
     assert!(svc
         .submit_qualified_strategy_signals(FIXED_NOW_MS + 10, 0, &|| true, &[bad_sig])
         .is_err());
     assert!(svc.order_manager().orders_sorted().is_empty());
 
     // 4. Qualified signal emits typed SIMULATION_ONLY intent through RiskEngine + OMS.
-    let ok_sig = qualified_signal("pt20.alpha", "1.0.0", "sig-ok-1", 2);
+    let mut ok_sig = qualified_signal("pt20.alpha", "1.0.0", "sig-ok-1", 2);
+    ok_sig.metadata.feed_generation = feed_gen;
+    ok_sig.metadata.market_generation = svc.market_generation();
+    ok_sig.metadata.tick_sequence = svc.scheduler_tick_sequence();
     let tick = svc
         .submit_qualified_strategy_signals(FIXED_NOW_MS + 20, 0, &|| true, &[ok_sig])
         .unwrap();
@@ -468,11 +478,17 @@ impl PaperStrategyEvaluator for TestEvaluator {
     fn evaluate(&mut self, obs: &PaperObservation) -> PaperStrategyDecision {
         self.calls += 1;
         assert_eq!(obs.symbol, "TCS");
-        self.decision
-            .clone()
-            .unwrap_or(PaperStrategyDecision::Abstain(
+        match self.decision.clone() {
+            Some(PaperStrategyDecision::Signal(mut sig)) => {
+                sig.metadata.feed_generation = obs.feed_generation;
+                sig.metadata.market_generation = obs.market_generation;
+                sig.metadata.tick_sequence = obs.tick_sequence;
+                PaperStrategyDecision::Signal(sig)
+            }
+            other => other.unwrap_or(PaperStrategyDecision::Abstain(
                 StrategyAbstentionReason::WarmupIncomplete,
-            ))
+            )),
+        }
     }
 }
 

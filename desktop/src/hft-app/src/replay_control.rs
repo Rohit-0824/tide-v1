@@ -80,6 +80,11 @@ pub struct ReplayView {
     pub frames_applied: u64,
     pub gaps: u64,
     pub fault: Option<String>,
+    /// Source-scoped cohort identity derived from `(stream_id, instrument_id)`.
+    /// Distinct per replay data source; never reused across disjoint sources.
+    pub cohort_id: String,
+    /// Monotonic cohort sequence bumped on every successfully applied cohort batch.
+    pub cohort_seq: u64,
 }
 
 pub(super) struct ActiveReplay {
@@ -90,6 +95,7 @@ pub(super) struct ActiveReplay {
     last_receive_ms: Option<u64>,
     frames_applied: u64,
     cohort_seq: u64,
+    instance_nonce: String,
     paper_matching_enabled: bool,
     gaps: u64,
     fault: Option<String>,
@@ -147,6 +153,7 @@ impl ActiveReplay {
             last_receive_ms: None,
             frames_applied: 0,
             cohort_seq: 0,
+            instance_nonce: crate::supervisor::generate_instance_nonce()?,
             paper_matching_enabled: false,
             gaps: 0,
             fault: None,
@@ -171,6 +178,13 @@ impl ActiveReplay {
             frames_applied: self.frames_applied,
             gaps: self.gaps,
             fault: self.fault.clone(),
+            cohort_id: crate::supervisor::encode_cohort_id("replay", &[
+                &self.clock.run_id().to_string(),
+                &self.instance_nonce,
+                self.registration.stream_id.as_str(),
+                self.registration.instrument.instrument_id.as_str(),
+            ]),
+            cohort_seq: self.cohort_seq,
         }
     }
 
@@ -492,6 +506,80 @@ mod tests {
         service.handle_command_now(ControlCommand::Replay(ReplayCommand::Rewind)).unwrap();
         let replayed = step(&mut service);
         assert_eq!((replayed.run_id, replayed.frames_applied, replayed.last_receive_ms), (2, 2, Some(100)));
+        drop(service);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn replay_cohort_id_is_collision_free_and_stable() {
+        let dir = std::env::temp_dir().join(format!("tide-replay-cohort-{}", generate_session_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let data = b"now_ms,source_ms,bid_p,ask_p,bid_qty,ask_qty\n100,90,100,101,5,5\n";
+        let tape = dir.join("tape.csv");
+        std::fs::write(&tape, data).unwrap();
+        let sha = format!("{:x}", Sha256::digest(data));
+        let config = AppConfig {
+            data_dir: dir.display().to_string(),
+            journal_path: dir.join("journal.sqlite").display().to_string(),
+            emergency_lock_path: dir.join("emergency.lock").display().to_string(),
+            ..AppConfig::default()
+        };
+        let manifest = dir.join("manifest.json");
+        std::fs::write(
+            &manifest,
+            serde_json::to_vec(&serde_json::json!({
+                "path": tape,
+                "expected_sha256": sha,
+                "stream_id": "fixture",
+                "instrument": {
+                    "instrument_id": "TCS",
+                    "source_class": "Synthetic",
+                    "tick_size_paise": 1,
+                    "lot_size_shares": 1,
+                    "lower_circuit_paise": null,
+                    "upper_circuit_paise": null,
+                    "valid_from_ms": 0,
+                    "valid_until_ms": null
+                },
+                "session": {
+                    "calendar_version": "synthetic-test-v1",
+                    "open_ms": 100,
+                    "entry_cutoff_ms": 500,
+                    "close_ms": 1000,
+                    "verified_open_session": true
+                },
+                "max_gap_ms": 600
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let mut service = ControlService::open(config.clone()).unwrap();
+        service.handle_command_now(ControlCommand::Replay(ReplayCommand::LoadManifest(manifest))).unwrap();
+        let step = |service: &mut ControlService| match
+            service.handle_command_now(ControlCommand::Replay(ReplayCommand::Step)).unwrap()
+        {
+            ControlResponse::Replay(Some(view)) => view,
+            _ => panic!("expected loaded replay"),
+        };
+        let first = step(&mut service);
+        // cohort_id must be length-prefixed, injective, and contain no path substring.
+        assert!(first.cohort_id.starts_with("6:replay:"));
+        assert_ne!(first.cohort_id, "");
+        assert!(!first.cohort_id.contains('/'));
+        assert!(!first.cohort_id.contains('\\'));
+        assert!(first.cohort_seq > 0);
+
+        // encode_cohort_id injectivity across ':' boundaries (replay namespace).
+        assert_ne!(
+            crate::supervisor::encode_cohort_id("replay", &["a:b", "c"]),
+            crate::supervisor::encode_cohort_id("replay", &["a", "b:c"])
+        );
+        assert_ne!(
+            crate::supervisor::encode_cohort_id("replay", &["ns", ""]),
+            crate::supervisor::encode_cohort_id("replay", &["ns"])
+        );
+
         drop(service);
         std::fs::remove_dir_all(dir).unwrap();
     }

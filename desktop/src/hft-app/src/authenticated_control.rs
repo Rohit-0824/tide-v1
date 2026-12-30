@@ -12,6 +12,7 @@ pub struct AuthenticatedControlService {
     auth: LocalAuth,
     service: ControlService,
     local_session: Option<(session_lock::SessionLockMonitor, SessionState, SessionSnapshot)>,
+    instance_nonce: String,
 }
 
 impl AuthenticatedControlService {
@@ -27,7 +28,8 @@ impl AuthenticatedControlService {
             .unwrap_or_else(|| Path::new("."));
         let auth = LocalAuth::open(journal_dir)?;
         let service = ControlService::open(config)?;
-        Ok(Self { auth, service, local_session: None })
+        let instance_nonce = crate::supervisor::generate_instance_nonce()?;
+        Ok(Self { auth, service, local_session: None, instance_nonce })
     }
 
     /// One-shot CLI sessions hold the observation taken before the credential
@@ -308,6 +310,16 @@ impl AuthenticatedControlService {
         self.auth.revoke();
         self.service.event_sink = None;
         self.suspend_entries()
+    }
+
+    /// Source-scoped cohort identity for this authenticated session. Distinct
+    /// per session scope; uses instance nonce + length-prefixed encoding to
+    /// prevent collisions across restarts and `:`-joined IDs.
+    pub fn cohort_identity(&self) -> String {
+        crate::supervisor::encode_cohort_id("auth", &[
+            &self.service.session.session_id.to_string(),
+            &self.instance_nonce,
+        ])
     }
 }
 
@@ -735,5 +747,56 @@ mod tests {
         ));
         drop(gate);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn authenticated_cohort_identity_is_distinct_and_stable() {
+        let dir = std::env::temp_dir().join(format!("tide-auth-cohort-{}", random_string().as_str()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut config = AppConfig::default();
+        config.data_dir = dir.display().to_string();
+        config.journal_path = dir.join("journal.sqlite").display().to_string();
+        config.emergency_lock_path = dir.join("emergency.lock").display().to_string();
+
+        let mut gate_a = AuthenticatedControlService::open(config.clone()).unwrap();
+        let pass = random_string();
+        gate_a.enroll(password(&pass), password(&pass)).unwrap();
+        let cap = gate_a.login(password(&pass)).unwrap();
+        let id_a = gate_a.cohort_identity();
+        assert!(id_a.starts_with("4:auth:"), "cohort_identity must be length-prefixed: got {id_a}");
+        assert!(!id_a.contains('/'));
+        assert!(!id_a.contains('\\'));
+
+        // Stable across push_activity.
+        let _ = gate_a.command(Some(&cap), ControlCommand::ReadAccountSnapshot);
+        assert_eq!(gate_a.cohort_identity(), id_a);
+
+        // Distinct instance on the same config/session gets a different cohort id.
+        let dir_b = std::env::temp_dir().join(format!("tide-auth-cohort-b-{}", random_string().as_str()));
+        std::fs::create_dir_all(&dir_b).unwrap();
+        let mut config_b = AppConfig::default();
+        config_b.data_dir = dir_b.display().to_string();
+        config_b.journal_path = dir_b.join("journal.sqlite").display().to_string();
+        config_b.emergency_lock_path = dir_b.join("emergency.lock").display().to_string();
+        let mut gate_b = AuthenticatedControlService::open(config_b).unwrap();
+        gate_b.enroll(password(&pass), password(&pass)).unwrap();
+        let _cap_b = gate_b.login(password(&pass)).unwrap();
+        let id_b = gate_b.cohort_identity();
+        assert_ne!(id_a, id_b, "distinct instances must have distinct cohort ids");
+
+        // encode_cohort_id injectivity across ':' boundaries (auth namespace).
+        assert_ne!(
+            crate::supervisor::encode_cohort_id("auth", &["a:b", "c"]),
+            crate::supervisor::encode_cohort_id("auth", &["a", "b:c"])
+        );
+        assert_ne!(
+            crate::supervisor::encode_cohort_id("auth", &["ns", ""]),
+            crate::supervisor::encode_cohort_id("auth", &["ns"])
+        );
+
+        drop(gate_a);
+        drop(gate_b);
+        std::fs::remove_dir_all(dir).unwrap();
+        std::fs::remove_dir_all(dir_b).unwrap();
     }
 }

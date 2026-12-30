@@ -63,9 +63,10 @@ pub use replay_control::{ReplayCommand, ReplayRegistration, ReplayView};
 mod supervisor;
 pub use supervisor::{
     AutonomousPaperTickReport, PaperObservation, PaperOrderIntent, PaperStrategyDecision,
-    PaperStrategyEvaluator, QualifiedPaperOrderIntent, RuntimeHealthConfig, RuntimeHealthGuard,
-    RuntimeHealthState, StrategyAbstentionReason, StrategyIdentity, StrategySignal,
-    StrategySignalMetadata, SupervisorDrainReport, SupervisorReadiness, SupervisorTickOutcome,
+    PaperStrategyEvaluator, PreflightStopReason, QualifiedPaperOrderIntent, RuntimeHealthConfig,
+    RuntimeHealthGuard, RuntimeHealthState, StrategyAbstentionReason, StrategyIdentity,
+    StrategySignal, StrategySignalMetadata, SupervisorDrainReport, SupervisorReadiness,
+    SupervisorTickOutcome,
 };
 pub use market_data::replay::{ReplaySpeed, ReplayState};
 pub use market_data::SourceClass;
@@ -1611,12 +1612,15 @@ pub struct ControlService {
     health_guard: RuntimeHealthGuard,
     last_monotonic_ms: Option<u64>,
     last_heartbeat_ms: Option<u64>,
+    /// Actor-owned bounded autonomous scheduler (persistent across ticks).
+    bounded_scheduler: supervisor::BoundedAutonomousScheduler,
 }
 
 impl ControlService {
     pub fn open(config: AppConfig) -> Result<Self, AppError> {
         validate_config(&config)?;
         let session_id128 = config.risk.session_id;
+        let instance_nonce = supervisor::generate_instance_nonce()?;
         let (session_id64, account_id) =
             checked_identity_ids(session_id128).map_err(AppError::Config)?;
 
@@ -1673,6 +1677,13 @@ impl ControlService {
             health_guard: RuntimeHealthGuard::new(RuntimeHealthConfig::default()),
             last_monotonic_ms: None,
             last_heartbeat_ms: None,
+            bounded_scheduler: supervisor::BoundedAutonomousScheduler::new(
+                RuntimeHealthConfig::default().max_queue_depth,
+                supervisor::CohortId(supervisor::encode_cohort_id("session", &[
+                    &session_id128.to_string(),
+                    &instance_nonce,
+                ])),
+            ),
         };
 
         svc.reconcile_emergency(current_timestamp_ms())?;

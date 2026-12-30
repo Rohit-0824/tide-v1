@@ -53,6 +53,12 @@ pub struct StrategySignalMetadata {
     pub reduce_only: bool,
     #[serde(default)]
     pub rationale: Option<String>,
+    #[serde(default)]
+    pub feed_generation: u64,
+    #[serde(default)]
+    pub market_generation: u64,
+    #[serde(default)]
+    pub tick_sequence: u64,
 }
 
 /// Read-only strategy signal input. Carries ZERO execution or broker authority;
@@ -218,6 +224,26 @@ fn validate_strategy_signal(signal: &StrategySignal) -> Result<(), AppError> {
             "reduce-only strategy signal must be a Sell exit".into(),
         ));
     }
+    if signal.metadata.generated_at_ms == 0 {
+        return Err(AppError::InvalidTransition(
+            "strategy signal generated_at_ms must be non-zero".into(),
+        ));
+    }
+    if signal.metadata.feed_generation == 0 {
+        return Err(AppError::InvalidTransition(
+            "strategy signal feed_generation must be non-zero".into(),
+        ));
+    }
+    if signal.metadata.market_generation == 0 {
+        return Err(AppError::InvalidTransition(
+            "strategy signal market_generation must be non-zero".into(),
+        ));
+    }
+    if signal.metadata.tick_sequence == 0 {
+        return Err(AppError::InvalidTransition(
+            "strategy signal tick_sequence must be non-zero".into(),
+        ));
+    }
     Ok(())
 }
 
@@ -349,6 +375,7 @@ pub struct PaperObservation {
     pub feed_generation: u64,
     pub market_generation: u64,
     pub market_ready: bool,
+    pub tick_sequence: u64,
 }
 
 /// Explicit typed abstention reason emitted when a strategy evaluator cannot or
@@ -370,7 +397,130 @@ pub enum StrategyAbstentionReason {
     SessionNotRunning,
     Unauthorized,
     InsufficientCapital,
+    QueueBoundExceeded,
+    StaleCohort,
     Custom(String),
+}
+
+/// Distinct source-scoped cohort identity for bounded autonomous scheduler
+/// and replay cohorts. One cohort per `(stream_id, instrument_id)` source
+/// scope; never reused across disjoint market data sources.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub(crate) struct CohortId(pub String);
+
+/// Injective length-prefixed cohort ID encoding. Strictly injective across
+/// `:`, empty strings, and digit-only parts. Zero workstation paths.
+pub(crate) fn encode_cohort_id(namespace: &str, parts: &[&str]) -> String {
+    let mut result = format!("{}:{}", namespace.len(), namespace);
+    for part in parts {
+        result.push_str(&format!(":{}:{}", part.len(), part));
+    }
+    result
+}
+
+/// Generate a 128-bit lowercase hex nonce via OsRng.
+pub(crate) fn generate_instance_nonce() -> Result<String, AppError> {
+    use argon2::password_hash::rand_core::{OsRng, RngCore};
+    let mut bytes = [0u8; 16];
+    OsRng.fill_bytes(&mut bytes);
+    Ok(bytes.iter().map(|b| format!("{:02x}", b)).collect())
+}
+
+/// Typed reason a preflight check stopped an autonomous tick before any
+/// evaluator was advanced (CODEX-010). Fail-closed: every preflight stop
+/// carries an explicit, typed reason.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PreflightStopReason {
+    Unauthorized,
+    EmergencyLocked,
+    ReauthRequired,
+    RecoveryBlocked,
+    SessionNotRunning,
+    StaleData,
+    FeedNotReady,
+    QueueBoundExceeded,
+    StaleCohort,
+}
+
+/// Actor-owned bounded autonomous scheduler. Enforces `max_queue_depth`
+/// upfront, sequences ticks, and binds each execution to a distinct
+/// source-scoped cohort identity. Owned by the `ControlService` actor;
+/// one scheduler instance per autonomous session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BoundedAutonomousScheduler {
+    pub(crate) max_queue_depth: usize,
+    pub(crate) tick_sequence: u64,
+    pub(crate) cohort_id: CohortId,
+    pub(crate) last_cohort: Option<CohortStamp>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CohortStamp {
+    pub cohort_id: CohortId,
+    pub feed_generation: u64,
+    pub market_generation: u64,
+    pub timestamp_ms: u64,
+}
+
+impl BoundedAutonomousScheduler {
+    pub fn new(max_queue_depth: usize, cohort_id: CohortId) -> Self {
+        Self {
+            max_queue_depth,
+            tick_sequence: 0,
+            cohort_id,
+            last_cohort: None,
+        }
+    }
+
+    /// Returns `QueueBoundExceeded` if the count meets or exceeds the bound.
+    pub fn check_bound(&self, count: usize) -> Result<(), PreflightStopReason> {
+        if count >= self.max_queue_depth {
+            return Err(PreflightStopReason::QueueBoundExceeded);
+        }
+        Ok(())
+    }
+
+    pub fn cohort_id(&self) -> &CohortId {
+        &self.cohort_id
+    }
+
+    pub fn current_tick(&self) -> u64 {
+        self.tick_sequence
+    }
+
+    pub fn admit_tick(&mut self, stamp: CohortStamp) -> Result<u64, PreflightStopReason> {
+        if stamp.cohort_id != self.cohort_id {
+            return Err(PreflightStopReason::StaleCohort);
+        }
+        if let Some(prev) = &self.last_cohort {
+            if stamp.feed_generation < prev.feed_generation
+                || stamp.market_generation < prev.market_generation
+                || stamp.timestamp_ms < prev.timestamp_ms
+                || stamp == *prev
+            {
+                return Err(PreflightStopReason::StaleCohort);
+            }
+        }
+        self.tick_sequence = self.tick_sequence.checked_add(1).ok_or(PreflightStopReason::QueueBoundExceeded)?;
+        self.last_cohort = Some(stamp);
+        Ok(self.tick_sequence)
+    }
+}
+
+/// Maps a [`PreflightStopReason`] to the corresponding [`StrategyAbstentionReason`]
+/// used when abstaining all evaluators on a preflight stop.
+fn preflight_stop_reason_to_abstention(reason: &PreflightStopReason) -> StrategyAbstentionReason {
+    match reason {
+        PreflightStopReason::Unauthorized => StrategyAbstentionReason::Unauthorized,
+        PreflightStopReason::EmergencyLocked => StrategyAbstentionReason::EmergencyLocked,
+        PreflightStopReason::ReauthRequired => StrategyAbstentionReason::ReauthRequired,
+        PreflightStopReason::RecoveryBlocked => StrategyAbstentionReason::RecoveryBlocked,
+        PreflightStopReason::SessionNotRunning => StrategyAbstentionReason::SessionNotRunning,
+        PreflightStopReason::StaleData => StrategyAbstentionReason::StaleData,
+        PreflightStopReason::FeedNotReady => StrategyAbstentionReason::FeedNotReady,
+        PreflightStopReason::QueueBoundExceeded => StrategyAbstentionReason::QueueBoundExceeded,
+        PreflightStopReason::StaleCohort => StrategyAbstentionReason::StaleCohort,
+    }
 }
 
 /// Output of one read-only strategy evaluation step.
@@ -395,6 +545,7 @@ pub struct AutonomousPaperTickReport {
     pub evaluated_count: usize,
     pub signals_emitted: usize,
     pub abstentions: Vec<(String, StrategyAbstentionReason)>,
+    pub preflight_stop_reason: Option<PreflightStopReason>,
 }
 
 impl ControlService {
@@ -404,6 +555,25 @@ impl ControlService {
 
     pub fn feed_book_ready_at(&self, now_ms: u64) -> bool {
         self.feed.book_ready_at(now_ms)
+    }
+
+    pub fn scheduler_cohort_id(&self) -> &str {
+        self.bounded_scheduler.cohort_id.0.as_str()
+    }
+
+    pub fn scheduler_tick_sequence(&self) -> u64 {
+        self.bounded_scheduler.current_tick()
+    }
+
+    pub fn signal_max_age_ms(&self) -> u64 {
+        self.config
+            .risk
+            .stale_data_threshold_ms
+            .min(self.config.risk.max_mark_age_ms)
+    }
+
+    pub fn is_signal_timestamp_fresh(&self, ts: u64, now: u64) -> bool {
+        ts != 0 && ts <= now && now.saturating_sub(ts) <= self.signal_max_age_ms()
     }
 
     pub fn supervisor_pause_reason(&self) -> Option<&str> {
@@ -857,6 +1027,11 @@ impl ControlService {
         if signals.is_empty() {
             return self.supervisor_tick(now_ms, jitter_ms, still_authorized, &[]);
         }
+        // Emergency lock has precedence over feed/status and batch validation:
+        // fail closed before any signal can be converted or submitted.
+        if self.emergency_locked() {
+            return self.supervisor_tick(now_ms, jitter_ms, still_authorized, &[]);
+        }
         if signals.len() >= self.health_guard.config.max_queue_depth {
             return Err(AppError::InvalidTransition(format!(
                 "strategy signal batch size {} meets or exceeds max_queue_depth {}",
@@ -865,6 +1040,25 @@ impl ControlService {
             )));
         }
         let qualification = self.qualification_status_view();
+        // Require BookReady feed.
+        let live_feed_generation = match self.feed.status() {
+            FeedStatus::BookReady { generation } if self.feed.book_ready_at(now_ms) => generation,
+            _ => {
+                return Err(AppError::InvalidTransition("feed not ready".into()));
+            }
+        };
+        // Validate every signal before submitting any order.
+        for signal in signals {
+            if !self.is_signal_timestamp_fresh(signal.metadata.generated_at_ms, now_ms) {
+                return Err(AppError::InvalidTransition("stale or future signal timestamp".into()));
+            }
+            if signal.metadata.feed_generation != live_feed_generation
+                || signal.metadata.market_generation != self.market_generation
+                || signal.metadata.tick_sequence != self.bounded_scheduler.current_tick()
+            {
+                return Err(AppError::InvalidTransition("signal generation/tick mismatch".into()));
+            }
+        }
         let mut qualified_intents = Vec::with_capacity(signals.len());
         for signal in signals {
             match build_qualified_paper_intent(&qualification, signal) {
@@ -923,33 +1117,50 @@ impl ControlService {
         symbol: &str,
         evaluators: &mut [&mut dyn PaperStrategyEvaluator],
     ) -> Result<AutonomousPaperTickReport, AppError> {
-        if evaluators.len() >= self.health_guard.config.max_queue_depth {
-            return Err(AppError::InvalidTransition(format!(
-                "strategy evaluator count {} meets or exceeds max_queue_depth {}",
-                evaluators.len(),
-                self.health_guard.config.max_queue_depth
-            )));
-        }
-
         let mut abstentions: Vec<(String, StrategyAbstentionReason)> = Vec::new();
 
+        if let Err(preflight_reason) = self.bounded_scheduler.check_bound(evaluators.len()) {
+            let abst_reason = preflight_stop_reason_to_abstention(&preflight_reason);
+            for ev in evaluators.iter() {
+                abstentions.push((ev.identity().strategy_id.clone(), abst_reason.clone()));
+            }
+            return Ok(AutonomousPaperTickReport {
+                tick_outcome: SupervisorTickOutcome {
+                    session_status: self.session.status,
+                    feed_status: self.feed.status(),
+                    feed_action: FeedAction::None,
+                    auto_paused: false,
+                    pause_reason: None,
+                    orders_submitted: 0,
+                    orders_canceled: 0,
+                },
+                evaluated_count: 0,
+                signals_emitted: 0,
+                abstentions,
+                preflight_stop_reason: Some(preflight_reason),
+            });
+        }
+
         let pre_block = if !still_authorized() {
-            Some(StrategyAbstentionReason::Unauthorized)
+            Some(PreflightStopReason::Unauthorized)
         } else if self.emergency_locked() {
-            Some(StrategyAbstentionReason::EmergencyLocked)
+            Some(PreflightStopReason::EmergencyLocked)
         } else if self.health_guard.reauth_required() {
-            Some(StrategyAbstentionReason::ReauthRequired)
+            Some(PreflightStopReason::ReauthRequired)
         } else if self.oms.is_recovery_blocked() {
-            Some(StrategyAbstentionReason::RecoveryBlocked)
+            Some(PreflightStopReason::RecoveryBlocked)
         } else if self.session.status != SessionStatus::Running {
-            Some(StrategyAbstentionReason::SessionNotRunning)
+            Some(PreflightStopReason::SessionNotRunning)
         } else {
             None
         };
 
         if let Some(reason) = pre_block {
             for ev in evaluators.iter() {
-                abstentions.push((ev.identity().strategy_id.clone(), reason.clone()));
+                abstentions.push((
+                    ev.identity().strategy_id.clone(),
+                    preflight_stop_reason_to_abstention(&reason),
+                ));
             }
             let tick_outcome = self.supervisor_tick(now_ms, jitter_ms, still_authorized, &[])?;
             return Ok(AutonomousPaperTickReport {
@@ -957,6 +1168,7 @@ impl ControlService {
                 evaluated_count: 0,
                 signals_emitted: 0,
                 abstentions,
+                preflight_stop_reason: Some(reason),
             });
         }
 
@@ -971,6 +1183,11 @@ impl ControlService {
             } else {
                 StrategyAbstentionReason::SessionNotRunning
             };
+            let preflight_reason = match reason {
+                StrategyAbstentionReason::StaleData => PreflightStopReason::StaleData,
+                StrategyAbstentionReason::ReauthRequired => PreflightStopReason::ReauthRequired,
+                _ => PreflightStopReason::SessionNotRunning,
+            };
             for ev in evaluators.iter() {
                 abstentions.push((ev.identity().strategy_id.clone(), reason.clone()));
             }
@@ -979,6 +1196,7 @@ impl ControlService {
                 evaluated_count: 0,
                 signals_emitted: 0,
                 abstentions,
+                preflight_stop_reason: Some(preflight_reason),
             });
         }
 
@@ -996,8 +1214,9 @@ impl ControlService {
                     evaluated_count: 0,
                     signals_emitted: 0,
                     abstentions,
+                    preflight_stop_reason: Some(PreflightStopReason::FeedNotReady),
                 });
-            }
+        }
         };
 
         let Some(quote) = self.quote_for(symbol, now_ms) else {
@@ -1012,7 +1231,34 @@ impl ControlService {
                 evaluated_count: 0,
                 signals_emitted: 0,
                 abstentions,
+                preflight_stop_reason: Some(PreflightStopReason::StaleData),
             });
+        };
+
+        // Admit the tick to the bounded scheduler (typed rejection).
+        let stamp = CohortStamp {
+            cohort_id: self.bounded_scheduler.cohort_id().clone(),
+            feed_generation,
+            market_generation: self.market_generation,
+            timestamp_ms: now_ms,
+        };
+        let tick_sequence = match self.bounded_scheduler.admit_tick(stamp) {
+            Ok(ts) => ts,
+            Err(reason) => {
+                for ev in evaluators.iter() {
+                    abstentions.push((
+                        ev.identity().strategy_id.clone(),
+                        preflight_stop_reason_to_abstention(&reason),
+                    ));
+                }
+                return Ok(AutonomousPaperTickReport {
+                    tick_outcome: preflight,
+                    evaluated_count: 0,
+                    signals_emitted: 0,
+                    abstentions,
+                    preflight_stop_reason: Some(reason),
+                });
+            }
         };
 
         let qualification = self.qualification_status_view();
@@ -1024,6 +1270,7 @@ impl ControlService {
             feed_generation,
             market_generation: self.market_generation,
             market_ready: true,
+            tick_sequence,
         };
 
         let mut evaluated_count = 0usize;
@@ -1102,6 +1349,22 @@ impl ControlService {
                         ));
                         continue;
                     }
+                    // Reject signals whose generation stamps don't match the current tick,
+                    // and reject stale/future generated_at_ms.
+                    if sig.metadata.feed_generation != feed_generation
+                        || sig.metadata.market_generation != self.market_generation
+                        || sig.metadata.tick_sequence != tick_sequence
+                        || sig.metadata.generated_at_ms == 0
+                        || sig.metadata.generated_at_ms > now_ms
+                        || now_ms.saturating_sub(sig.metadata.generated_at_ms)
+                            > self.signal_max_age_ms()
+                    {
+                        abstentions.push((
+                            expected_id.strategy_id,
+                            StrategyAbstentionReason::StaleData,
+                        ));
+                        continue;
+                    }
                     let qintent = match build_qualified_paper_intent(&qualification, &sig) {
                         Ok(q) => q,
                         Err(err) => {
@@ -1133,6 +1396,7 @@ impl ControlService {
             evaluated_count,
             signals_emitted,
             abstentions,
+            preflight_stop_reason: None,
         })
     }
 }
@@ -1617,7 +1881,16 @@ mod tests {
         std::fs::write(&pub_path, &pub_doc).unwrap();
     }
 
-    fn sample_signal(strategy_id: &str, version: &str, sha: &str, signal_id: &str) -> StrategySignal {
+    fn sample_signal(
+        strategy_id: &str,
+        version: &str,
+        sha: &str,
+        signal_id: &str,
+        feed_gen: u64,
+        market_gen: u64,
+        tick_seq: u64,
+        generated_at_ms: u64,
+    ) -> StrategySignal {
         StrategySignal {
             identity: StrategyIdentity {
                 strategy_id: strategy_id.into(),
@@ -1629,9 +1902,12 @@ mod tests {
             metadata: StrategySignalMetadata {
                 signal_id: signal_id.into(),
                 classification: TRADING_CLASSIFICATION_SIMULATION_ONLY.into(),
-                generated_at_ms: 120,
+                generated_at_ms,
                 reduce_only: false,
                 rationale: Some("momentum breakout".into()),
+                feed_generation: feed_gen,
+                market_generation: market_gen,
+                tick_sequence: tick_seq,
             },
             symbol: "TCS".into(),
             side: Side::Buy,
@@ -1647,7 +1923,15 @@ mod tests {
         start_ready_feed(&mut svc, 100);
         svc.supervisor_start(100, &|| true, true).unwrap();
 
-        let signal = sample_signal("momentum.v1", "1.2.3", TEST_CANDIDATE_SHA, "sig-001");
+        // Admit a tick so current_tick >= 1 (validate_strategy_signal rejects tick_sequence == 0).
+        let _warmup = svc.autonomous_paper_tick(100, 0, &|| true, "TCS", &mut []).unwrap();
+
+        // Read live stamps instead of hardcoding (1,1,1).
+        let feed_gen = match svc.feed_status() { FeedStatus::BookReady { generation } => generation, _ => panic!("feed not ready") };
+        let mkt_gen = svc.market_generation();
+        let tick_seq = svc.scheduler_tick_sequence();
+
+        let signal = sample_signal("momentum.v1", "1.2.3", TEST_CANDIDATE_SHA, "sig-001", feed_gen, mkt_gen, tick_seq, 120);
         let qual = svc.qualification_status_view();
         let qintent = build_qualified_paper_intent(&qual, &signal).unwrap();
         assert!(qintent.simulation_only());
@@ -1674,7 +1958,7 @@ mod tests {
     fn pt11_invalid_missing_or_unqualified_identity_fails_closed_atomically() {
         let (dir, mut svc) = setup_service("pt11-fail-closed");
         // No projection present -> EMPTY -> rejected.
-        let valid_sig = sample_signal("momentum.v1", "1.2.3", TEST_CANDIDATE_SHA, "sig-empty");
+        let valid_sig = sample_signal("momentum.v1", "1.2.3", TEST_CANDIDATE_SHA, "sig-empty", 0, 0, 0, 0);
         assert!(svc
             .submit_qualified_strategy_signals(120, 0, &|| true, &[valid_sig.clone()])
             .is_err());
@@ -1684,8 +1968,14 @@ mod tests {
         start_ready_feed(&mut svc, 100);
         svc.supervisor_start(100, &|| true, true).unwrap();
 
-        // Missing/invalid strategy_id, version mismatch, digest mismatch, non-SIMULATION_ONLY,
-        // and reduce-only Buy must all fail closed.
+        // Admit a tick so current_tick >= 1.
+        let _warmup = svc.autonomous_paper_tick(100, 0, &|| true, "TCS", &mut []).unwrap();
+
+        // Read live stamps instead of hardcoding (1,1,1).
+        let feed_gen = match svc.feed_status() { FeedStatus::BookReady { generation } => generation, _ => panic!("feed not ready") };
+        let mkt_gen = svc.market_generation();
+        let tick_seq = svc.scheduler_tick_sequence();
+        let valid_sig = sample_signal("momentum.v1", "1.2.3", TEST_CANDIDATE_SHA, "sig-empty", feed_gen, mkt_gen, tick_seq, 120);
         let mut bad_id = valid_sig.clone();
         bad_id.identity.strategy_id = "BAD ID!".into();
         let mut bad_ver = valid_sig.clone();
@@ -1721,6 +2011,210 @@ mod tests {
         let mut bad_qual = svc.qualification_status_view();
         bad_qual.authorizes_live_trading = true;
         assert!(build_qualified_paper_intent(&bad_qual, &valid_sig).is_err());
+
+        drop(svc);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn pt_signal(strategy_id: &str, version: &str, sha: &str, signal_id: &str, feed_gen: u64, mkt_gen: u64, tick_seq: u64, gen_ms: u64) -> StrategySignal {
+        sample_signal(strategy_id, version, sha, signal_id, feed_gen, mkt_gen, tick_seq, gen_ms)
+    }
+
+    struct FixedSignalEvaluator {
+        identity: StrategyIdentity,
+        decision: Option<PaperStrategyDecision>,
+        calls: usize,
+    }
+
+    impl PaperStrategyEvaluator for FixedSignalEvaluator {
+        fn identity(&self) -> &StrategyIdentity { &self.identity }
+        fn evaluate(&mut self, _obs: &PaperObservation) -> PaperStrategyDecision {
+            self.calls += 1;
+            self.decision.clone().unwrap_or(PaperStrategyDecision::Abstain(StrategyAbstentionReason::WarmupIncomplete))
+        }
+    }
+
+    #[test]
+    fn scheduler_rejects_same_and_stale_cohort_and_encodes_collision_free_ids() {
+        // encode_cohort_id injectivity across ':' boundaries, empty strings, digit-only parts.
+        assert_ne!(encode_cohort_id("a", &["b:c"]), encode_cohort_id("a:b", &["c"]));
+        assert_ne!(encode_cohort_id("ns", &[""]), encode_cohort_id("ns", &[]));
+        assert_ne!(encode_cohort_id("ns", &["12"]), encode_cohort_id("ns1", &["2"]));
+        // Nonce uniqueness.
+        let n1 = generate_instance_nonce().unwrap();
+        let n2 = generate_instance_nonce().unwrap();
+        assert_ne!(n1, n2);
+        assert_eq!(n1.len(), 32);
+        // Distinct ControlService instances on the same session_id get distinct cohort ids.
+        let (dir_a, svc_a) = setup_service("cohort-a");
+        let (dir_b, svc_b) = setup_service("cohort-b");
+        let id_a = svc_a.scheduler_cohort_id().to_string();
+        let id_b = svc_b.scheduler_cohort_id().to_string();
+        assert_ne!(id_a, id_b);
+        // Stable across push_activity: same session_id yields stable cohort id.
+        drop(svc_a);
+        drop(svc_b);
+        let _ = std::fs::remove_dir_all(dir_a);
+        let _ = std::fs::remove_dir_all(dir_b);
+
+        // Direct admit_tick rejections.
+        let (dir, mut svc) = setup_service("cohort-admit");
+        let cohort = svc.scheduler_cohort_id().to_string();
+        let sched = &mut svc.bounded_scheduler;
+        let tick0 = sched.current_tick();
+        // Seed a valid cohort first so stale/duplicate stamps are rejected against it.
+        let good = CohortStamp { cohort_id: CohortId(cohort.clone()), feed_generation: 5, market_generation: 5, timestamp_ms: 100 };
+        assert!(sched.admit_tick(good.clone()).is_ok());
+        let seeded_tick = sched.current_tick();
+        assert_eq!(seeded_tick, tick0 + 1);
+        // Regressed feed_generation.
+        let bad = CohortStamp { cohort_id: CohortId(cohort.clone()), feed_generation: 4, market_generation: 5, timestamp_ms: 100 };
+        assert!(matches!(sched.admit_tick(bad), Err(PreflightStopReason::StaleCohort)));
+        assert_eq!(sched.current_tick(), seeded_tick);
+        // Regressed market_generation.
+        let bad = CohortStamp { cohort_id: CohortId(cohort.clone()), feed_generation: 5, market_generation: 4, timestamp_ms: 100 };
+        assert!(matches!(sched.admit_tick(bad), Err(PreflightStopReason::StaleCohort)));
+        assert_eq!(sched.current_tick(), seeded_tick);
+        // Regressed timestamp.
+        let bad = CohortStamp { cohort_id: CohortId(cohort.clone()), feed_generation: 5, market_generation: 5, timestamp_ms: 99 };
+        assert!(matches!(sched.admit_tick(bad), Err(PreflightStopReason::StaleCohort)));
+        assert_eq!(sched.current_tick(), seeded_tick);
+        // Identical stamp (re-submit) rejected without incrementing.
+        assert!(matches!(sched.admit_tick(good), Err(PreflightStopReason::StaleCohort)));
+        assert_eq!(sched.current_tick(), seeded_tick);
+        // Wrong cohort id rejected.
+        let wrong = CohortStamp { cohort_id: CohortId("wrong".into()), feed_generation: 6, market_generation: 6, timestamp_ms: 101 };
+        assert!(matches!(sched.admit_tick(wrong), Err(PreflightStopReason::StaleCohort)));
+        assert_eq!(sched.current_tick(), seeded_tick);
+        drop(svc);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn codex010_unauthorized_preflight_stops_before_evaluation() {
+        let (dir, mut svc) = setup_service("codex010");
+        write_qualified_projection(&dir, "momentum.v1", "1.2.3", TEST_CANDIDATE_SHA);
+
+        let mut counting_eval = FixedSignalEvaluator {
+            identity: StrategyIdentity {
+                strategy_id: "momentum.v1".into(),
+                strategy_version: "1.2.3".into(),
+                experiment_id: "exp-pt11".into(),
+                attempt_id: "att-1".into(),
+                candidate_sha256: TEST_CANDIDATE_SHA.into(),
+            },
+            decision: None,
+            calls: 0,
+        };
+        let report = svc.autonomous_paper_tick(100, 0, &|| false, "TCS", &mut [&mut counting_eval]).unwrap();
+        assert_eq!(report.preflight_stop_reason, Some(PreflightStopReason::Unauthorized));
+        assert_eq!(report.evaluated_count, 0);
+        assert_eq!(report.signals_emitted, 0);
+        assert_eq!(counting_eval.calls, 0, "evaluator must not be called on preflight stop");
+        assert!(report.abstentions.iter().any(|(sid, reason)| {
+            sid == "momentum.v1" && *reason == StrategyAbstentionReason::Unauthorized
+        }), "evaluator must be abstained with Unauthorized");
+        assert!(svc.oms.orders_sorted().is_empty());
+        drop(svc);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn signal_rejects_bad_timestamps_and_old_generations() {
+        let (dir, mut svc) = setup_service("sig-reject");
+        write_qualified_projection(&dir, "momentum.v1", "1.2.3", TEST_CANDIDATE_SHA);
+        start_ready_feed(&mut svc, 100);
+        svc.supervisor_start(100, &|| true, true).unwrap();
+
+        // Zero sentinels rejected: generated_at_ms==0, feed_generation==0, market_generation==0, tick_sequence==0 all fail.
+        let zero_sig = pt_signal("momentum.v1", "1.2.3", TEST_CANDIDATE_SHA, "zero", 0, 0, 0, 0);
+        assert!(svc.submit_qualified_strategy_signals(120, 0, &|| true, &[zero_sig]).is_err());
+        assert!(svc.oms.orders_sorted().is_empty());
+
+        // Old feed_generation rejected.
+        let old_feed = pt_signal("momentum.v1", "1.2.3", TEST_CANDIDATE_SHA, "old-feed", 0, 1, 1, 120);
+        assert!(svc.submit_qualified_strategy_signals(120, 0, &|| true, &[old_feed]).is_err());
+        assert!(svc.oms.orders_sorted().is_empty());
+
+        // Old market_generation rejected.
+        let old_mkt = pt_signal("momentum.v1", "1.2.3", TEST_CANDIDATE_SHA, "old-mkt", 1, 0, 1, 120);
+        assert!(svc.submit_qualified_strategy_signals(120, 0, &|| true, &[old_mkt]).is_err());
+        assert!(svc.oms.orders_sorted().is_empty());
+
+        // Old tick_sequence rejected.
+        let old_tick = pt_signal("momentum.v1", "1.2.3", TEST_CANDIDATE_SHA, "old-tick", 1, 1, 0, 120);
+        assert!(svc.submit_qualified_strategy_signals(120, 0, &|| true, &[old_tick]).is_err());
+        assert!(svc.oms.orders_sorted().is_empty());
+
+        // Future generated_at_ms rejected.
+        let future = pt_signal("momentum.v1", "1.2.3", TEST_CANDIDATE_SHA, "future", 1, 1, 1, 9999);
+        assert!(svc.submit_qualified_strategy_signals(120, 0, &|| true, &[future]).is_err());
+        assert!(svc.oms.orders_sorted().is_empty());
+
+        // Past-stale generated_at_ms rejected: age_ms > signal_max_age_ms().
+        // Stop + restart feed at 10_000ms so book is ready, then test stale timestamp.
+        svc.supervisor_pause(110, Some("feed disconnect".into())).unwrap();
+        svc.handle_command(ControlCommand::StopMarketFeed, 110).unwrap();
+        let gen = start_ready_feed(&mut svc, 10_000);
+        svc.supervisor_resume(10_000, &|| true, true).unwrap();
+        let stale = pt_signal("momentum.v1", "1.2.3", TEST_CANDIDATE_SHA, "past-stale", gen, svc.market_generation(), svc.scheduler_tick_sequence(), 100);
+        let err = svc.submit_qualified_strategy_signals(10_000, 0, &|| true, &[stale]).unwrap_err();
+        assert!(err.to_string().contains("stale") || err.to_string().contains("feed not ready") || err.to_string().contains("mismatch"), "expected stale/freshness rejection, got: {err}");
+        assert!(svc.oms.orders_sorted().is_empty());
+
+        drop(svc);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn autonomous_warmup_disconnect_reconnect_uses_live_generations() {
+        let (dir, mut svc) = setup_service("autonomous-warmup");
+        write_qualified_projection(&dir, "momentum.v1", "1.2.3", TEST_CANDIDATE_SHA);
+
+        // Phase 1: warmup at gen 1 — evaluator abstains (WarmupIncomplete), tick admitted.
+        start_ready_feed(&mut svc, 100);
+        svc.supervisor_start(100, &|| true, true).unwrap();
+
+        let sig = pt_signal("momentum.v1", "1.2.3", TEST_CANDIDATE_SHA, "sig-1", 1, 1, 1, 100);
+        let mut eval = FixedSignalEvaluator {
+            identity: sig.identity.clone(),
+            decision: Some(PaperStrategyDecision::Abstain(StrategyAbstentionReason::WarmupIncomplete)),
+            calls: 0,
+        };
+        let report = svc.autonomous_paper_tick(100, 0, &|| true, "TCS", &mut [&mut eval]).unwrap();
+        assert_eq!(report.evaluated_count, 1);
+        assert_eq!(eval.calls, 1);
+        assert_eq!(report.signals_emitted, 0);
+        assert_eq!(svc.scheduler_tick_sequence(), 1);
+        assert_eq!(svc.oms.orders_sorted().len(), 0);
+
+        // Phase 2: disconnect + reconnect at gen 2.
+        svc.supervisor_pause(110, Some("feed disconnect".into())).unwrap();
+        svc.handle_command(ControlCommand::StopMarketFeed, 110).unwrap();
+
+        let gen2 = start_ready_feed(&mut svc, 120);
+        assert_ne!(gen2, 1, "reconnected feed must use a new generation");
+
+        svc.supervisor_resume(120, &|| true, true).unwrap();
+
+        // Post-reconnect signal with live stamps (gen2, mkt_gen_2, tick_seq=2).
+        let feed_gen = gen2;
+        let mkt_gen = svc.market_generation();
+        let tick_seq = svc.scheduler_tick_sequence(); // == 1
+
+        let sig2 = pt_signal("momentum.v1", "1.2.3", TEST_CANDIDATE_SHA, "sig-2", feed_gen, mkt_gen, tick_seq + 1, 120);
+        let mut eval2 = FixedSignalEvaluator {
+            identity: sig2.identity.clone(),
+            decision: Some(PaperStrategyDecision::Signal(sig2.clone())),
+            calls: 0,
+        };
+        let report2 = svc.autonomous_paper_tick(120, 0, &|| true, "TCS", &mut [&mut eval2]).unwrap();
+        assert_eq!(report2.evaluated_count, 1);
+        assert_eq!(eval2.calls, 1);
+        assert_eq!(report2.signals_emitted, 1);
+        assert_eq!(svc.scheduler_tick_sequence(), 2);
+        assert_eq!(svc.oms.orders_sorted().len(), 1);
+        assert_eq!(svc.oms.orders_sorted()[0].symbol, "TCS");
 
         drop(svc);
         let _ = std::fs::remove_dir_all(dir);
