@@ -119,6 +119,7 @@ impl<T: ProviderTransport + 'static> AiWorkerPool<T> {
             }) {
                 Ok(()) => return Ok(result_rx),
                 Err(mpsc::TrySendError::Full(_)) => continue, // worker busy
+                Err(mpsc::TrySendError::Disconnected(_)) => continue,
             }
         }
 
