@@ -14,5 +14,7 @@ members = [
 
 [profile.release]
 debug = 0
+lto = "thin"
+codegen-units = 1
 strip = "debuginfo"
 overflow-checks = true
