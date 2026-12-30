@@ -137,6 +137,7 @@ fn parse_intervals(s: &str) -> Result<Vec<tide_lab::math::purged_cv::Observation
         return Ok(Vec::new());
     }
     let mut out = Vec::new();
+    let mut previous_start = None;
     for (idx, part) in s.split('|').enumerate() {
         let f: Vec<&str> = part.split(',').collect();
         if f.len() != 3 {
@@ -145,6 +146,16 @@ fn parse_intervals(s: &str) -> Result<Vec<tide_lab::math::purged_cv::Observation
         let start = f[0].trim().parse::<i64>().map_err(|_| "bad start_ms")?;
         let end = f[1].trim().parse::<i64>().map_err(|_| "bad end_ms")?;
         let label = f[2].trim().parse::<i64>().map_err(|_| "bad label_available_ms")?;
+        if start > end {
+            return Err(format!("interval {idx} start_ms exceeds end_ms"));
+        }
+        if label < start {
+            return Err(format!("interval {idx} label_available_ms precedes start_ms"));
+        }
+        if previous_start.is_some_and(|previous| start <= previous) {
+            return Err(format!("interval {idx} start_ms is not strictly increasing"));
+        }
+        previous_start = Some(start);
         out.push(tide_lab::math::purged_cv::ObservationInterval::new(
             idx,
             start,
@@ -256,7 +267,7 @@ fn run_math_eval() -> Result<(), String> {
             continue;
         }
         let (cmd, payload) = trimmed
-            .split_once(' ')
+            .split_once(char::is_whitespace)
             .map_or((trimmed, ""), |(c, p)| (c, p));
         let out = match cmd {
             "ARITH_F64" => fmt_outcome_vec(math::arithmetic_returns(&parse_f64_list(payload)?)),
