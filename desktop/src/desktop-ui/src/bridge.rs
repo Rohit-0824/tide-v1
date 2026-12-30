@@ -480,7 +480,7 @@ fn call(
                 Ok(response) => map_response(id, response),
                 Err(error) => BridgeReply::Error {
                     id,
-                    message: error.to_string(),
+                    message: redact_operator_error(&error),
                 },
             }
         }
@@ -493,7 +493,7 @@ fn call(
         }
         Err(error) => BridgeReply::Error {
             id,
-            message: error.to_string(),
+            message: redact_operator_error(&error),
         },
         Ok(_) => BridgeReply::Error {
             id,
@@ -710,12 +710,29 @@ fn map_response(id: u64, response: ControlResponse) -> BridgeReply {
         },
         other => BridgeReply::Error {
             id,
-            message: format!("unexpected control response: {:?}", other),
+            message: "Unexpected control response".into(),
         },
     }
 }
 
 const REDACTED_EMERGENCY_ERROR: &str = "Emergency lock could not be confirmed";
+
+fn redact_operator_error(error: &hft_app::AppError) -> String {
+    match error {
+        hft_app::AppError::Auth(auth_err) => match auth_err {
+            hft_app::AuthError::Failed => "Authentication failed".into(),
+            hft_app::AuthError::AlreadyEnrolled => "Already enrolled".into(),
+            hft_app::AuthError::InvalidEnrollment => "Invalid enrollment".into(),
+            hft_app::AuthError::Unavailable => "Authentication unavailable".into(),
+        },
+        hft_app::AppError::Io(_) => "I/O error".into(),
+        hft_app::AppError::Journal(_) => "Journal error".into(),
+        hft_app::AppError::Config(_) => "Configuration error".into(),
+        hft_app::AppError::Internal(_) => "Internal error".into(),
+        hft_app::AppError::Json(_) => "Data format error".into(),
+        _ => "Operation failed".into(),
+    }
+}
 
 fn format_emergency_stop_reply(id: u64, result: Result<(), hft_app::AppError>) -> BridgeReply {
     match result {
@@ -892,5 +909,28 @@ mod tests {
             ctx.facts.get("symbol"),
             Some(GroundedValue::Text(_))
         ));
+    }
+    #[test]
+    fn redact_operator_error_auth_failed() {
+        let err = hft_app::AppError::Auth(hft_app::AuthError::Failed);
+        assert_eq!(redact_operator_error(&err), "Authentication failed");
+    }
+
+    #[test]
+    fn redact_operator_error_io_error_is_generic() {
+        let err = hft_app::AppError::Io(std::io::Error::new(std::io::ErrorKind::NotFound, "secret path /foo/bar"));
+        let msg = redact_operator_error(&err);
+        assert_eq!(msg, "I/O error");
+        assert!(!msg.contains("secret path"));
+        assert!(!msg.contains("/foo/bar"));
+    }
+
+    #[test]
+    fn redact_operator_error_internal_is_generic() {
+        let err = hft_app::AppError::Internal("internal details with path /secret".into());
+        let msg = redact_operator_error(&err);
+        assert_eq!(msg, "Internal error");
+        assert!(!msg.contains("internal details"));
+        assert!(!msg.contains("/secret"));
     }
 }
