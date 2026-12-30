@@ -562,6 +562,25 @@ impl ControlService {
         self.feed.book_ready_at(now_ms)
     }
 
+    pub fn scheduler_cohort_id(&self) -> &str {
+        self.bounded_scheduler.cohort_id.0.as_str()
+    }
+
+    pub fn scheduler_tick_sequence(&self) -> u64 {
+        self.bounded_scheduler.current_tick()
+    }
+
+    pub fn signal_max_age_ms(&self) -> u64 {
+        self.config
+            .risk
+            .stale_data_threshold_ms
+            .min(self.config.risk.max_mark_age_ms)
+    }
+
+    pub fn is_signal_timestamp_fresh(&self, ts: u64, now: u64) -> bool {
+        ts != 0 && ts <= now && now.saturating_sub(ts) <= self.signal_max_age_ms()
+    }
+
     pub fn supervisor_pause_reason(&self) -> Option<&str> {
         self.supervisor_pause_reason.as_deref()
     }
@@ -1021,6 +1040,25 @@ impl ControlService {
             )));
         }
         let qualification = self.qualification_status_view();
+        // Require BookReady feed.
+        let live_feed_generation = match self.feed.status() {
+            FeedStatus::BookReady { generation } if self.feed.book_ready_at(now_ms) => generation,
+            _ => {
+                return Err(AppError::InvalidTransition("feed not ready".into()));
+            }
+        };
+        // Validate every signal before submitting any order.
+        for signal in signals {
+            if !self.is_signal_timestamp_fresh(signal.metadata.generated_at_ms, now_ms) {
+                return Err(AppError::InvalidTransition("stale or future signal timestamp".into()));
+            }
+            if signal.metadata.feed_generation != live_feed_generation
+                || signal.metadata.market_generation != self.market_generation
+                || signal.metadata.tick_sequence != self.bounded_scheduler.current_tick()
+            {
+                return Err(AppError::InvalidTransition("signal generation/tick mismatch".into()));
+            }
+        }
         let mut qualified_intents = Vec::with_capacity(signals.len());
         for signal in signals {
             match build_qualified_paper_intent(&qualification, signal) {
@@ -1310,7 +1348,7 @@ impl ControlService {
                     // Reject signals with future or stale generated_at_ms.
                     if sig.metadata.generated_at_ms > now_ms
                         || now_ms.saturating_sub(sig.metadata.generated_at_ms)
-                            > self.config.risk.stale_data_threshold_ms.min(self.config.risk.max_mark_age_ms)
+                            > self.signal_max_age_ms()
                     {
                         abstentions.push((
                             expected_id.strategy_id,
