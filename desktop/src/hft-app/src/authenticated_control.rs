@@ -797,5 +797,6 @@ mod tests {
         drop(gate_a);
         drop(gate_b);
         std::fs::remove_dir_all(dir).unwrap();
+        std::fs::remove_dir_all(dir_b).unwrap();
     }
 }
