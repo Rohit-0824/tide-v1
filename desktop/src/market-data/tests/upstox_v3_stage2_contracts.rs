@@ -296,7 +296,7 @@ fn read_only_config_revalidate_passes() {
 #[test]
 fn subscription_manager_ltpc_cap_enforced() {
     let mut mgr = UpstoxV3SubscriptionManager::new();
-    let cap = upstox_v3_mode_cap(UpstoxV3Mode::Ltpc);
+    let cap = upstox_v3_mode_cap(UpstoxV3Mode::Ltpc, false);
     assert_eq!(cap, 5000);
     for i in 0..cap {
         mgr.subscribe(
@@ -317,7 +317,7 @@ fn subscription_manager_ltpc_cap_enforced() {
 #[test]
 fn subscription_manager_full_cap_enforced() {
     let mut mgr = UpstoxV3SubscriptionManager::new();
-    let cap = upstox_v3_mode_cap(UpstoxV3Mode::Full);
+    let cap = upstox_v3_mode_cap(UpstoxV3Mode::Full, false);
     assert_eq!(cap, 2000);
     for i in 0..cap {
         mgr.subscribe(
@@ -336,7 +336,7 @@ fn subscription_manager_full_cap_enforced() {
 #[test]
 fn subscription_manager_full_d30_cap_enforced() {
     let mut mgr = UpstoxV3SubscriptionManager::new();
-    let cap = upstox_v3_mode_cap(UpstoxV3Mode::FullD30);
+    let cap = upstox_v3_mode_cap(UpstoxV3Mode::FullD30, false);
     assert_eq!(cap, 50);
     for i in 0..cap {
         mgr.subscribe(
@@ -359,8 +359,8 @@ fn subscription_manager_full_d30_cap_enforced() {
 #[test]
 fn subscription_manager_option_greeks_cap_enforced() {
     let mut mgr = UpstoxV3SubscriptionManager::new();
-    let cap = upstox_v3_mode_cap(UpstoxV3Mode::OptionGreeks);
-    assert_eq!(cap, 2000);
+    let cap = upstox_v3_mode_cap(UpstoxV3Mode::OptionGreeks, false);
+    assert_eq!(cap, 3000);
     for i in 0..cap {
         mgr.subscribe(
             &inst_id(&format!("NSE_FO|NIFTY{i:011}CE")),
@@ -434,7 +434,7 @@ fn subscription_manager_provenance_metadata() {
     mgr.subscribe(&inst2, UpstoxV3Mode::Full, 1_001)
         .expect("subscribe 2 must pass");
     // Force a rejection by exceeding full_d30 cap.
-    for i in 0..50 {
+    for i in 0..25 {
         mgr.subscribe(
             &inst_id(&format!("NSE_EQ|INE{i:011}")),
             UpstoxV3Mode::FullD30,
@@ -455,7 +455,7 @@ fn subscription_manager_provenance_metadata() {
     ));
 
     let prov = mgr.provenance();
-    assert_eq!(prov.total_subscriptions, 52);
+    assert_eq!(prov.total_subscriptions, 27);
     assert_eq!(prov.total_rejections, 1);
     assert!(prov.simulated);
     assert_eq!(prov.source, "upstox-v3-read-only");
@@ -696,8 +696,8 @@ fn change_mode_success_and_limit_rollback() {
     assert_eq!(mgr.mode_count(UpstoxV3Mode::Full), 0);
     // Rollback: fill Full to cap, then change_mode Ltpc->Full must fail and
     // leave the Ltpc subscription (and all other state) untouched.
-    let cap = upstox_v3_mode_cap(UpstoxV3Mode::Full);
     let rollback_inst = inst_id("NSE_EQ|INE002A01019");
+    let cap = upstox_v3_mode_cap(UpstoxV3Mode::Full, true);
     mgr.subscribe(&rollback_inst, UpstoxV3Mode::Ltpc, 1_003)
         .expect("rollback ltpc subscribe must pass");
     for i in 0..cap {
@@ -736,6 +736,84 @@ fn change_mode_duplicate_target_rejected() {
         err,
         market_data::UpstoxV3Error::DuplicateSubscription { .. }
     ));
+}
+
+#[test]
+fn subscription_manager_mixed_mode_caps_enforced() {
+    let mut mgr = UpstoxV3SubscriptionManager::new();
+
+    // dynamic mode_cap() reflects mixed state: solo cap before mixed mode.
+    let ltpc_cap_solo = mgr.mode_cap(UpstoxV3Mode::Ltpc);
+    assert_eq!(ltpc_cap_solo, 5000);
+
+    // Subscribe 2001 Ltpc solo (succeeds under 5000 cap).
+    for i in 0..2001 {
+        mgr.subscribe(
+            &inst_id(&format!("NSE_EQ|INE{i:011}")),
+            UpstoxV3Mode::Ltpc,
+            1_000 + i as u64,
+        )
+        .expect("ltpc solo subscribe under cap must pass");
+    }
+    assert_eq!(mgr.mode_count(UpstoxV3Mode::Ltpc), 2001);
+
+    // Attempt to subscribe Full -> mixed mode: Ltpc cap drops to 2000, so
+    // retroactive solo-to-mixed rejection fires for Ltpc count 2001 > 2000.
+    let err = mgr
+        .subscribe(&inst_id("NSE_EQ|INE_MIXED_FULL"), UpstoxV3Mode::Full, 9_999)
+        .expect_err("mixed subscribe must fail: Ltpc count exceeds mixed cap");
+    assert!(matches!(
+        err,
+        market_data::UpstoxV3Error::SubscriptionLimitExceeded {
+            mode: UpstoxV3Mode::Ltpc,
+            count: 2001,
+            limit: 2000,
+        }
+    ));
+    // State unchanged: Full count stays 0, Ltpc stays 2001.
+    assert_eq!(mgr.mode_count(UpstoxV3Mode::Full), 0);
+    assert_eq!(mgr.mode_count(UpstoxV3Mode::Ltpc), 2001);
+
+    // change_mode of one Ltpc to Full (leaving 2000 Ltpc + 1 Full -> mixed, succeeds).
+    let change_inst = inst_id("NSE_EQ|INE00000000000");
+    mgr.change_mode(&change_inst, UpstoxV3Mode::Full, 10_000)
+        .expect("change_mode Ltpc->Full leaving 2000 Ltpc must succeed");
+    assert_eq!(mgr.mode_count(UpstoxV3Mode::Ltpc), 2000);
+    assert_eq!(mgr.mode_count(UpstoxV3Mode::Full), 1);
+
+    // Now mixed mode is active: dynamic mode_cap reflects mixed caps.
+    assert_eq!(mgr.mode_cap(UpstoxV3Mode::Ltpc), 2000);
+    assert_eq!(mgr.mode_cap(UpstoxV3Mode::Full), 1500);
+    assert_eq!(mgr.mode_cap(UpstoxV3Mode::OptionGreeks), 2000);
+
+    // Clear mixed mode FIRST so Ltpc returns to solo cap.
+    assert!(mgr.unsubscribe(&change_inst, UpstoxV3Mode::Full, 10_001));
+    assert_eq!(mgr.mode_count(UpstoxV3Mode::Full), 0);
+    assert_eq!(mgr.mode_cap(UpstoxV3Mode::Ltpc), 5000);
+
+    // Subscribe 2 fresh Ltpc solo (monotonic timestamps).
+    mgr.subscribe(&inst_id("NSE_EQ|INE_EXTRA_1"), UpstoxV3Mode::Ltpc, 10_002)
+        .expect("extra ltpc subscribe must pass");
+    mgr.subscribe(&inst_id("NSE_EQ|INE_EXTRA_2"), UpstoxV3Mode::Ltpc, 10_003)
+        .expect("extra ltpc subscribe must pass");
+    assert_eq!(mgr.mode_count(UpstoxV3Mode::Ltpc), 2002);
+
+    // change_mode projects 2001 Ltpc + 1 Full -> fails.
+    let err2 = mgr
+        .change_mode(&inst_id("NSE_EQ|INE_EXTRA_1"), UpstoxV3Mode::Full, 10_004)
+        .expect_err("change_mode must fail: projected Ltpc exceeds mixed cap");
+    assert!(matches!(
+        err2,
+        market_data::UpstoxV3Error::SubscriptionLimitExceeded {
+            mode: UpstoxV3Mode::Ltpc,
+            count: 2001,
+            limit: 2000,
+        }
+    ));
+
+    // State unchanged.
+    assert_eq!(mgr.mode_count(UpstoxV3Mode::Ltpc), 2002);
+    assert_eq!(mgr.mode_count(UpstoxV3Mode::Full), 0);
 }
 
 #[test]

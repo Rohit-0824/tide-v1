@@ -695,11 +695,17 @@ pub const UPSTOX_V3_AUTHORIZE_URI: &str =
 /// Official WSS redirect path (without subdomain, optional port, or query).
 pub const UPSTOX_V3_WSS_PATH: &str = "/market-data-feeder/v3/upstox-developer-api/feeds";
 
-/// Official Upstox V3 per-mode subscription caps.
+/// Official Upstox V3 per-mode subscription caps (solo = only that mode active).
 pub const UPSTOX_V3_MAX_LTPC: usize = 5000;
 pub const UPSTOX_V3_MAX_FULL: usize = 2000;
 pub const UPSTOX_V3_MAX_FULL_D30: usize = 50;
-pub const UPSTOX_V3_MAX_OPTION_GREEKS: usize = 2000;
+pub const UPSTOX_V3_MAX_OPTION_GREEKS: usize = 3000;
+
+/// Mixed-mode (combined) caps when more than one mode is active simultaneously.
+pub const UPSTOX_V3_MIXED_LTPC: usize = 2000;
+pub const UPSTOX_V3_MIXED_FULL: usize = 1500;
+pub const UPSTOX_V3_MIXED_FULL_D30: usize = 25;
+pub const UPSTOX_V3_MIXED_OPTION_GREEKS: usize = 2000;
 
 /// Default queue capacity for a read-only Upstox V3 session.
 pub const UPSTOX_V3_DEFAULT_QUEUE_CAPACITY: usize = 256;
@@ -841,12 +847,22 @@ pub fn validate_wss_redirect_uri(uri: &str) -> Result<(), UpstoxV3Error> {
 }
 
 /// Per-mode subscription cap lookup.
-pub const fn upstox_v3_mode_cap(mode: UpstoxV3Mode) -> usize {
-    match mode {
-        UpstoxV3Mode::Ltpc => UPSTOX_V3_MAX_LTPC,
-        UpstoxV3Mode::Full => UPSTOX_V3_MAX_FULL,
-        UpstoxV3Mode::FullD30 => UPSTOX_V3_MAX_FULL_D30,
-        UpstoxV3Mode::OptionGreeks => UPSTOX_V3_MAX_OPTION_GREEKS,
+/// `combined` is true when more than one mode has active subscriptions.
+pub const fn upstox_v3_mode_cap(mode: UpstoxV3Mode, combined: bool) -> usize {
+    if combined {
+        match mode {
+            UpstoxV3Mode::Ltpc => UPSTOX_V3_MIXED_LTPC,
+            UpstoxV3Mode::Full => UPSTOX_V3_MIXED_FULL,
+            UpstoxV3Mode::FullD30 => UPSTOX_V3_MIXED_FULL_D30,
+            UpstoxV3Mode::OptionGreeks => UPSTOX_V3_MIXED_OPTION_GREEKS,
+        }
+    } else {
+        match mode {
+            UpstoxV3Mode::Ltpc => UPSTOX_V3_MAX_LTPC,
+            UpstoxV3Mode::Full => UPSTOX_V3_MAX_FULL,
+            UpstoxV3Mode::FullD30 => UPSTOX_V3_MAX_FULL_D30,
+            UpstoxV3Mode::OptionGreeks => UPSTOX_V3_MAX_OPTION_GREEKS,
+        }
     }
 }
 
@@ -881,7 +897,6 @@ impl Default for SubscriptionProvenance {
 /// metadata. Read-only: no order routes, no live feeds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpstoxV3SubscriptionManager {
-    mode_caps: std::collections::BTreeMap<UpstoxV3Mode, usize>,
     mode_counts: std::collections::BTreeMap<UpstoxV3Mode, usize>,
     subscriptions: std::collections::BTreeMap<(crate::contracts::InstrumentId, UpstoxV3Mode), ()>,
     provenance: SubscriptionProvenance,
@@ -889,22 +904,41 @@ pub struct UpstoxV3SubscriptionManager {
 
 impl UpstoxV3SubscriptionManager {
     pub fn new() -> Self {
-        let mut mode_caps = std::collections::BTreeMap::new();
-        mode_caps.insert(UpstoxV3Mode::Ltpc, UPSTOX_V3_MAX_LTPC);
-        mode_caps.insert(UpstoxV3Mode::Full, UPSTOX_V3_MAX_FULL);
-        mode_caps.insert(UpstoxV3Mode::FullD30, UPSTOX_V3_MAX_FULL_D30);
-        mode_caps.insert(UpstoxV3Mode::OptionGreeks, UPSTOX_V3_MAX_OPTION_GREEKS);
         let mut mode_counts = std::collections::BTreeMap::new();
         mode_counts.insert(UpstoxV3Mode::Ltpc, 0);
         mode_counts.insert(UpstoxV3Mode::Full, 0);
         mode_counts.insert(UpstoxV3Mode::FullD30, 0);
         mode_counts.insert(UpstoxV3Mode::OptionGreeks, 0);
         Self {
-            mode_caps,
             mode_counts,
             subscriptions: std::collections::BTreeMap::new(),
             provenance: SubscriptionProvenance::default(),
         }
+    }
+
+    /// Validate all active modes in `projected` against their (possibly combined) caps.
+    fn validate_projected_counts(
+        &mut self,
+        projected: &std::collections::BTreeMap<UpstoxV3Mode, usize>,
+        now_ms: SourceTimeMs,
+    ) -> Result<(), UpstoxV3Error> {
+        let active_modes = projected.values().filter(|c| **c > 0).count();
+        let combined = active_modes > 1;
+        for (m, c) in projected {
+            if *c > 0 {
+                let limit = upstox_v3_mode_cap(*m, combined);
+                if *c > limit {
+                    self.provenance.total_rejections = self.provenance.total_rejections.saturating_add(1);
+                    self.provenance.last_updated_ms = now_ms;
+                    return Err(UpstoxV3Error::SubscriptionLimitExceeded {
+                        mode: *m,
+                        count: *c,
+                        limit,
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Subscribe `instrument_id` under `mode`. Enforces per-mode caps.
@@ -923,15 +957,12 @@ impl UpstoxV3SubscriptionManager {
                 mode,
             });
         }
-        let count = self.mode_counts.get(&mode).copied().unwrap_or(0);
-        let limit = upstox_v3_mode_cap(mode);
-        if count >= limit {
-            self.provenance.total_rejections = self.provenance.total_rejections.saturating_add(1);
-            self.provenance.last_updated_ms = now_ms;
-            return Err(UpstoxV3Error::SubscriptionLimitExceeded { mode, count, limit });
-        }
+        let mut projected: std::collections::BTreeMap<UpstoxV3Mode, usize> = self.mode_counts.clone();
+        *projected.entry(mode).or_insert(0) += 1;
+        // Validate every active mode against its (possibly combined) cap.
+        self.validate_projected_counts(&projected, now_ms)?;
         self.subscriptions.insert(key, ());
-        *self.mode_counts.get_mut(&mode).unwrap() = count + 1;
+        *self.mode_counts.get_mut(&mode).unwrap() = projected[&mode];
         self.provenance.total_subscriptions = self.provenance.total_subscriptions.saturating_add(1);
         self.provenance.last_updated_ms = now_ms;
         Ok(())
@@ -987,17 +1018,18 @@ impl UpstoxV3SubscriptionManager {
             })
             .collect();
         // Pre-check cap for the new mode BEFORE mutating state.
-        let count = self.mode_counts.get(&new_mode).copied().unwrap_or(0);
-        let limit = upstox_v3_mode_cap(new_mode);
-        if count >= limit {
-            self.provenance.total_rejections = self.provenance.total_rejections.saturating_add(1);
-            self.provenance.last_updated_ms = now_ms;
-            return Err(UpstoxV3Error::SubscriptionLimitExceeded {
-                mode: new_mode,
-                count,
-                limit,
-            });
+        // Compute projected counts across ALL modes: subtract 1 for each old mode
+        // of this instrument, add 1 for new_mode.
+        let old_modes_set: std::collections::BTreeSet<UpstoxV3Mode> = old_modes.iter().copied().collect();
+        let mut projected: std::collections::BTreeMap<UpstoxV3Mode, usize> = self.mode_counts.clone();
+        for old in &old_modes_set {
+            if let Some(c) = projected.get_mut(old) {
+                *c = c.saturating_sub(1);
+            }
         }
+        *projected.entry(new_mode).or_insert(0) += 1;
+        // Validate every active mode against its (possibly combined) cap.
+        self.validate_projected_counts(&projected, now_ms)?;
         // Remove all old subscriptions for this instrument.
         for old in &old_modes {
             let old_key = (instrument_id.clone(), *old);
@@ -1006,7 +1038,7 @@ impl UpstoxV3SubscriptionManager {
         }
         // Insert new subscription.
         self.subscriptions.insert(new_key, ());
-        *self.mode_counts.get_mut(&new_mode).unwrap() = count + 1;
+        *self.mode_counts.get_mut(&new_mode).unwrap() = projected[&new_mode];
         self.provenance.total_subscriptions = self.provenance.total_subscriptions.saturating_add(1);
         self.provenance.last_updated_ms = now_ms;
         Ok(())
@@ -1019,7 +1051,8 @@ impl UpstoxV3SubscriptionManager {
 
     /// Cap for `mode`.
     pub fn mode_cap(&self, mode: UpstoxV3Mode) -> usize {
-        upstox_v3_mode_cap(mode)
+        let other_active = self.mode_counts.iter().any(|(m, c)| *m != mode && *c > 0);
+        upstox_v3_mode_cap(mode, other_active)
     }
 
     /// All subscribed instrument IDs for `mode`.
