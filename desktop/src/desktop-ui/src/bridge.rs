@@ -736,9 +736,9 @@ fn redact_operator_error(error: &hft_app::AppError) -> String {
         hft_app::AppError::MarketData(_) => "Market data error".into(),
         hft_app::AppError::InstrumentMetadata(_) => "Instrument metadata error".into(),
         hft_app::AppError::InvalidTransition(_) => "Invalid transition".into(),
-        hft_app::AppError::EmergencyLock(_) => "Emergency lock".into(),
+        hft_app::AppError::EmergencyLock => "Emergency lock".into(),
         hft_app::AppError::Ownership(_) => "Ownership error".into(),
-        hft_app::AppError::SessionNotFound => "Session not found".into(),
+        hft_app::AppError::SessionNotFound(_) => "Session not found".into(),
         hft_app::AppError::ChannelClosed => "Channel closed".into(),
     }
 }
