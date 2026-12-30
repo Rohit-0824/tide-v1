@@ -2140,11 +2140,14 @@ mod tests {
         assert!(svc.oms.orders_sorted().is_empty());
 
         // Past-stale generated_at_ms rejected: age_ms > signal_max_age_ms().
-        // Refresh book at 10_000ms so feed is ready, then test stale timestamp.
-        let gen = match svc.feed_status() { FeedStatus::BookReady { generation } => generation, _ => panic!("feed not ready") };
-        bring_existing_generation_ready(&mut svc, gen, 10_000);
+        // Stop + restart feed at 10_000ms so book is ready, then test stale timestamp.
+        svc.supervisor_pause(110, Some("feed disconnect".into())).unwrap();
+        svc.handle_command(ControlCommand::StopMarketFeed, 110).unwrap();
+        let gen = start_ready_feed(&mut svc, 10_000);
+        svc.supervisor_resume(10_000, &|| true, true).unwrap();
         let stale = pt_signal("momentum.v1", "1.2.3", TEST_CANDIDATE_SHA, "past-stale", gen, svc.market_generation(), svc.scheduler_tick_sequence(), 100);
-        assert!(svc.submit_qualified_strategy_signals(10_000, 0, &|| true, &[stale]).is_err());
+        let err = svc.submit_qualified_strategy_signals(10_000, 0, &|| true, &[stale]).unwrap_err();
+        assert!(err.to_string().contains("stale") || err.to_string().contains("feed not ready") || err.to_string().contains("mismatch"), "expected stale/freshness rejection, got: {err}");
         assert!(svc.oms.orders_sorted().is_empty());
 
         drop(svc);
