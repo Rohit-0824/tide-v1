@@ -155,6 +155,26 @@ fn parse_intervals(s: &str) -> Result<Vec<tide_lab::math::purged_cv::Observation
     Ok(out)
 }
 
+fn partition_command_fields<'a, const N: usize>(
+    mut payload: &'a str,
+    usage: &str,
+) -> Result<([&'a str; N], &'a str), String> {
+    let mut fields = [""; N];
+    for field in &mut fields {
+        let (token, rest) = payload
+            .trim_start()
+            .split_once(char::is_whitespace)
+            .ok_or_else(|| usage.to_owned())?;
+        *field = token;
+        payload = rest;
+    }
+    let intervals = payload.trim();
+    if intervals.is_empty() {
+        return Err(usage.to_owned());
+    }
+    Ok((fields, intervals))
+}
+
 fn format_folds(folds: &[tide_lab::math::purged_cv::PartitionFold]) -> String {
     let mut parts: Vec<String> = Vec::with_capacity(folds.len());
     for f in folds {
@@ -455,37 +475,30 @@ fn run_math_eval() -> Result<(), String> {
                 fmt_opt_usize(math::page_hinkley_drift(&vs, delta, threshold))
             }
             "PURGED_CV" => {
-                let (head, rest) = payload
-                    .trim_start()
-                    .split_once(' ')
-                    .ok_or_else(|| "PURGED_CV expects: n_splits purge_ms embargo_ms intervals".to_string())?;
-                let p: Vec<&str> = head.split_whitespace().collect();
-                if p.len() != 3 {
-                    return Err("PURGED_CV expects: n_splits purge_ms embargo_ms intervals".to_string());
-                }
-                let n_splits = p[0].parse::<usize>().map_err(|_| "bad n_splits")?;
-                let purge_ms = p[1].parse::<i64>().map_err(|_| "bad purge_ms")?;
-                let embargo_ms = p[2].parse::<i64>().map_err(|_| "bad embargo_ms")?;
-                let ivs = parse_intervals(rest)?;
+                let ([n_splits, purge_ms, embargo_ms], intervals) = partition_command_fields(
+                    payload,
+                    "PURGED_CV expects: n_splits purge_ms embargo_ms intervals",
+                )?;
+                let n_splits = n_splits.parse::<usize>().map_err(|_| "bad n_splits")?;
+                let purge_ms = purge_ms.parse::<i64>().map_err(|_| "bad purge_ms")?;
+                let embargo_ms = embargo_ms.parse::<i64>().map_err(|_| "bad embargo_ms")?;
+                let ivs = parse_intervals(intervals)?;
                 let folds = math::purged_k_fold(&ivs, n_splits, purge_ms, embargo_ms)
                     .map_err(|e| format!("PURGED_CV: {e}"))?;
                 format_folds(&folds)
             }
             "CPCV" => {
-                let (head, rest) = payload
-                    .trim_start()
-                    .split_once(' ')
-                    .ok_or_else(|| "CPCV expects: n_groups k_test purge_ms embargo_ms max_combos intervals".to_string())?;
-                let p: Vec<&str> = head.split_whitespace().collect();
-                if p.len() != 5 {
-                    return Err("CPCV expects: n_groups k_test purge_ms embargo_ms max_combos intervals".to_string());
-                }
-                let n_groups = p[0].parse::<usize>().map_err(|_| "bad n_groups")?;
-                let k_test = p[1].parse::<usize>().map_err(|_| "bad k_test_groups")?;
-                let purge_ms = p[2].parse::<i64>().map_err(|_| "bad purge_ms")?;
-                let embargo_ms = p[3].parse::<i64>().map_err(|_| "bad embargo_ms")?;
-                let max_combos = p[4].parse::<usize>().map_err(|_| "bad max_combinations")?;
-                let ivs = parse_intervals(rest)?;
+                let ([n_groups, k_test, purge_ms, embargo_ms, max_combos], intervals) =
+                    partition_command_fields(
+                        payload,
+                        "CPCV expects: n_groups k_test purge_ms embargo_ms max_combos intervals",
+                    )?;
+                let n_groups = n_groups.parse::<usize>().map_err(|_| "bad n_groups")?;
+                let k_test = k_test.parse::<usize>().map_err(|_| "bad k_test_groups")?;
+                let purge_ms = purge_ms.parse::<i64>().map_err(|_| "bad purge_ms")?;
+                let embargo_ms = embargo_ms.parse::<i64>().map_err(|_| "bad embargo_ms")?;
+                let max_combos = max_combos.parse::<usize>().map_err(|_| "bad max_combinations")?;
+                let ivs = parse_intervals(intervals)?;
                 let folds = math::iter_cpcv(&ivs, n_groups, k_test, purge_ms, embargo_ms, max_combos)
                     .map_err(|e| format!("CPCV: {e}"))?;
                 format_folds(&folds)
