@@ -42,6 +42,7 @@
 
 pub mod ai_provider;
 pub mod auth;
+pub mod governor;
 pub mod authenticated_control;
 
 use core_types::{Money, Price, Qty, Side};
