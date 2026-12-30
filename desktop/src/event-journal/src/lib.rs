@@ -2443,6 +2443,213 @@ mod tests {
     }
 
     #[test]
+    fn locked_matcher_only_commits_consistent_open_reduce_only_sells() {
+        let path = tmpdb();
+        let mut journal = EventJournal::open(&path).unwrap();
+        journal.record_account(&AccountRecord {
+            id: 50,
+            name: "paper".into(),
+            starting_capital: 100_000,
+            cash_balance: 100_000,
+            realized_pnl: 0,
+            cumulative_fees: 0,
+            reserved_funds: 0,
+        }).unwrap();
+        journal.record_session(SessionRecord {
+            id: 9,
+            name: "matcher".into(),
+            account_id: Some(50),
+        }).unwrap();
+        for (id, reduce_only, status) in [
+            (1, true, "Accepted"),
+            (2, false, "Accepted"),
+            (3, true, "Canceled"),
+        ] {
+            journal.record_order(OrderRecord {
+                id,
+                session_id: 9,
+                symbol: "TCS".into(),
+                qty: 4,
+                price: 100,
+                status: status.into(),
+                side: Some("Sell".into()),
+                idempotency_key: None,
+                filled_qty: 0,
+                reserved_amount: 0,
+                created_at_ns: 1,
+                updated_at_ns: 1,
+                reduce_only: Some(reduce_only),
+                fee_policy: FeePolicyVersion::LegacyShare20V1,
+            }).unwrap();
+        }
+        EventJournal::request_emergency_stop(&path.with_extension("sqlite")).unwrap();
+        let checkpoint = MatcherCohortRecord {
+            run_id: 1,
+            cohort_seq: 1,
+            dataset_sha256: "b".repeat(64),
+            receive_ms: 100,
+            symbol: "TCS".into(),
+            fills_committed: 0,
+        };
+        assert!(journal.record_matcher_cohort_and_fills(&checkpoint, &[]).unwrap());
+        let cohort = MatcherCohortRecord {
+            cohort_seq: 2,
+            fills_committed: 1,
+            ..checkpoint
+        };
+        let fill = FillRecord {
+            id: PersistentEventIdentity(1001),
+            order_id: 1,
+            qty: 3,
+            price: 100,
+            classification: "SIMULATION_ONLY".into(),
+            side: Some("Sell".into()),
+            fee_amount: Some(60),
+            cumulative_qty: Some(3),
+            fee_components: None,
+        };
+        let ledger = LedgerEntry {
+            id: 1001,
+            fill_id: 1001,
+            amount: 300,
+            classification: "SIMULATION_ONLY".into(),
+            fee_amount: Some(60),
+            cash_delta: Some(240),
+            realized_pnl_delta: Some(0),
+            entry_kind: "SellFill".into(),
+        };
+        let account = AccountSnapshot {
+            account_id: 50,
+            cash_balance: 100_240,
+            realized_pnl: 0,
+            cumulative_fees: 60,
+            reserved_funds: 0,
+        };
+        let update = OrderStateUpdate {
+            order_id: 1,
+            status: "PartiallyFilled".into(),
+            filled_qty: 3,
+            reserved_amount: 0,
+            updated_at_ns: 2,
+        };
+        for (id, side, updated_id, qty, cumulative) in [
+            (2, "Sell", 2, 3, 3), // Ordinary sell.
+            (3, "Sell", 3, 3, 3), // Canceled reduce-only sell.
+            (1, "Buy", 1, 3, 3),
+            (1, "Sell", 2, 3, 3),
+            (1, "Sell", 1, 5, 3),
+            (1, "Sell", 1, 3, 4),
+        ] {
+            let invalid_fill = FillRecord {
+                order_id: id,
+                side: Some(side.into()),
+                qty,
+                cumulative_qty: Some(cumulative),
+                ..fill.clone()
+            };
+            let invalid_update = OrderStateUpdate {
+                order_id: updated_id,
+                ..update.clone()
+            };
+            let bundle = CohortFillBundle {
+                fill: &invalid_fill,
+                ledger: &ledger,
+                order_update: &invalid_update,
+                account: &account,
+                lots_symbol: "TCS",
+                lots_for_symbol: &[],
+                risk: None,
+            };
+            assert!(matches!(
+                journal.record_matcher_cohort_and_fills(&cohort, &[bundle]),
+                Err(JournalError::EmergencyLocked)
+            ));
+        }
+
+        let second_fill = FillRecord {
+            id: PersistentEventIdentity(1002),
+            qty: 2,
+            cumulative_qty: Some(4),
+            ..fill.clone()
+        };
+        let second_update = OrderStateUpdate {
+            filled_qty: 4,
+            status: "Filled".into(),
+            ..update.clone()
+        };
+        let bundle = CohortFillBundle {
+            fill: &fill,
+            ledger: &ledger,
+            order_update: &update,
+            account: &account,
+            lots_symbol: "TCS",
+            lots_for_symbol: &[],
+            risk: None,
+        };
+        let multi_fill_cohort = MatcherCohortRecord { fills_committed: 2, ..cohort.clone() };
+        let final_ledger = LedgerEntry {
+            id: 1002,
+            fill_id: 1002,
+            amount: 100,
+            fee_amount: Some(20),
+            cash_delta: Some(80),
+            ..ledger.clone()
+        };
+        let final_account = AccountSnapshot {
+            cash_balance: 100_320,
+            cumulative_fees: 80,
+            ..account.clone()
+        };
+        let second_bundle = CohortFillBundle {
+            fill: &second_fill,
+            ledger: &final_ledger,
+            order_update: &second_update,
+            account: &final_account,
+            ..bundle
+        };
+        assert!(matches!(
+            journal.record_matcher_cohort_and_fills(&multi_fill_cohort, &[bundle, second_bundle]),
+            Err(JournalError::EmergencyLocked)
+        ));
+        assert!(journal.load_fills().unwrap().is_empty());
+        assert_eq!(journal.load_matcher_cohorts().unwrap().len(), 1);
+        assert_eq!(journal.load_account().unwrap().unwrap().cash_balance, 100_000);
+        assert_eq!(journal.load_orders().unwrap()[0].filled_qty, 0);
+
+        let final_fill = FillRecord {
+            qty: 1,
+            fee_amount: Some(20),
+            ..second_fill
+        };
+        assert!(journal.record_matcher_cohort_and_fills(
+            &multi_fill_cohort,
+            &[CohortFillBundle {
+                fill: &fill,
+                ledger: &ledger,
+                order_update: &update,
+                account: &account,
+                lots_symbol: "TCS",
+                lots_for_symbol: &[],
+                risk: None,
+            }, CohortFillBundle {
+                fill: &final_fill,
+                ledger: &final_ledger,
+                order_update: &second_update,
+                account: &final_account,
+                lots_symbol: "TCS",
+                lots_for_symbol: &[],
+                risk: None,
+            }],
+        ).unwrap());
+        assert_eq!(journal.load_fills().unwrap().len(), 2);
+        assert_eq!(journal.load_account().unwrap().unwrap().cash_balance, 100_320);
+        assert_eq!(journal.load_orders().unwrap()[0].filled_qty, 4);
+        assert!(journal.load_emergency_lock().unwrap());
+        drop(journal);
+        cleanup(&path);
+    }
+
+    #[test]
     fn unsafe_locations_rejected() {
         for bad in [
             r"\\server\share\tide.sqlite",
