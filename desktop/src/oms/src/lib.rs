@@ -500,7 +500,7 @@ impl OrderManager {
                 intent_audits: VecDeque::new(),
                 charge_rule_registry: None,
                 fee_resolution_context: None,
-            Some(p) => {
+            }),
                 let mut journal =
                     EventJournal::open(p).map_err(journal_open_error)?;
                 match journal.load_account() {
