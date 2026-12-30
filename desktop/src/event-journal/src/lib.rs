@@ -2205,7 +2205,6 @@ mod tests {
             conn.execute_batch(
                 "ALTER TABLE orders DROP COLUMN reduce_only;
                   ALTER TABLE position_lots DROP COLUMN extra_cost_qty;
-                  ALTER TABLE orders DROP COLUMN fee_policy;
                   ALTER TABLE fills DROP COLUMN fee_components;
                   DELETE FROM schema_meta WHERE version > 3;
                  INSERT INTO schema_meta (version, applied_at) VALUES (3, 'v3');",
@@ -2269,7 +2268,6 @@ mod tests {
             conn.execute_batch(
                 "ALTER TABLE orders DROP COLUMN reduce_only;
                   ALTER TABLE position_lots DROP COLUMN extra_cost_qty;
-                  ALTER TABLE orders DROP COLUMN fee_policy;
                   ALTER TABLE fills DROP COLUMN fee_components;
                   DELETE FROM schema_meta WHERE version > 3;
                  INSERT INTO schema_meta (version, applied_at) VALUES (3, 'v3');
@@ -2315,7 +2313,6 @@ mod tests {
                  INSERT INTO position_lots (fill_id, session_id, account_id, symbol, qty_remaining, unit_cost, sequence, classification)
                  VALUES (1, 1, 1, 'TCS', 4, 120, 1, 'SIMULATION_ONLY');
                  ALTER TABLE position_lots DROP COLUMN extra_cost_qty;
-                 ALTER TABLE orders DROP COLUMN fee_policy;
                  ALTER TABLE fills DROP COLUMN fee_components;
                  DELETE FROM schema_meta WHERE version > 4;
                  INSERT INTO schema_meta (version, applied_at) VALUES (4, 'v4');",
@@ -2863,7 +2860,6 @@ mod tests {
             conn.execute_batch(
                 "ALTER TABLE orders DROP COLUMN reduce_only;
                  ALTER TABLE position_lots DROP COLUMN extra_cost_qty;
-                 ALTER TABLE orders DROP COLUMN fee_policy;
                  ALTER TABLE fills DROP COLUMN fee_components;
                  DELETE FROM schema_meta WHERE version > 3;
                  INSERT INTO schema_meta (version, applied_at) VALUES (3, 'v3');",

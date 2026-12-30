@@ -265,11 +265,17 @@ fn v7_to_v8_migration_preserves_rows_as_null_bindings() {
         })
         .unwrap();
     }
-    // Force a v7 schema by removing the v8-only column and resetting the meta version.
+    // Force a v7 schema by rebuilding a genuine v7 orders table and resetting the meta version.
     {
         let conn = Connection::open(base.with_extension("sqlite")).unwrap();
-        conn.execute_batch("ALTER TABLE orders DROP COLUMN bound_fee_model_json").unwrap();
-        conn.execute("UPDATE schema_meta SET version = 7", []).unwrap();
+        conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
+        conn.execute_batch(
+            "CREATE TABLE orders_v7 AS SELECT id, session_id, symbol, side, qty, price, order_type, status, filled_qty, reserved_amount, created_at_ns, updated_at_ns, reduce_only, fee_policy FROM orders;
+             DROP TABLE orders;
+             ALTER TABLE orders_v7 RENAME TO orders;
+             UPDATE schema_meta SET version = 7;"
+        ).unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
     }
     {
         let j = EventJournal::open(&base).expect("reopen v7 as v8");
@@ -278,8 +284,8 @@ fn v7_to_v8_migration_preserves_rows_as_null_bindings() {
         assert_eq!(orders[0].id, 100);
         assert_eq!(orders[0].fee_policy, FeePolicyVersion::LegacyShare20V1);
         assert!(orders[0].bound_fee_model.is_none());
-        let meta: i64 = j
-            .conn
+        let conn = Connection::open(base.with_extension("sqlite")).unwrap();
+        let meta: i64 = conn
             .query_row("SELECT version FROM schema_meta ORDER BY version DESC LIMIT 1", [], |r| r.get(0))
             .unwrap();
         assert_eq!(meta, 8);
@@ -298,13 +304,15 @@ fn tampered_bound_fee_model_json_is_rejected_on_load() {
             account_id: None,
         })
         .unwrap();
-        // A policy-2 row with a valid-looking JSON but a wrong checksum is
-        // rejected by the bounded decoder on load.
         let mut conn = Connection::open(base.with_extension("sqlite")).unwrap();
         conn.execute(
-            "UPDATE orders SET bound_fee_model_json = ?1 WHERE id = 1",
-            ["0000000000000000"],
+            "INSERT INTO orders (id, session_id, symbol, side, qty, price, order_type, status, filled_qty, reserved_amount, created_at_ns, updated_at_ns, reduce_only, fee_policy, bound_fee_model_json) VALUES (1, 10, 'X', 'Buy', 1, 100, 'Limit', 'New', 0, 100, 1, 1, 0, 2, '0000000000000000')",
+            [],
         ).unwrap();
+    }
+    {
+        let j = EventJournal::open(&base).expect("reopen v8");
+        assert!(j.load_orders().is_err(), "tampered bound_fee_model_json must be rejected");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
