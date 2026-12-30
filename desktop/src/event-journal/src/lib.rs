@@ -922,7 +922,7 @@ impl EventJournal {
             "SELECT fee_policy FROM orders WHERE id=?1", params![sql_id(fill.order_id)?],
             |row| row.get(0),
         )?;
-        if let Some(components) = fill.fee_components {
+        if let Some(components) = fill.fee_components.clone() {
             let total = components.total().map(|fee| fee.0);
             if total.is_none() || total != fill.fee_amount || total != ledger.fee_amount {
                 return Err(JournalError::Constraint("fill fee components do not reconcile".into()));
@@ -1795,7 +1795,7 @@ mod tests {
         assert_eq!(order.fee_policy, FeePolicyVersion::NseCashIntradayEstimate2026V1);
         let restored_fill = &reopened.load_fills().unwrap()[0];
         assert_eq!(restored_fill.id, fill);
-        assert_eq!(restored_fill.fee_components.unwrap().total(), Some(core_types::Money(23)));
+        assert_eq!(restored_fill.fee_components.clone().unwrap().total(), Some(core_types::Money(23)));
         assert_eq!(reopened.load_ledger().unwrap()[0].cash_delta, Some(-1023));
         assert_eq!(reopened.load_idempotency().unwrap()[0].key, "intent-1");
         assert!(reopened.load_risk_state(7).unwrap().unwrap().emergency_locked);
