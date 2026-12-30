@@ -513,7 +513,7 @@ impl OrderManager {
                             return Err(OmsError::RecoveryInconsistent(format!("starting capital mismatch: persisted {}, requested {}; create an explicit new simulation account instead", acct.starting_capital, starting_capital.0)));
                         }
                         Self::recover_from_journal(journal, risk_config, session_id, sim_start_ns)
-                    }
+                    },
                     Ok(None) => {
                         journal
                             .record_account(&AccountRecord {
@@ -553,6 +553,7 @@ impl OrderManager {
                             intent_audits: VecDeque::new(),
                 charge_rule_registry: None,
                 fee_resolution_context: None,
+                        };
                         if oms.journal.as_ref().expect("persistent account journal")
                             .load_emergency_lock().map_err(|error| OmsError::JournalError(error.to_string()))?
                         {
@@ -560,7 +561,7 @@ impl OrderManager {
                         }
                         oms.persist_risk_state()?;
                         Ok(oms)
-                    }
+                    },
                     Err(e) => Err(OmsError::RecoveryInconsistent(e.to_string())),
                 }
             }
