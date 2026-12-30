@@ -15,7 +15,7 @@ fn math_eval(input: &str) -> Output {
 
 #[test]
 fn purged_cv_command_reads_all_header_fields_and_interval_payload() {
-    let output = math_eval("PURGED_CV  2\t0 0  0, 1, 1 | 10, 11, 11\n");
+    let output = math_eval("PURGED_CV\t 2\t0 0  0, 1, 1 | 10, 11, 11\n");
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).trim_end(),
@@ -44,4 +44,20 @@ fn partition_commands_reject_incomplete_headers_and_invalid_intervals() {
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
     assert!(String::from_utf8_lossy(&output.stderr).contains("interval 0 expects start,end,label_ms"));
+}
+
+#[test]
+fn partition_commands_reject_semantically_invalid_observations() {
+    let cases = [
+        ("PURGED_CV 2 0 0 10,0,10|15,16,16\n", "interval 0 start_ms exceeds end_ms"),
+        ("PURGED_CV 2 0 0 0,2,-1|15,16,16\n", "interval 0 label_available_ms precedes start_ms"),
+        ("CPCV 3 2 0 0 3 0,1,1|0,2,2|10,11,11\n", "interval 1 start_ms is not strictly increasing"),
+        ("CPCV 3 2 0 0 3 10,11,11|5,7,7|20,21,21\n", "interval 1 start_ms is not strictly increasing"),
+    ];
+    for (input, expected_error) in cases {
+        let output = math_eval(input);
+        assert!(!output.status.success(), "input accepted: {input:?}");
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(expected_error));
+    }
 }
