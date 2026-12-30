@@ -788,11 +788,15 @@ fn subscription_manager_mixed_mode_caps_enforced() {
 
     // Try change_mode with 2002 Ltpc solo -> fails with count 2001, limit 2000.
     // First subscribe back to 2001 Ltpc to set up the scenario.
-    mgr.subscribe(&inst_id("NSE_EQ|INE00000000001"), UpstoxV3Mode::Ltpc, 10_001)
+    mgr.subscribe(&inst_id("NSE_EQ|INE_EXTRA_1"), UpstoxV3Mode::Ltpc, 10_001)
         .expect("re-subscribe ltpc must pass");
     assert_eq!(mgr.mode_count(UpstoxV3Mode::Ltpc), 2001);
+    // Subscribe 2 fresh Ltpc (so Ltpc == 2002, Full == 1), THEN call change_mode -> projects 2001 Ltpc + 2 Full -> fails
+    mgr.subscribe(&inst_id("NSE_EQ|INE_EXTRA_2"), UpstoxV3Mode::Ltpc, 10_003)
+        .expect("extra ltpc subscribe must pass");
+    assert_eq!(mgr.mode_count(UpstoxV3Mode::Ltpc), 2002);
     let err2 = mgr
-        .change_mode(&inst_id("NSE_EQ|INE00000000001"), UpstoxV3Mode::Full, 10_002)
+        .change_mode(&inst_id("NSE_EQ|INE_EXTRA_1"), UpstoxV3Mode::Full, 10_002)
         .expect_err("change_mode must fail: projected Ltpc exceeds mixed cap");
     assert!(matches!(
         err2,
@@ -807,10 +811,6 @@ fn subscription_manager_mixed_mode_caps_enforced() {
     assert_eq!(mgr.mode_count(UpstoxV3Mode::Full), 1);
 
     // Clear mixed mode: unsubscribe the Full subscription.
-    let unsub_ok = mgr.unsubscribe(&inst_id("NSE_EQ|INE002A01018"), UpstoxV3Mode::Full, 20_000);
-    // Note: the inst above may not exist; check a known one.
-    let _ = unsub_ok;
-    // Unsubscribe the actual Full subscription.
     let unsub_result = mgr.unsubscribe(&change_inst, UpstoxV3Mode::Full, 20_001);
     assert!(unsub_result, "unsubscribe must return true for existing subscription");
     assert_eq!(mgr.mode_count(UpstoxV3Mode::Full), 0);
