@@ -526,8 +526,16 @@ fn bound_paper_fee_admission_reserves_and_recovers_immutable_model() {
     let mark = MarketDataSnapshot {
         instrument_id: "TCS".into(), bid: Price(9_999), ask: Price(10_001), timestamp_ms: 1_000,
     };
+    assert!(matches!(recovered.submit_reduce_only_exit(
+        "stale-bound-exit", "TCS".into(), Price(10_000), Qty(2), Some(&mark), 7_000_000_000, 7_000,
+    ), Err(OmsError::RiskRejected(_, _))));
+    assert!(matches!(recovered.risk_engine().get_session_state()
+        .processed_idempotency_keys.get("stale-bound-exit"), Some(RiskDecision::Rejected {
+            reason: RejectionReason::StaleMarketData { .. },
+        })));
+    let fresh_mark = MarketDataSnapshot { timestamp_ms: 7_001, ..mark };
     let exit = recovered.submit_reduce_only_exit(
-        "bound-exit", "TCS".into(), Price(10_000), Qty(2), Some(&mark), 1_006_000_000, 1_000,
+        "bound-exit", "TCS".into(), Price(10_000), Qty(2), Some(&fresh_mark), 7_001_000_000, 7_001,
     ).unwrap();
     let order = recovered.get_order(exit).unwrap();
     assert!(order.reduce_only);
@@ -535,8 +543,8 @@ fn bound_paper_fee_admission_reserves_and_recovers_immutable_model() {
     recovered.process_simulation_events(&[ExecutionEvent::Fill {
         classification: EventClassification::SIMULATION_ONLY,
         order_id: exit, symbol: "TCS".into(), side: Side::Sell, price: Price(10_000),
-        qty: Qty(2), cumulative_qty: Qty(2), timestamp_ns: 1_007_000_000,
-    }], 1_007_000_000).unwrap();
+        qty: Qty(2), cumulative_qty: Qty(2), timestamp_ns: 7_002_000_000,
+    }], 7_002_000_000).unwrap();
     assert_eq!(recovered.ledger().held_quantity("TCS"), Qty(6));
     assert_eq!(recovered.ledger().cash_balance, Money(4_939_860));
     drop(recovered);
@@ -594,6 +602,10 @@ fn uncommitted_reduce_only_approval_does_not_mask_stale_quotes() {
     assert!(risk.evaluate_reduce_only_exit_for_admission(&intent, Some(&mark), 1_000).is_approved());
     assert!(matches!(risk.evaluate_reduce_only_exit_for_admission(&intent, Some(&mark), 7_000),
         RiskDecision::Rejected { reason: RejectionReason::StaleMarketData { .. } }));
+    assert!(risk.get_session_state().order_timestamps.is_empty());
+    risk.record_validated_admission("first-exit", 1_000);
+    risk.record_validated_admission("later-exit", 7_000);
+    assert_eq!(risk.get_session_state().order_timestamps, vec![7_000]);
 }
 
 #[test]

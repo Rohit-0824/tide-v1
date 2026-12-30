@@ -2476,6 +2476,7 @@ impl OrderManager {
                     o.state = OrderState::Rejected;
                     o.updated_at_ns = now_ns;
                 }
+                self.risk_engine.record_validated_decision(idempotency_key, decision_clone, risk_now_ms);
                 Err(OmsError::RiskRejected(order_id, reason.to_string()))
             }
         }

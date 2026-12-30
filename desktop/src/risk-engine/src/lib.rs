@@ -1445,9 +1445,18 @@ impl RiskEngine {
 
     /// The serial OMS publishes the validated approval after admission commits.
     pub fn record_validated_admission(&self, idempotency_key: &str, risk_now_ms: u64) {
+        self.record_validated_decision(idempotency_key, RiskDecision::Approved, risk_now_ms);
+    }
+
+    /// Mirror a durable decision. Only accepted orders use a rate slot.
+    pub fn record_validated_decision(&self, idempotency_key: &str, decision: RiskDecision, risk_now_ms: u64) {
         let mut state = self.state.write().unwrap();
-        state.processed_idempotency_keys.insert(idempotency_key.to_string(), RiskDecision::Approved);
-        state.order_timestamps.push(risk_now_ms);
+        if decision.is_approved() {
+            let cutoff = risk_now_ms.saturating_sub(1_000);
+            state.order_timestamps.retain(|&timestamp| timestamp >= cutoff);
+            state.order_timestamps.push(risk_now_ms);
+        }
+        state.processed_idempotency_keys.insert(idempotency_key.to_string(), decision);
     }
 
     /// Risk-reducing exit admission.
