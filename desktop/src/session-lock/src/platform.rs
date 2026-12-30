@@ -150,8 +150,13 @@ fn filetime_to_u64(value: &FILETIME) -> u64 {
 
 /// Computes busy CPU in parts per 10,000 from two monotonic samples.
 ///
-/// `None` on the first sample, a backward/wrapping counter, zero elapsed
-/// kernel time, or a negative busy delta. Values are clamped to `10_000`.
+/// Windows kernel time includes idle time, so the interval total is
+/// `delta_kernel + delta_user` and busy is `total - delta_idle`.
+///
+/// `None` on the first sample, a backward/wrapping counter, a zero total, an
+/// invalid idle/kernel relationship, or an impossible busy/total ratio.
+/// There is no clamping: an impossible ratio fails closed instead of being
+/// reported as a plausible value.
 pub(crate) fn compute_cpu_bps(previous: Option<HostTimes>, current: HostTimes) -> Option<u16> {
     let previous = previous?;
     if current.kernel < current.idle
@@ -161,21 +166,17 @@ pub(crate) fn compute_cpu_bps(previous: Option<HostTimes>, current: HostTimes) -
     {
         return None;
     }
-    let total = current.kernel - previous.kernel;
+    let total = (current.kernel - previous.kernel).checked_add(current.user - previous.user)?;
     if total == 0 {
         return None;
     }
-    let current_busy = current
-        .kernel
-        .checked_sub(current.idle)?
-        .checked_add(current.user)?;
-    let previous_busy = previous
-        .kernel
-        .checked_sub(previous.idle)?
-        .checked_add(previous.user)?;
+    let current_busy = (current.kernel - current.idle).checked_add(current.user)?;
+    let previous_busy = (previous.kernel - previous.idle).checked_add(previous.user)?;
     let busy = current_busy.checked_sub(previous_busy)?;
-    let bps = (busy as u128 * 10_000) / (total as u128);
-    Some(bps.min(10_000) as u16)
+    if busy > total {
+        return None;
+    }
+    Some(((busy as u128 * 10_000) / (total as u128)) as u16)
 }
 
 fn current_system_times() -> Option<HostTimes> {
@@ -713,7 +714,7 @@ mod tests {
     }
 
     #[test]
-    fn compute_cpu_bps_clamps_to_ten_thousand() {
+    fn compute_cpu_bps_fully_busy_returns_max() {
         let previous = HostTimes {
             idle: 0,
             kernel: 0,
@@ -722,13 +723,43 @@ mod tests {
         let current = HostTimes {
             idle: 0,
             kernel: 1_000,
-            user: 0,
+            user: 1_000,
         };
         assert_eq!(compute_cpu_bps(Some(previous), current), Some(10_000));
     }
 
     #[test]
-    fn compute_cpu_bps_calculates_busy_ratio() {
+    fn compute_cpu_bps_entirely_idle_returns_zero() {
+        let previous = HostTimes {
+            idle: 0,
+            kernel: 0,
+            user: 0,
+        };
+        let current = HostTimes {
+            idle: 1_000,
+            kernel: 1_000,
+            user: 0,
+        };
+        assert_eq!(compute_cpu_bps(Some(previous), current), Some(0));
+    }
+
+    #[test]
+    fn compute_cpu_bps_user_mode_only() {
+        let previous = HostTimes {
+            idle: 0,
+            kernel: 0,
+            user: 0,
+        };
+        let current = HostTimes {
+            idle: 1_000,
+            kernel: 1_000,
+            user: 500,
+        };
+        assert_eq!(compute_cpu_bps(Some(previous), current), Some(3_333));
+    }
+
+    #[test]
+    fn compute_cpu_bps_mixed_kernel_user() {
         let previous = HostTimes {
             idle: 0,
             kernel: 0,
@@ -737,9 +768,90 @@ mod tests {
         let current = HostTimes {
             idle: 500,
             kernel: 1_000,
+            user: 500,
+        };
+        assert_eq!(compute_cpu_bps(Some(previous), current), Some(6_666));
+    }
+
+    #[test]
+    fn compute_cpu_bps_mixed_with_nonzero_previous() {
+        let previous = HostTimes {
+            idle: 1_000,
+            kernel: 2_000,
+            user: 1_000,
+        };
+        let current = HostTimes {
+            idle: 1_500,
+            kernel: 3_000,
+            user: 1_500,
+        };
+        assert_eq!(compute_cpu_bps(Some(previous), current), Some(6_666));
+    }
+
+    #[test]
+    fn compute_cpu_bps_rejects_zero_total_with_user_activity() {
+        let previous = HostTimes {
+            idle: 500,
+            kernel: 1_000,
+            user: 250,
+        };
+        let current = HostTimes {
+            idle: 500,
+            kernel: 1_000,
+            user: 250,
+        };
+        assert_eq!(compute_cpu_bps(Some(previous), current), None);
+    }
+
+    #[test]
+    fn compute_cpu_bps_huge_counters_do_not_overflow() {
+        let previous = HostTimes {
+            idle: 0,
+            kernel: 0,
             user: 0,
         };
-        assert_eq!(compute_cpu_bps(Some(previous), current), Some(5_000));
+        let current = HostTimes {
+            idle: 0,
+            kernel: u64::MAX / 2,
+            user: u64::MAX / 2,
+        };
+        assert_eq!(compute_cpu_bps(Some(previous), current), Some(10_000));
+    }
+
+    #[test]
+    fn compute_cpu_bps_rejects_u64_overflow_in_deltas() {
+        let previous = HostTimes {
+            idle: 0,
+            kernel: 0,
+            user: 0,
+        };
+        let current = HostTimes {
+            idle: 0,
+            kernel: u64::MAX - 100,
+            user: u64::MAX - 50,
+        };
+        assert_eq!(compute_cpu_bps(Some(previous), current), None);
+    }
+
+    #[test]
+    fn compute_cpu_bps_recovers_after_invalid_observation() {
+        let previous = HostTimes {
+            idle: 0,
+            kernel: 0,
+            user: 0,
+        };
+        let invalid = HostTimes {
+            idle: 500,
+            kernel: 200,
+            user: 50,
+        };
+        assert_eq!(compute_cpu_bps(Some(previous), invalid), None);
+        let recovered = HostTimes {
+            idle: 1_000,
+            kernel: 3_000,
+            user: 1_000,
+        };
+        assert_eq!(compute_cpu_bps(Some(previous), recovered), Some(7_500));
     }
 
     #[test]
