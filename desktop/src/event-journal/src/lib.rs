@@ -403,7 +403,6 @@ impl EventJournal {
                      CREATE INDEX IF NOT EXISTS idx_orders_session_id ON orders(session_id);",
                 )?;
                 if tx.prepare("PRAGMA foreign_key_check")?.exists([])? {
-                    conn.pragma_update(None, "foreign_keys", "ON")?;
                     return Err(JournalError::Constraint("orders v8 rebuild violated foreign keys".into()));
                 }
             }
