@@ -149,20 +149,20 @@ impl OrderState {
     }
 }
 
-fn allowed_transitions(from: OrderState, event: &str) -> Option<Vec<OrderState>> {
+fn allowed_transitions(from: OrderState, event: &str) -> Option<&'static [OrderState]> {
     match (from, event) {
-        (OrderState::New, "risk_approved") => Some(vec![OrderState::Accepted]),
-        (OrderState::New, "risk_rejected") => Some(vec![OrderState::Rejected]),
+        (OrderState::New, "risk_approved") => Some(&[OrderState::Accepted][..]),
+        (OrderState::New, "risk_rejected") => Some(&[OrderState::Rejected][..]),
         (OrderState::Accepted, "fill") => {
-            Some(vec![OrderState::PartiallyFilled, OrderState::Filled])
+            Some(&[OrderState::PartiallyFilled, OrderState::Filled][..])
         }
         (OrderState::PartiallyFilled, "fill") => {
-            Some(vec![OrderState::PartiallyFilled, OrderState::Filled])
+            Some(&[OrderState::PartiallyFilled, OrderState::Filled][..])
         }
-        (OrderState::Accepted, "cancel") => Some(vec![OrderState::Canceled]),
-        (OrderState::PartiallyFilled, "cancel") => Some(vec![OrderState::Canceled]),
-        (OrderState::Accepted, "expire") => Some(vec![OrderState::Expired]),
-        (OrderState::PartiallyFilled, "expire") => Some(vec![OrderState::Expired]),
+        (OrderState::Accepted, "cancel") => Some(&[OrderState::Canceled][..]),
+        (OrderState::PartiallyFilled, "cancel") => Some(&[OrderState::Canceled][..]),
+        (OrderState::Accepted, "expire") => Some(&[OrderState::Expired][..]),
+        (OrderState::PartiallyFilled, "expire") => Some(&[OrderState::Expired][..]),
         _ => None,
     }
 }
