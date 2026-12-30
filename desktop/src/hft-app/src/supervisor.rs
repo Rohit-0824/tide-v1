@@ -448,9 +448,18 @@ pub enum PreflightStopReason {
 /// one scheduler instance per autonomous session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BoundedAutonomousScheduler {
-    max_queue_depth: usize,
-    tick_sequence: u64,
-    cohort_id: CohortId,
+    pub(crate) max_queue_depth: usize,
+    pub(crate) tick_sequence: u64,
+    pub(crate) cohort_id: CohortId,
+    pub(crate) last_cohort: Option<CohortStamp>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CohortStamp {
+    pub cohort_id: CohortId,
+    pub feed_generation: u64,
+    pub market_generation: u64,
+    pub timestamp_ms: u64,
 }
 
 impl BoundedAutonomousScheduler {
@@ -459,6 +468,7 @@ impl BoundedAutonomousScheduler {
             max_queue_depth,
             tick_sequence: 0,
             cohort_id,
+            last_cohort: None,
         }
     }
 
@@ -468,6 +478,32 @@ impl BoundedAutonomousScheduler {
             return Err(PreflightStopReason::QueueBoundExceeded);
         }
         Ok(())
+    }
+
+    pub fn cohort_id(&self) -> &CohortId {
+        &self.cohort_id
+    }
+
+    pub fn current_tick(&self) -> u64 {
+        self.tick_sequence
+    }
+
+    pub fn admit_tick(&mut self, stamp: CohortStamp) -> Result<u64, PreflightStopReason> {
+        if stamp.cohort_id != self.cohort_id {
+            return Err(PreflightStopReason::StaleCohort);
+        }
+        if let Some(prev) = &self.last_cohort {
+            if stamp.feed_generation < prev.feed_generation
+                || stamp.market_generation < prev.market_generation
+                || stamp.timestamp_ms < prev.timestamp_ms
+                || stamp == *prev
+            {
+                return Err(PreflightStopReason::StaleCohort);
+            }
+        }
+        self.tick_sequence = self.tick_sequence.checked_add(1).ok_or(PreflightStopReason::QueueBoundExceeded)?;
+        self.last_cohort = Some(stamp);
+        Ok(self.tick_sequence)
     }
 
     pub fn next_tick(&mut self) -> u64 {
@@ -1043,16 +1079,25 @@ impl ControlService {
         symbol: &str,
         evaluators: &mut [&mut dyn PaperStrategyEvaluator],
     ) -> Result<AutonomousPaperTickReport, AppError> {
-        self.bounded_scheduler.check_bound(evaluators.len()).map_err(|_reason| {
-            AppError::InvalidTransition(format!(
-                "strategy evaluator count {} meets or exceeds max_queue_depth {} (QueueBoundExceeded)",
-                evaluators.len(),
-                self.health_guard.config.max_queue_depth
-            ))
-        })?;
-        self.bounded_scheduler.next_tick();
-
         let mut abstentions: Vec<(String, StrategyAbstentionReason)> = Vec::new();
+
+        if let Err(reason) = self.bounded_scheduler.check_bound(evaluators.len()) {
+            return Ok(AutonomousPaperTickReport {
+                tick_outcome: SupervisorTickOutcome {
+                    session_status: self.session.status,
+                    feed_status: self.feed.status(),
+                    feed_action: FeedAction::NoOp,
+                    auto_paused: false,
+                    pause_reason: None,
+                    orders_submitted: 0,
+                    orders_canceled: 0,
+                },
+                evaluated_count: 0,
+                signals_emitted: 0,
+                abstentions,
+                preflight_stop_reason: Some(reason),
+            });
+        }
 
         let pre_block = if !still_authorized() {
             Some(PreflightStopReason::Unauthorized)
@@ -1148,6 +1193,32 @@ impl ControlService {
             });
         };
 
+        // Admit the tick to the bounded scheduler (typed rejection).
+        let stamp = CohortStamp {
+            cohort_id: self.bounded_scheduler.cohort_id().clone(),
+            feed_generation,
+            market_generation: self.market_generation,
+            timestamp_ms: now_ms,
+        };
+        let tick_sequence = match self.bounded_scheduler.admit_tick(stamp) {
+            Ok(ts) => ts,
+            Err(reason) => {
+                for ev in evaluators.iter() {
+                    abstentions.push((
+                        ev.identity().strategy_id.clone(),
+                        preflight_stop_reason_to_abstention(&reason),
+                    ));
+                }
+                return Ok(AutonomousPaperTickReport {
+                    tick_outcome: preflight,
+                    evaluated_count: 0,
+                    signals_emitted: 0,
+                    abstentions,
+                    preflight_stop_reason: Some(reason),
+                });
+            }
+        };
+
         let qualification = self.qualification_status_view();
         let obs = PaperObservation {
             timestamp_ms: now_ms,
@@ -1157,7 +1228,7 @@ impl ControlService {
             feed_generation,
             market_generation: self.market_generation,
             market_ready: true,
-            tick_sequence: self.bounded_scheduler.current_tick(),
+            tick_sequence,
         };
 
         let mut evaluated_count = 0usize;
