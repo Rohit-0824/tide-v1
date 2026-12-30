@@ -397,6 +397,8 @@ pub enum StrategyAbstentionReason {
     SessionNotRunning,
     Unauthorized,
     InsufficientCapital,
+    QueueBoundExceeded,
+    StaleCohort,
     Custom(String),
 }
 
@@ -1155,6 +1157,7 @@ impl ControlService {
             feed_generation,
             market_generation: self.market_generation,
             market_ready: true,
+            tick_sequence: self.bounded_scheduler.current_tick(),
         };
 
         let mut evaluated_count = 0usize;

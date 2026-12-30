@@ -62,12 +62,11 @@ mod replay_control;
 pub use replay_control::{ReplayCommand, ReplayRegistration, ReplayView};
 mod supervisor;
 pub use supervisor::{
-    AutonomousPaperTickReport, BoundedAutonomousScheduler, CohortId, PaperObservation,
-    PaperOrderIntent, PaperStrategyDecision, PaperStrategyEvaluator, PreflightStopReason,
-    QualifiedPaperOrderIntent, RuntimeHealthConfig, RuntimeHealthGuard,
-    RuntimeHealthState, StrategyAbstentionReason, StrategyIdentity, StrategySignal,
-    StrategySignalMetadata, SupervisorDrainReport, SupervisorReadiness, SupervisorTickOutcome,
-    encode_cohort_id, generate_instance_nonce,
+    AutonomousPaperTickReport, PaperObservation, PaperOrderIntent, PaperStrategyDecision,
+    PaperStrategyEvaluator, PreflightStopReason, QualifiedPaperOrderIntent, RuntimeHealthConfig,
+    RuntimeHealthGuard, RuntimeHealthState, StrategyAbstentionReason, StrategyIdentity,
+    StrategySignal, StrategySignalMetadata, SupervisorDrainReport, SupervisorReadiness,
+    SupervisorTickOutcome,
 };
 pub use market_data::replay::{ReplaySpeed, ReplayState};
 pub use market_data::SourceClass;

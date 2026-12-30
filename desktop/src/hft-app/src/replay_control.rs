@@ -84,7 +84,6 @@ pub struct ReplayView {
     /// Distinct per replay data source; never reused across disjoint sources.
     pub cohort_id: String,
     /// Monotonic cohort sequence bumped on every successfully applied cohort batch.
-    pub instance_nonce: String,
     pub cohort_seq: u64,
 }
 
