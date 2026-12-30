@@ -2241,7 +2241,7 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
                     decision: serde_json::to_string(&RiskDecision::Approved)
                         .unwrap_or_else(|_| "Approved".to_string()),
                 };
-                let snap = self.account_snapshot(reserved_total, &self.ledger.clone());
+                let snap = self.account_snapshot(reserved_total, &self.ledger);
                 let journal_result = self.write_order_record(&rec, Some(&idem), Some(&snap));
                 if let Err(e) = journal_result {
                     if side == Side::Buy {
@@ -2296,7 +2296,7 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
                     decision: serde_json::to_string(&decision_clone)
                         .unwrap_or_else(|_| format!("{:?}", decision_clone)),
                 };
-                let snap = self.account_snapshot(self.total_reserved, &self.ledger.clone());
+                let snap = self.account_snapshot(self.total_reserved, &self.ledger);
                 if let Err(e) = self.write_order_record(&rec, Some(&idem), Some(&snap)) {
                     self.orders.remove(&order_id);
                     self.idempotency_map.remove(idempotency_key);
@@ -2390,7 +2390,7 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
                     order_id: Some(order_id),
                     decision: serde_json::to_string(&RiskDecision::Approved).unwrap_or_else(|_| "Approved".to_string()),
                 };
-                let snap = self.account_snapshot(self.total_reserved, &self.ledger.clone());
+                let snap = self.account_snapshot(self.total_reserved, &self.ledger);
                 if let Err(e) = self.write_order_record(&rec, Some(&idem), Some(&snap)) {
                     self.orders.remove(&order_id);
                     self.idempotency_map.remove(idempotency_key);
@@ -2431,7 +2431,7 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
                     order_id: Some(order_id),
                     decision: serde_json::to_string(&decision_clone).unwrap_or_else(|_| format!("{:?}", decision_clone)),
                 };
-                let snap = self.account_snapshot(self.total_reserved, &self.ledger.clone());
+                let snap = self.account_snapshot(self.total_reserved, &self.ledger);
                 if let Err(e) = self.write_order_record(&rec, Some(&idem), Some(&snap)) {
                     self.orders.remove(&order_id);
                     self.idempotency_map.remove(idempotency_key);
@@ -2623,7 +2623,7 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
                     decision: serde_json::to_string(&RiskDecision::Approved)
                         .unwrap_or_else(|_| "Approved".to_string()),
                 };
-                let snap = self.account_snapshot(reserved_total, &self.ledger.clone());
+                let snap = self.account_snapshot(reserved_total, &self.ledger);
                 let journal_result = self.write_order_record(&rec, Some(&idem), Some(&snap));
                 if let Err(e) = journal_result {
                     if side == Side::Buy {
@@ -2677,7 +2677,7 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
                     decision: serde_json::to_string(&decision_clone)
                         .unwrap_or_else(|_| format!("{:?}", decision_clone)),
                 };
-                let snap = self.account_snapshot(self.total_reserved, &self.ledger.clone());
+                let snap = self.account_snapshot(self.total_reserved, &self.ledger);
                 if let Err(e) = self.write_order_record(&rec, Some(&idem), Some(&snap)) {
                     self.orders.remove(&order_id);
                     self.idempotency_map.remove(idempotency_key);
@@ -2836,7 +2836,7 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
                     decision: serde_json::to_string(&RiskDecision::Approved)
                         .unwrap_or_else(|_| "Approved".to_string()),
                 };
-                let snap = self.account_snapshot(reserved_total, &self.ledger.clone());
+                let snap = self.account_snapshot(reserved_total, &self.ledger);
                 let journal_result = self.write_order_record_with_fail(
                     &rec,
                     Some(&idem),
@@ -2879,7 +2879,7 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
                     decision: serde_json::to_string(&decision_clone)
                         .unwrap_or_else(|_| format!("{:?}", decision_clone)),
                 };
-                let snap = self.account_snapshot(self.total_reserved, &self.ledger.clone());
+                let snap = self.account_snapshot(self.total_reserved, &self.ledger);
                 if let Err(e) = self.write_order_record_with_fail(
                     &rec,
                     Some(&idem),
@@ -2939,7 +2939,7 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
             order_id: Some(order_id),
             decision: serde_json::to_string(&decision).unwrap_or_else(|_| "Rejected".to_string()),
         };
-        let snap = self.account_snapshot(self.total_reserved, &self.ledger.clone());
+        let snap = self.account_snapshot(self.total_reserved, &self.ledger);
         if let Err(e) = self.write_order_record(&rec, Some(&idem), Some(&snap)) {
             self.orders.remove(&order_id);
             self.idempotency_map.remove(idempotency_key);
@@ -3345,7 +3345,7 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
             .total_reserved
             .checked_sub(release)
             .ok_or(OmsError::Overflow)?;
-        let snap = self.account_snapshot(new_total, &self.ledger.clone());
+        let snap = self.account_snapshot(new_total, &self.ledger);
         let upd = OrderStateUpdate {
             order_id,
             status: new_state.as_str().to_string(),
