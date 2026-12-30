@@ -177,7 +177,7 @@ impl ActiveReplay {
             gaps: self.gaps,
             fault: self.fault.clone(),
             cohort_id: format!(
-                "{}:{}",
+                "replay:{}:{}",
                 self.registration.stream_id, self.registration.instrument.instrument_id
             ),
             cohort_seq: self.cohort_seq,

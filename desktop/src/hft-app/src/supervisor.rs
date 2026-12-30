@@ -223,6 +223,7 @@ fn validate_strategy_signal(signal: &StrategySignal) -> Result<(), AppError> {
         return Err(AppError::InvalidTransition(
             "reduce-only strategy signal must be a Sell exit".into(),
         ));
+    }
     if signal.metadata.generated_at_ms == 0 {
         return Err(AppError::InvalidTransition(
             "strategy signal generated_at_ms must be non-zero".into(),
@@ -1740,6 +1741,9 @@ mod tests {
                 generated_at_ms: 120,
                 reduce_only: false,
                 rationale: Some("momentum breakout".into()),
+                feed_generation: 0,
+                market_generation: 0,
+                tick_sequence: 0,
             },
             symbol: "TCS".into(),
             side: Side::Buy,

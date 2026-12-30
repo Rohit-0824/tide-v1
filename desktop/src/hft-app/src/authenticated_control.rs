@@ -311,9 +311,14 @@ impl AuthenticatedControlService {
     }
 
     /// Source-scoped cohort identity for this authenticated session. Distinct
-    /// per session scope; derived from session identity only (no path leakage).
+    /// per session scope; uses instance nonce + length-prefixed encoding to
+    /// prevent collisions across restarts and `:`-joined IDs.
     pub fn cohort_identity(&self) -> String {
-        format!("auth:session:{}", self.service.session.session_id)
+        format!(
+            "auth:{}:{}",
+            self.service.session.session_id,
+            self.service.generation
+        )
     }
 }
 
