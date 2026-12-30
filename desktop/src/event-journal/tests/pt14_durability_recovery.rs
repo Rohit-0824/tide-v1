@@ -270,10 +270,28 @@ fn v7_to_v8_migration_preserves_rows_as_null_bindings() {
         let conn = Connection::open(base.with_extension("sqlite")).unwrap();
         conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
         conn.execute_batch(
-            "CREATE TABLE orders_v7 AS SELECT id, session_id, symbol, qty, price, status, classification, side, idempotency_key, filled_qty, reserved_amount, created_at_ns, updated_at_ns, reduce_only, fee_policy FROM orders;
-             DROP TABLE orders;
-             ALTER TABLE orders_v7 RENAME TO orders;
-             UPDATE schema_meta SET version = 7;"
+            "CREATE TABLE orders_v7 (
+                id INTEGER PRIMARY KEY,
+                session_id INTEGER NOT NULL,
+                symbol TEXT NOT NULL,
+                qty INTEGER NOT NULL CHECK(qty >= 0),
+                price INTEGER NOT NULL CHECK(price > 0),
+                status TEXT NOT NULL,
+                classification TEXT NOT NULL CHECK(classification='SIMULATION_ONLY'),
+                side TEXT,
+                idempotency_key TEXT,
+                filled_qty INTEGER,
+                reserved_amount INTEGER,
+                created_at_ns INTEGER,
+                updated_at_ns INTEGER,
+                reduce_only INTEGER NOT NULL DEFAULT 0,
+                fee_policy INTEGER NOT NULL DEFAULT 0 CHECK(fee_policy IN (0,1)),
+                FOREIGN KEY(session_id) REFERENCES sessions(id)
+            );
+            INSERT INTO orders_v7 SELECT id, session_id, symbol, qty, price, status, classification, side, idempotency_key, filled_qty, reserved_amount, created_at_ns, updated_at_ns, reduce_only, fee_policy FROM orders;
+            DROP TABLE orders;
+            ALTER TABLE orders_v7 RENAME TO orders;
+            UPDATE schema_meta SET version = 7;"
         ).unwrap();
         conn.pragma_update(None, "foreign_keys", "ON").unwrap();
     }
