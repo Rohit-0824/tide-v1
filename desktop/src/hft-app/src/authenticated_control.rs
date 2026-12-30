@@ -311,13 +311,9 @@ impl AuthenticatedControlService {
     }
 
     /// Source-scoped cohort identity for this authenticated session. Distinct
-    /// per `(data_dir, journal_path)` workstation/session scope; never reused
-    /// across disjoint authenticated contexts.
+    /// per session scope; derived from session identity only (no path leakage).
     pub fn cohort_identity(&self) -> String {
-        format!(
-            "auth:{}:{}",
-            self.service.config.data_dir, self.service.config.journal_path
-        )
+        format!("auth:session:{}", self.service.session.session_id)
     }
 }
 

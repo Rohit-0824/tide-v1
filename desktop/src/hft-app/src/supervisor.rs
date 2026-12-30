@@ -377,7 +377,7 @@ pub enum StrategyAbstentionReason {
 /// and replay cohorts. One cohort per `(stream_id, instrument_id)` source
 /// scope; never reused across disjoint market data sources.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-struct CohortId(pub String);
+pub(crate) struct CohortId(pub String);
 
 /// Typed reason a preflight check stopped an autonomous tick before any
 /// evaluator was advanced (CODEX-010). Fail-closed: every preflight stop
@@ -399,7 +399,7 @@ enum PreflightStopReason {
 /// source-scoped cohort identity. Owned by the `ControlService` actor;
 /// one scheduler instance per autonomous session.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct BoundedAutonomousScheduler {
+pub(crate) struct BoundedAutonomousScheduler {
     max_queue_depth: usize,
     tick_sequence: u64,
     cohort_id: CohortId,
@@ -996,19 +996,14 @@ impl ControlService {
         symbol: &str,
         evaluators: &mut [&mut dyn PaperStrategyEvaluator],
     ) -> Result<AutonomousPaperTickReport, AppError> {
-        let cohort_id = CohortId(format!("auto:{symbol}"));
-        let mut scheduler = BoundedAutonomousScheduler::new(
-            self.health_guard.config.max_queue_depth,
-            cohort_id,
-        );
-        scheduler.check_bound(evaluators.len()).map_err(|reason| {
+        self.bounded_scheduler.check_bound(evaluators.len()).map_err(|reason| {
             AppError::InvalidTransition(format!(
                 "strategy evaluator count {} meets or exceeds max_queue_depth {}",
                 evaluators.len(),
                 self.health_guard.config.max_queue_depth
             ))
         })?;
-        scheduler.next_tick();
+        self.bounded_scheduler.next_tick();
 
         let mut abstentions: Vec<(String, StrategyAbstentionReason)> = Vec::new();
 
@@ -1189,6 +1184,16 @@ impl ControlService {
                         abstentions.push((
                             expected_id.strategy_id,
                             StrategyAbstentionReason::SymbolMismatch,
+                        ));
+                        continue;
+                    }
+                    // Reject signals with future or stale generated_at_ms.
+                    if sig.metadata.generated_at_ms > now_ms
+                        || now_ms.saturating_sub(sig.metadata.generated_at_ms) > 60_000
+                    {
+                        abstentions.push((
+                            expected_id.strategy_id,
+                            StrategyAbstentionReason::StaleData,
                         ));
                         continue;
                     }

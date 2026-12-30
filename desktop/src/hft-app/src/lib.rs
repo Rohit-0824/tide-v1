@@ -1611,6 +1611,8 @@ pub struct ControlService {
     health_guard: RuntimeHealthGuard,
     last_monotonic_ms: Option<u64>,
     last_heartbeat_ms: Option<u64>,
+    /// Actor-owned bounded autonomous scheduler (persistent across ticks).
+    bounded_scheduler: supervisor::BoundedAutonomousScheduler,
 }
 
 impl ControlService {
@@ -1673,6 +1675,10 @@ impl ControlService {
             health_guard: RuntimeHealthGuard::new(RuntimeHealthConfig::default()),
             last_monotonic_ms: None,
             last_heartbeat_ms: None,
+            bounded_scheduler: supervisor::BoundedAutonomousScheduler::new(
+                RuntimeHealthConfig::default().max_queue_depth,
+                supervisor::CohortId("default".to_string()),
+            ),
         };
 
         svc.reconcile_emergency(current_timestamp_ms())?;
