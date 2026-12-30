@@ -2951,7 +2951,7 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
             created_at_ns: i64_ns(o.created_at_ns),
             updated_at_ns: i64_ns(o.updated_at_ns),
             reduce_only: Some(o.reduce_only),
-            bound_fee_model: None,
+            bound_fee_model: o.bound_fee_model.clone(),
         }
     }
 
