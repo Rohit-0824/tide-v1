@@ -216,6 +216,8 @@ pub struct Order {
     pub filled_qty: Qty,
     #[serde(default)]
     pub fee_policy: FeePolicyVersion,
+    #[serde(default)]
+    pub bound_fee_model: Option<core_types::fees::BoundFeeModel>,
     #[serde(skip)]
     executed_turnover: Money,
     pub state: OrderState,
@@ -393,6 +395,8 @@ pub struct OrderManager {
     ledger: LedgerAccount,
     total_reserved: Money,
     validated_fee_policy: FeePolicyVersion,
+    charge_rule_registry: Option<core_types::fees::ChargeRuleRegistry>,
+    fee_resolution_context: Option<core_types::fees::FeeResolutionContext>,
     committed_cohorts: HashMap<(u64, u64), MatcherCohortRecord>,
     max_matcher_run_id: u64,
     recovery_blocked: bool,
@@ -1745,6 +1749,12 @@ impl OrderManager {
     /// Applies to future validated paper orders; an accepted order retains its version.
     pub fn set_validated_fee_policy(&mut self, policy: FeePolicyVersion) {
         self.validated_fee_policy = policy;
+    }
+    pub fn set_charge_rule_registry(&mut self, r: core_types::fees::ChargeRuleRegistry) {
+        self.charge_rule_registry = Some(r);
+    }
+    pub fn set_fee_resolution_context(&mut self, c: core_types::fees::FeeResolutionContext) {
+        self.fee_resolution_context = Some(c);
     }
 
     /// Installs authoritative session evidence. Once set, the risk engine's
