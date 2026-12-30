@@ -445,6 +445,26 @@ fn repeated_unpolled_reconnections_keep_only_the_latest_reset_pair() {
 }
 
 #[test]
+fn first_connection_preserves_preloaded_fixture_after_overflow() {
+    let mut fixture = FixtureMarketDataAdapter::new("fixture-start", SourceClass::Synthetic, 1).unwrap();
+    fixture.subscribe(InstrumentId::new("HDFCBANK-EQ").unwrap()).unwrap();
+    let preloaded = snapshot(
+        "s1",
+        "HDFCBANK-EQ",
+        SourceClass::Synthetic,
+        1,
+        1_000,
+        (1600_00, 40),
+        (1600_50, 40),
+    );
+    fixture.push_event(preloaded.clone()).unwrap();
+    assert_eq!(fixture.push_event(preloaded.clone()), Err(PortError::QueueFull { capacity: 1 }));
+    fixture.connect().unwrap();
+    assert_eq!(fixture.health().reconnect_count, 0);
+    assert_eq!(fixture.poll_envelope(), Some(PortEnvelope::Event(preloaded)));
+}
+
+#[test]
 fn stale_event_is_rejected_and_blocks_usable_marks() {
     let inst = InstrumentId::new("SBIN-EQ").unwrap();
     let mut fixture =

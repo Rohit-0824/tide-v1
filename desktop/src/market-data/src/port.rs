@@ -179,6 +179,7 @@ struct BoundedPortCore {
     queue: VecDeque<PortEnvelope>,
     pending_disconnect: Option<PortEnvelope>,
     pending_reconnect: Option<PortEnvelope>,
+    needs_reconnect: bool,
     subscriptions: HashSet<InstrumentId>,
     dropped_overflow: u64,
     malformed_count: u64,
@@ -198,6 +199,7 @@ impl BoundedPortCore {
             queue: VecDeque::with_capacity(capacity),
             pending_disconnect: None,
             pending_reconnect: None,
+            needs_reconnect: false,
             subscriptions: HashSet::new(),
             dropped_overflow: 0,
             malformed_count: 0,
@@ -225,8 +227,7 @@ impl BoundedPortCore {
         if self.state == PortConnectionState::Connected {
             return Err(PortError::AlreadyConnected);
         }
-        let was_disconnected = self.reconnect_count > 0 || self.last_error.is_some();
-        if was_disconnected {
+        if self.needs_reconnect {
             self.reconnect_at(self.clock_ms);
         } else {
             self.state = PortConnectionState::Connected;
@@ -241,6 +242,7 @@ impl BoundedPortCore {
 
     fn disconnect_at(&mut self, reason: String, at_ms: RiskTimeMs) {
         self.state = PortConnectionState::Disconnected;
+        self.needs_reconnect = true;
         self.clock_ms = self.clock_ms.max(at_ms);
         self.last_error = Some(reason.clone());
         self.last_event_source_time_ms = None;
@@ -255,6 +257,7 @@ impl BoundedPortCore {
         self.queue.clear();
         self.last_event_source_time_ms = None;
         self.reconnect_count = self.reconnect_count.saturating_add(1);
+        self.needs_reconnect = false;
         self.state = PortConnectionState::Connected;
         self.pending_reconnect = Some(PortEnvelope::Reconnected { at_ms });
     }
