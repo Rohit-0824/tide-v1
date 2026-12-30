@@ -730,7 +730,16 @@ fn redact_operator_error(error: &hft_app::AppError) -> String {
         hft_app::AppError::Config(_) => "Configuration error".into(),
         hft_app::AppError::Internal(_) => "Internal error".into(),
         hft_app::AppError::Json(_) => "Data format error".into(),
-        _ => "Operation failed".into(),
+        hft_app::AppError::Replay(_) => "Replay error".into(),
+        hft_app::AppError::RiskEngine(_) => "Risk engine error".into(),
+        hft_app::AppError::Oms(_) => "OMS error".into(),
+        hft_app::AppError::MarketData(_) => "Market data error".into(),
+        hft_app::AppError::InstrumentMetadata(_) => "Instrument metadata error".into(),
+        hft_app::AppError::InvalidTransition(_) => "Invalid transition".into(),
+        hft_app::AppError::EmergencyLock(_) => "Emergency lock".into(),
+        hft_app::AppError::Ownership(_) => "Ownership error".into(),
+        hft_app::AppError::SessionNotFound => "Session not found".into(),
+        hft_app::AppError::ChannelClosed => "Channel closed".into(),
     }
 }
 
