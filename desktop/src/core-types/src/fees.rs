@@ -27,7 +27,7 @@ pub enum FeePolicyVersion {
     BoundRulesV1,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct FeeBreakdown {
     pub compatibility: Money,
     pub brokerage: Money,
@@ -36,9 +36,47 @@ pub struct FeeBreakdown {
     pub stt: Money,
     pub stamp: Money,
     pub gst: Money,
+    /// Bound-rule components. Non-empty means this is a code-2 breakdown and
+    /// every legacy field must be zero; mutually exclusive with the legacy
+    /// component values.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rule_components: Vec<RuleFeeComponent>,
 }
+
+/// One charged rule component of a bound fee breakdown.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RuleFeeComponent {
+    pub rule_id: String,
+    pub charge_type: String,
+    pub amount: Money,
+}
+
 impl FeeBreakdown {
-    pub fn total(self) -> Option<Money> {
+    pub fn total(&self) -> Option<Money> {
+        if !self.rule_components.is_empty() {
+            if self.compatibility != Money::ZERO
+                || self.brokerage != Money::ZERO
+                || self.exchange != Money::ZERO
+                || self.sebi != Money::ZERO
+                || self.stt != Money::ZERO
+                || self.stamp != Money::ZERO
+                || self.gst != Money::ZERO
+            {
+                return None;
+            }
+            let mut seen = std::collections::HashSet::new();
+            let mut sum = Money::ZERO;
+            for component in &self.rule_components {
+                if component.rule_id.trim().is_empty()
+                    || component.amount.0 < 0
+                    || !seen.insert(component.rule_id.as_str())
+                {
+                    return None;
+                }
+                sum = sum.checked_add(component.amount)?;
+            }
+            return Some(sum);
+        }
         [
             self.compatibility,
             self.brokerage,
@@ -52,6 +90,49 @@ impl FeeBreakdown {
         .try_fold(Money::ZERO, Money::checked_add)
     }
     fn delta(self, previous: Self) -> Option<Self> {
+        if !self.rule_components.is_empty() || !previous.rule_components.is_empty() {
+            if self.rule_components.len() != previous.rule_components.len() {
+                return None;
+            }
+            let mut components = Vec::with_capacity(self.rule_components.len());
+            for (current, prior) in self.rule_components.iter().zip(previous.rule_components.iter()) {
+                if current.rule_id != prior.rule_id || current.charge_type != prior.charge_type {
+                    return None;
+                }
+                components.push(RuleFeeComponent {
+                    rule_id: current.rule_id.clone(),
+                    charge_type: current.charge_type.clone(),
+                    amount: current.amount.checked_sub(prior.amount)?,
+                });
+            }
+            if self.compatibility != Money::ZERO
+                || self.brokerage != Money::ZERO
+                || self.exchange != Money::ZERO
+                || self.sebi != Money::ZERO
+                || self.stt != Money::ZERO
+                || self.stamp != Money::ZERO
+                || self.gst != Money::ZERO
+                || previous.compatibility != Money::ZERO
+                || previous.brokerage != Money::ZERO
+                || previous.exchange != Money::ZERO
+                || previous.sebi != Money::ZERO
+                || previous.stt != Money::ZERO
+                || previous.stamp != Money::ZERO
+                || previous.gst != Money::ZERO
+            {
+                return None;
+            }
+            return Some(Self {
+                compatibility: Money::ZERO,
+                brokerage: Money::ZERO,
+                exchange: Money::ZERO,
+                sebi: Money::ZERO,
+                stt: Money::ZERO,
+                stamp: Money::ZERO,
+                gst: Money::ZERO,
+                rule_components: components,
+            });
+        }
         let sub =
             |current: Money, prior: Money| current.checked_sub(prior).filter(|money| money.0 >= 0);
         Some(Self {
@@ -62,6 +143,7 @@ impl FeeBreakdown {
             stt: sub(self.stt, previous.stt)?,
             stamp: sub(self.stamp, previous.stamp)?,
             gst: sub(self.gst, previous.gst)?,
+            rule_components: Vec::new(),
         })
     }
 }
@@ -134,6 +216,7 @@ impl FeePolicyVersion {
             stt: round_paise(stt, RATE_SCALE)?,
             stamp: round_paise(stamp, RATE_SCALE)?,
             gst: round_paise(gst, RATE_SCALE * 100)?,
+            ..Default::default()
         })
     }
 
@@ -210,6 +293,275 @@ impl FeePolicyVersion {
     }
 }
 
+impl BoundFeeModel {
+    fn canonical_without_checksum(&self) -> Option<String> {
+        let mut unsigned = self.clone();
+        unsigned.checksum = PayloadChecksum {
+            algorithm: PayloadChecksum::ALGORITHM.to_owned(),
+            value: "0000000000000000".to_owned(),
+        };
+        serde_json::to_string(&unsigned).ok()
+    }
+
+    pub fn validate(&self) -> Result<(), ChargeUnverifiedReason> {
+        if self.payload_version != BOUND_FEE_MODEL_PAYLOAD_VERSION {
+            return Err(ChargeUnverifiedReason::UnsupportedModelVersion);
+        }
+        if self.required_charge_types.is_empty() {
+            return Err(ChargeUnverifiedReason::EmptyRequiredCharges);
+        }
+        if self.required_charge_types.len() > MAX_REQUIRED_CHARGE_TYPES
+            || self.rules.is_empty()
+            || self.rules.len() > MAX_BOUND_FEE_RULES
+            || self.instrument_groups.len() > MAX_BOUND_INSTRUMENT_GROUPS
+        {
+            return Err(ChargeUnverifiedReason::SizeLimitExceeded);
+        }
+        if !is_valid_sha256_hex(&self.source_sha256) {
+            return Err(ChargeUnverifiedReason::InvalidProvenance);
+        }
+        if self
+            .required_charge_types
+            .iter()
+            .any(|token| !is_valid_token(token))
+            || self.instrument_groups.iter().any(|token| !is_valid_token(token))
+        {
+            return Err(ChargeUnverifiedReason::SizeLimitExceeded);
+        }
+        let mut seen_types: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        let mut seen_rules: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for rule in &self.rules {
+            if !seen_rules.insert(rule.rule_id.as_str()) {
+                return Err(ChargeUnverifiedReason::DuplicateRuleId);
+            }
+            if rule.exclusions.len() > MAX_BOUND_EXCLUSIONS_PER_RULE
+                || rule.exclusions.iter().any(|exclusion| !is_valid_token(exclusion))
+            {
+                return Err(ChargeUnverifiedReason::SizeLimitExceeded);
+            }
+            rule.validate_ready().map_err(|_| {
+                if !rule.verified {
+                    ChargeUnverifiedReason::RuleNotVerified
+                } else {
+                    ChargeUnverifiedReason::InvalidRuleDefinition
+                }
+            })?;
+            if matches!(
+                rule.assessment_unit,
+                AssessmentUnit::Trade | AssessmentUnit::Leg | AssessmentUnit::ContractNote
+            ) {
+                return Err(ChargeUnverifiedReason::UnsupportedAssessmentUnit);
+            }
+            if matches!(
+                rule.basis,
+                ChargeBasis::OptionPremiumPaise | ChargeBasis::FlatPerUnitPaise
+            ) {
+                return Err(ChargeUnverifiedReason::UnsupportedBasis);
+            }
+            if !seen_types.insert(rule.charge_type.as_str()) {
+                return Err(ChargeUnverifiedReason::DuplicateChargeType);
+            }
+            if !rule.is_effective_on(self.trade_date) {
+                return Err(ChargeUnverifiedReason::MissingRule);
+            }
+            if !rule.side.applies_to(self.side) {
+                return Err(ChargeUnverifiedReason::SideMismatch);
+            }
+        }
+        for charge_type in &self.required_charge_types {
+            let matches: Vec<&VersionedChargeRule> = self
+                .rules
+                .iter()
+                .filter(|rule| rule.charge_type == *charge_type)
+                .collect();
+            match matches.len() {
+                0 => return Err(ChargeUnverifiedReason::MissingRule),
+                1 => {}
+                _ => return Err(ChargeUnverifiedReason::AmbiguousOverlappingRules),
+            }
+        }
+        if self.exclusions.iter().any(|exclusion| {
+            self.rules.iter().any(|rule| {
+                rule.rule_id == exclusion.rule_id && rule.charge_type == exclusion.charge_type
+            })
+        }) {
+            return Err(ChargeUnverifiedReason::InvalidDisposition);
+        }
+        if !self.checksum.is_valid() {
+            return Err(ChargeUnverifiedReason::PayloadChecksumMismatch);
+        }
+        Ok(())
+    }
+
+    pub fn is_statutory_ready(&self) -> bool {
+        self.validate().is_ok()
+            && self.evidence_label == FeeEvidenceLabel::PrimarySourceVerified
+            && self.rules.iter().all(|rule| rule.verified)
+    }
+
+    pub fn to_bounded_json(&self) -> Option<String> {
+        let canonical = self.canonical_without_checksum()?;
+        if canonical.len() > MAX_BOUND_FEE_MODEL_JSON_BYTES {
+            return None;
+        }
+        let mut unsigned = self.clone();
+        unsigned.checksum = PayloadChecksum::new(format!("{:016x}", fnv1a_64(canonical.as_bytes())));
+        let json = serde_json::to_string(&unsigned).ok()?;
+        if json.len() > MAX_BOUND_FEE_MODEL_JSON_BYTES {
+            return None;
+        }
+        Some(json)
+    }
+
+    pub fn from_bounded_json(json: &str) -> Option<Self> {
+        if json.len() > MAX_BOUND_FEE_MODEL_JSON_BYTES {
+            return None;
+        }
+        let model: BoundFeeModel = serde_json::from_str(json).ok()?;
+        if model.checksum.algorithm != PayloadChecksum::ALGORITHM {
+            return None;
+        }
+        let canonical = model.canonical_without_checksum()?;
+        let expected = format!("{:016x}", fnv1a_64(canonical.as_bytes()));
+        if model.checksum.value != expected {
+            return None;
+        }
+        model.validate().ok()?;
+        Some(model)
+    }
+
+    fn query_for<'a>(&'a self, charge_type: &'a str, side: Side, progress: FeeProgress) -> ChargeQuery {
+        ChargeQuery {
+            exchange: self.exchange,
+            segment: self.segment,
+            instrument_class: self.instrument_class,
+            side,
+            charge_type: charge_type.to_owned(),
+            trade_date: self.trade_date,
+            turnover: Some(progress.turnover),
+            quantity: Some(progress.executed_qty),
+            option_premium: None,
+            unit_count: None,
+            instrument_groups: self.instrument_groups.clone(),
+        }
+    }
+
+    fn rule_for_charge(&self, charge_type: &str, side: Side) -> Option<&VersionedChargeRule> {
+        self.rules
+            .iter()
+            .find(|rule| {
+                rule.charge_type == charge_type
+                    && rule.side.applies_to(side)
+                    && rule.is_effective_on(self.trade_date)
+            })
+            .filter(|rule| {
+                !self.exclusions.iter().any(|exclusion| {
+                    exclusion.rule_id == rule.rule_id && exclusion.charge_type == rule.charge_type
+                })
+            })
+    }
+
+    pub fn cumulative_fee(
+        &self,
+        side: Side,
+        progress: FeeProgress,
+    ) -> Option<FeeBreakdown> {
+        if side != self.side {
+            return None;
+        }
+        if progress.executed_qty.0 < 0
+            || progress.turnover.0 < progress.executed_qty.0
+            || (progress.executed_qty.0 == 0 && progress.turnover.0 != 0)
+        {
+            return None;
+        }
+        let mut components = Vec::with_capacity(self.required_charge_types.len());
+        for charge_type in &self.required_charge_types {
+            let rule = self.rule_for_charge(charge_type, side)?;
+            let query = self.query_for(charge_type, side, progress);
+            if rule.matched_exclusion(&query).is_some() {
+                return None;
+            }
+            let exact = rule.compute_exact(&query).ok()?;
+            let rounded = round_rational_to_quantum(
+                exact,
+                rule.rounding_quantum_paise,
+                rule.rounding_method,
+            )?;
+            components.push(RuleFeeComponent {
+                rule_id: rule.rule_id.clone(),
+                charge_type: charge_type.clone(),
+                amount: rounded,
+            });
+        }
+        let breakdown = FeeBreakdown {
+            compatibility: Money::ZERO,
+            brokerage: Money::ZERO,
+            exchange: Money::ZERO,
+            sebi: Money::ZERO,
+            stt: Money::ZERO,
+            stamp: Money::ZERO,
+            gst: Money::ZERO,
+            rule_components: components,
+        };
+        breakdown.total()?;
+        Some(breakdown)
+    }
+
+    pub fn preview_fill(
+        &self,
+        side: Side,
+        prior: FeeProgress,
+        price: Price,
+        qty: Qty,
+    ) -> Option<(FeeProgress, FeeBreakdown)> {
+        if qty.0 <= 0 || price.0 <= 0 {
+            return None;
+        }
+        let prior_fee = self.cumulative_fee(side, prior)?;
+        let next = FeeProgress {
+            executed_qty: Qty(prior.executed_qty.0.checked_add(qty.0)?),
+            turnover: prior
+                .turnover
+                .checked_add(price.checked_mul_qty_money(qty)?)?,
+        };
+        let next_fee = self.cumulative_fee(side, next)?;
+        let incremental = next_fee.delta(prior_fee)?;
+        incremental.total()?;
+        Some((next, incremental))
+    }
+
+    pub fn buy_reservation(&self, cap: Price, qty: Qty) -> Option<Money> {
+        if qty.0 <= 0 {
+            return None;
+        }
+        self.remaining_buy_reservation(FeeProgress::default(), cap, qty)
+    }
+
+    pub fn remaining_buy_reservation(
+        &self,
+        progress: FeeProgress,
+        cap: Price,
+        remaining_qty: Qty,
+    ) -> Option<Money> {
+        if cap.0 <= 0 || remaining_qty.0 < 0 {
+            return None;
+        }
+        let executed_at_cap = i128::from(cap.0) * i128::from(progress.executed_qty.0);
+        if i128::from(progress.turnover.0) > executed_at_cap {
+            return None;
+        }
+        let charged = self.cumulative_fee(Side::Buy, progress)?;
+        let remaining_turnover = cap.checked_mul_qty_money(remaining_qty)?;
+        let final_progress = FeeProgress {
+            executed_qty: Qty(progress.executed_qty.0.checked_add(remaining_qty.0)?),
+            turnover: progress.turnover.checked_add(remaining_turnover)?,
+        };
+        let final_fee = self.cumulative_fee(Side::Buy, final_progress)?;
+        remaining_turnover.checked_add(final_fee.delta(charged)?.total()?)
+    }
+}
+
 fn round_paise(numerator: i128, denominator: i128) -> Option<Money> {
     if numerator < 0 || denominator <= 0 {
         return None;
@@ -222,6 +574,120 @@ fn round_paise(numerator: i128, denominator: i128) -> Option<Money> {
 /// Fail-closed status code returned whenever a charge rule is absent,
 /// unverified, malformed, ambiguous, or lacks valid source provenance.
 pub const FEE_MODEL_UNVERIFIED: &str = "FEE_MODEL_UNVERIFIED";
+
+/// Bounds for serialized bound fee models and their rule tokens.
+pub const BOUND_FEE_MODEL_PAYLOAD_VERSION: u8 = 1;
+pub const MAX_BOUND_FEE_MODEL_JSON_BYTES: usize = 65_536;
+pub const MAX_BOUND_FEE_RULES: usize = 16;
+pub const MAX_REQUIRED_CHARGE_TYPES: usize = 16;
+pub const MAX_BOUND_EXCLUSIONS_PER_RULE: usize = 32;
+pub const MAX_BOUND_INSTRUMENT_GROUPS: usize = 32;
+pub const MAX_BOUND_TOKEN_BYTES: usize = 128;
+pub const MAX_BOUND_SOURCE_BYTES: usize = 512;
+
+/// Evidence label for a bound model. Synthetic fixtures never claim statutory
+/// readiness; only primary-source verification may do so.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum FeeEvidenceLabel {
+    SyntheticTestOnly,
+    PrimarySourceVerified,
+    Unverified,
+}
+
+/// Non-cryptographic payload checksum used for tamper detection of the bound
+/// JSON payload. Deliberately not labelled SHA-256.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PayloadChecksum {
+    pub algorithm: String,
+    pub value: String,
+}
+
+impl PayloadChecksum {
+    pub const ALGORITHM: &'static str = "FNV1A_64_NON_CRYPTO";
+
+    pub fn new(value: String) -> Self {
+        Self {
+            algorithm: Self::ALGORITHM.to_owned(),
+            value,
+        }
+    }
+
+    fn is_valid(&self) -> bool {
+        self.algorithm == Self::ALGORITHM
+            && self.value.len() == 16
+            && self
+                .value
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    }
+}
+
+/// A rule frozen into a bound model. Alias of the validated versioned rule so
+/// the exact same fields, identity pair, and provenance semantics apply.
+pub type BoundChargeRule = VersionedChargeRule;
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BoundExcludedRule {
+    pub rule_id: String,
+    pub charge_type: String,
+    pub matched_exclusion: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BoundChargeDisposition {
+    pub rule_id: String,
+    pub charge_type: String,
+    pub assessment_unit: AssessmentUnit,
+    pub rounded_paise: Money,
+    pub source: String,
+    pub source_sha256: String,
+}
+
+/// An order's immutable, verified fee model as persisted in the journal.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BoundFeeModel {
+    pub payload_version: u8,
+    pub trade_date: EffectiveDate,
+    pub exchange: ChargeExchange,
+    pub segment: ChargeSegment,
+    pub instrument_class: InstrumentClass,
+    pub side: Side,
+    pub instrument_groups: Vec<String>,
+    pub source_sha256: String,
+    pub evidence_label: FeeEvidenceLabel,
+    pub required_charge_types: Vec<String>,
+    pub rules: Vec<BoundChargeRule>,
+    pub exclusions: Vec<BoundExcludedRule>,
+    pub checksum: PayloadChecksum,
+}
+
+/// Authoritative inputs used to resolve a prospective bound model.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct FeeResolutionContext {
+    pub exchange: ChargeExchange,
+    pub segment: ChargeSegment,
+    pub instrument_class: InstrumentClass,
+    pub side: Side,
+    pub trade_date: EffectiveDate,
+    pub instrument_groups: Vec<String>,
+    pub required_charge_types: Vec<String>,
+    pub source_sha256: String,
+    pub evidence_label: FeeEvidenceLabel,
+}
+
+fn is_valid_token(text: &str) -> bool {
+    !text.trim().is_empty() && text.len() <= MAX_BOUND_TOKEN_BYTES
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100_0000_01b3);
+    }
+    hash
+}
 
 /// Exchange venue identifier for versioned statutory/exchange charge rules.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
@@ -588,6 +1054,18 @@ pub enum ChargeUnverifiedReason {
     InvalidRuleDefinition,
     InvalidInput,
     ArithmeticOverflow,
+    MissingTradeDate,
+    CalendarDateClosed,
+    UnsupportedBasis,
+    UnsupportedAssessmentUnit,
+    UnsupportedModelVersion,
+    SizeLimitExceeded,
+    PayloadChecksumMismatch,
+    InvalidDisposition,
+    SideMismatch,
+    EmptyRequiredCharges,
+    DuplicateChargeType,
+    DuplicateRuleId,
 }
 
 /// Result of evaluating a charge rule query or accrual batch.
@@ -673,6 +1151,114 @@ impl ChargeRuleRegistry {
         let rule = matched.ok_or(ChargeUnverifiedReason::MissingRule)?;
         rule.validate_ready()?;
         Ok(rule)
+    }
+
+    pub fn rule_for_query(
+        &self,
+        query: &ChargeQuery,
+    ) -> Result<&VersionedChargeRule, ChargeUnverifiedReason> {
+        self.resolve_rule(query)
+    }
+
+    pub fn resolve_ready_rule(
+        &self,
+        query: &ChargeQuery,
+    ) -> Result<VersionedChargeRule, ChargeUnverifiedReason> {
+        self.resolve_rule(query).cloned()
+    }
+
+    pub fn resolve_bound_fee_model(
+        &self,
+        context: &FeeResolutionContext,
+    ) -> Result<BoundFeeModel, ChargeUnverifiedReason> {
+        if context.required_charge_types.is_empty() {
+            return Err(ChargeUnverifiedReason::EmptyRequiredCharges);
+        }
+        if context.required_charge_types.len() > MAX_REQUIRED_CHARGE_TYPES
+            || context.instrument_groups.len() > MAX_BOUND_INSTRUMENT_GROUPS
+        {
+            return Err(ChargeUnverifiedReason::SizeLimitExceeded);
+        }
+        if !is_valid_sha256_hex(&context.source_sha256) {
+            return Err(ChargeUnverifiedReason::InvalidProvenance);
+        }
+        let mut rules = Vec::with_capacity(context.required_charge_types.len());
+        let mut seen_types: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for charge_type in &context.required_charge_types {
+            if !is_valid_token(charge_type) {
+                return Err(ChargeUnverifiedReason::SizeLimitExceeded);
+            }
+            if !seen_types.insert(charge_type.as_str()) {
+                return Err(ChargeUnverifiedReason::DuplicateChargeType);
+            }
+            let mut matched: Option<&VersionedChargeRule> = None;
+            for rule in &self.rules {
+                if rule.charge_type != *charge_type
+                    || rule.exchange != context.exchange
+                    || rule.segment != context.segment
+                    || rule.instrument_class != context.instrument_class
+                    || !rule.side.applies_to(context.side)
+                    || !rule.is_effective_on(context.trade_date)
+                {
+                    continue;
+                }
+                if matched.is_some() {
+                    return Err(ChargeUnverifiedReason::AmbiguousOverlappingRules);
+                }
+                matched = Some(rule);
+            }
+            let rule = matched.ok_or(ChargeUnverifiedReason::MissingRule)?;
+            rule.validate_ready()?;
+            if matches!(
+                rule.assessment_unit,
+                AssessmentUnit::Trade | AssessmentUnit::Leg | AssessmentUnit::ContractNote
+            ) {
+                return Err(ChargeUnverifiedReason::UnsupportedAssessmentUnit);
+            }
+            if matches!(
+                rule.basis,
+                ChargeBasis::OptionPremiumPaise | ChargeBasis::FlatPerUnitPaise
+            ) {
+                return Err(ChargeUnverifiedReason::UnsupportedBasis);
+            }
+            let probe = ChargeQuery {
+                exchange: context.exchange,
+                segment: context.segment,
+                instrument_class: context.instrument_class,
+                side: context.side,
+                charge_type: charge_type.clone(),
+                trade_date: context.trade_date,
+                turnover: None,
+                quantity: None,
+                option_premium: None,
+                unit_count: None,
+                instrument_groups: context.instrument_groups.clone(),
+            };
+            if rule.matched_exclusion(&probe).is_some() {
+                return Err(ChargeUnverifiedReason::InvalidDisposition);
+            }
+            rules.push(rule.clone());
+        }
+        let model = BoundFeeModel {
+            payload_version: BOUND_FEE_MODEL_PAYLOAD_VERSION,
+            trade_date: context.trade_date,
+            exchange: context.exchange,
+            segment: context.segment,
+            instrument_class: context.instrument_class,
+            side: context.side,
+            instrument_groups: context.instrument_groups.clone(),
+            source_sha256: context.source_sha256.clone(),
+            evidence_label: context.evidence_label,
+            required_charge_types: context.required_charge_types.clone(),
+            exclusions: Vec::new(),
+            checksum: PayloadChecksum::new("0000000000000000".to_owned()),
+        };
+        let json = model
+            .to_bounded_json()
+            .ok_or(ChargeUnverifiedReason::SizeLimitExceeded)?;
+        let resolved = BoundFeeModel::from_bounded_json(&json)
+            .ok_or(ChargeUnverifiedReason::PayloadChecksumMismatch)?;
+        Ok(resolved)
     }
 
     fn validate_query_non_negative(query: &ChargeQuery) -> Result<(), ChargeUnverifiedReason> {
@@ -975,5 +1561,212 @@ mod tests {
         for split in [&[1, 2, 3, 4, 90][..], &[33, 33, 34][..], &[50, 50][..]] {
             assert_eq!(fees_for(policy, Side::Sell, Price(12_345), split).1, single);
         }
+    }
+}
+
+#[cfg(test)]
+mod bound_model_tests {
+    use super::*;
+
+    fn date() -> EffectiveDate {
+        EffectiveDate::new(2026, 1, 1).expect("valid test date")
+    }
+
+    fn rule(
+        id: &str,
+        charge: &str,
+        unit: AssessmentUnit,
+        basis: ChargeBasis,
+        rate: ExactRate,
+    ) -> VersionedChargeRule {
+        VersionedChargeRule {
+            rule_id: id.to_owned(),
+            charge_type: charge.to_owned(),
+            exchange: ChargeExchange::Nse,
+            segment: ChargeSegment::EquityCash,
+            instrument_class: InstrumentClass::EquityIntraday,
+            side: ChargeSideScope::BothSides,
+            effective_from: date(),
+            effective_to: None,
+            basis,
+            exact_rate: rate,
+            exclusions: Vec::new(),
+            assessment_unit: unit,
+            rounding_quantum_paise: 1,
+            rounding_method: RoundingMethod::HalfUp,
+            source: "test-source".to_owned(),
+            source_sha256: "a".repeat(64),
+            verified: true,
+        }
+    }
+
+    fn registry() -> ChargeRuleRegistry {
+        let mut registry = ChargeRuleRegistry::new();
+        registry.register(rule(
+            "brokerage",
+            "BROKERAGE",
+            AssessmentUnit::Order,
+            ChargeBasis::TurnoverPaise,
+            ExactRate {
+                numerator: 10,
+                denominator: 1_000_000,
+            },
+        ));
+        registry.register(rule(
+            "exchange",
+            "EXCHANGE",
+            AssessmentUnit::Order,
+            ChargeBasis::TurnoverPaise,
+            ExactRate {
+                numerator: 3,
+                denominator: 1_000_000,
+            },
+        ));
+        registry
+    }
+
+    fn context() -> FeeResolutionContext {
+        FeeResolutionContext {
+            exchange: ChargeExchange::Nse,
+            segment: ChargeSegment::EquityCash,
+            instrument_class: InstrumentClass::EquityIntraday,
+            side: Side::Buy,
+            trade_date: date(),
+            instrument_groups: Vec::new(),
+            required_charge_types: vec!["BROKERAGE".to_owned(), "EXCHANGE".to_owned()],
+            source_sha256: "b".repeat(64),
+            evidence_label: FeeEvidenceLabel::SyntheticTestOnly,
+        }
+    }
+
+    #[test]
+    fn bound_model_round_trips_and_sums_components() {
+        let model = registry().resolve_bound_fee_model(&context()).unwrap();
+        let json = model.to_bounded_json().unwrap();
+        let reparsed = BoundFeeModel::from_bounded_json(&json).unwrap();
+        assert_eq!(model, reparsed);
+        assert!(!model.is_statutory_ready());
+        let fee = model
+            .cumulative_fee(
+                Side::Buy,
+                FeeProgress {
+                    executed_qty: Qty(1_000),
+                    turnover: Money(1_000_000),
+                },
+            )
+            .unwrap();
+        assert_eq!(fee.total().unwrap(), Money(13));
+        assert_eq!(fee.rule_components.len(), 2);
+        assert_eq!(fee.compatibility, Money::ZERO);
+        assert_eq!(fee.brokerage, Money::ZERO);
+    }
+
+    #[test]
+    fn bound_preview_fill_is_incremental_and_partitioned() {
+        let model = registry().resolve_bound_fee_model(&context()).unwrap();
+        let (next, increment) = model
+            .preview_fill(
+                Side::Buy,
+                FeeProgress::default(),
+                Price(100),
+                Qty(1_000),
+            )
+            .unwrap();
+        assert_eq!(next.turnover, Money(100_000));
+        assert_eq!(next.executed_qty, Qty(1_000));
+        assert_eq!(increment.total().unwrap(), Money(1));
+        assert_eq!(increment.rule_components.len(), 2);
+
+        let (second, second_increment) = model
+            .preview_fill(
+                Side::Buy,
+                next,
+                Price(100),
+                Qty(1_000),
+            )
+            .unwrap();
+        assert_eq!(second.turnover, Money(200_000));
+        assert_eq!(second_increment.total().unwrap(), Money(1));
+        assert_eq!(
+            model
+                .cumulative_fee(
+                    Side::Buy,
+                    FeeProgress {
+                        executed_qty: Qty(2_000),
+                        turnover: Money(200_000),
+                    },
+                )
+                .unwrap()
+                .total()
+                .unwrap(),
+            Money(2)
+        );
+    }
+
+    #[test]
+    fn bound_model_rejects_tampering() {
+        let model = registry().resolve_bound_fee_model(&context()).unwrap();
+        let json = model.to_bounded_json().unwrap();
+        let tampered = json.replacen("brokerage", "brokeragx", 1);
+        assert!(BoundFeeModel::from_bounded_json(&tampered).is_none());
+        let truncated = &json[..json.len() - 4];
+        assert!(BoundFeeModel::from_bounded_json(truncated).is_none());
+    }
+
+    #[test]
+    fn bound_model_rejects_unsupported_assessment_unit() {
+        let mut registry = ChargeRuleRegistry::new();
+        registry.register(rule(
+            "brokerage",
+            "BROKERAGE",
+            AssessmentUnit::Trade,
+            ChargeBasis::TurnoverPaise,
+            ExactRate {
+                numerator: 10,
+                denominator: 1_000_000,
+            },
+        ));
+        let error = registry
+            .resolve_bound_fee_model(&context())
+            .unwrap_err();
+        assert_eq!(error, ChargeUnverifiedReason::UnsupportedAssessmentUnit);
+    }
+
+    #[test]
+    fn bound_model_rejects_missing_and_duplicate_charge_types() {
+        let mut missing = context();
+        missing.required_charge_types.push("STT".to_owned());
+        assert_eq!(
+            registry().resolve_bound_fee_model(&missing).unwrap_err(),
+            ChargeUnverifiedReason::MissingRule
+        );
+
+        let mut duplicate = ChargeRuleRegistry::new();
+        duplicate.register(rule(
+            "exchange-a",
+            "EXCHANGE",
+            AssessmentUnit::Order,
+            ChargeBasis::TurnoverPaise,
+            ExactRate {
+                numerator: 3,
+                denominator: 1_000_000,
+            },
+        ));
+        duplicate.register(rule(
+            "exchange-b",
+            "EXCHANGE",
+            AssessmentUnit::Order,
+            ChargeBasis::TurnoverPaise,
+            ExactRate {
+                numerator: 4,
+                denominator: 1_000_000,
+            },
+        ));
+        assert_eq!(
+            duplicate
+                .resolve_bound_fee_model(&context())
+                .unwrap_err(),
+            ChargeUnverifiedReason::AmbiguousOverlappingRules
+        );
     }
 }
