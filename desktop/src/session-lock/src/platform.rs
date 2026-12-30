@@ -10,10 +10,11 @@
 //! - The window procedure never panics across the FFI boundary: it only uses
 //!   thread-local access and atomic publication, without waiting for consumers.
 
-use crate::{MonitorError, SessionEvent, SessionState};
+use crate::{HostResourceSample, MonitorError, SessionEvent, SessionState};
 use std::cell::OnceCell;
 use std::ffi::c_void;
-use std::path::{Path, Prefix};
+use std::os::windows::ffi::OsStrExt;
+use std::path::{Component, Path, Prefix, PrefixComponent};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender};
@@ -230,8 +231,12 @@ fn query_process_memory() -> Option<(u64, u64)> {
 
 fn is_unc_path(path: &Path) -> bool {
     matches!(
-        path.prefix(),
-        Some(Prefix::UNC(_, _)) | Some(Prefix::ServerPreferredUNC(_, _))
+        path.components().next(),
+        Some(Component::Prefix(prefix))
+            if matches!(
+                prefix.kind(),
+                Prefix::UNC(_, _) | Prefix::VerbatimUNC(_, _)
+            )
     )
 }
 
@@ -293,17 +298,23 @@ impl PlatformProbe {
             return None;
         }
         let wide = to_wide(&canonical);
-        let mut free: u64 = 0;
+        let mut available_to_caller: u64 = 0;
         let mut total: u64 = 0;
-        let mut available: u64 = 0;
+        let mut volume_free: u64 = 0;
         // SAFETY: `wide` is a NUL-terminated canonical path and all three
         // out-parameters are valid stack allocations.
-        let ok =
-            unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, &mut total, &mut available) };
+        let ok = unsafe {
+            GetDiskFreeSpaceExW(
+                wide.as_ptr(),
+                &mut available_to_caller,
+                &mut total,
+                &mut volume_free,
+            )
+        };
         if ok == 0 {
             return None;
         }
-        Some(available)
+        Some(available_to_caller)
     }
 }
 
@@ -789,7 +800,7 @@ mod tests {
     }
 
     #[test]
-    fn compute_cpu_bps_rejects_zero_total_with_user_activity() {
+    fn compute_cpu_bps_rejects_zero_total() {
         let previous = HostTimes {
             idle: 500,
             kernel: 1_000,
@@ -858,6 +869,10 @@ mod tests {
     fn disk_probe_rejects_unc_paths() {
         let probe = crate::HostResourceProbe::new();
         assert_eq!(probe.disk_available(Path::new("\\\\server\\share")), None);
+        assert_eq!(
+            probe.disk_available(Path::new("\\\\?\\UNC\\server\\share")),
+            None
+        );
     }
 
     #[test]
