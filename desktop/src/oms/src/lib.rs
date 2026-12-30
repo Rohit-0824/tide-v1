@@ -498,7 +498,8 @@ impl OrderManager {
                 recovery_error: None,
                 paper_capability: PaperExecutionCapability::simulation_only(),
                 intent_audits: VecDeque::new(),
-            }),
+                charge_rule_registry: None,
+                fee_resolution_context: None,
             Some(p) => {
                 let mut journal =
                     EventJournal::open(p).map_err(journal_open_error)?;
@@ -549,7 +550,8 @@ impl OrderManager {
                             recovery_error: None,
                             paper_capability: PaperExecutionCapability::simulation_only(),
                             intent_audits: VecDeque::new(),
-                        };
+                charge_rule_registry: None,
+                fee_resolution_context: None,
                         if oms.journal.as_ref().expect("persistent account journal")
                             .load_emergency_lock().map_err(|error| OmsError::JournalError(error.to_string()))?
                         {
@@ -667,6 +669,8 @@ impl OrderManager {
                     recovery_error: Some(e.to_string()),
                     paper_capability: PaperExecutionCapability::simulation_only(),
                     intent_audits: VecDeque::new(),
+                    charge_rule_registry: None,
+                    fee_resolution_context: None,
                 })
             }
         }
@@ -835,7 +839,7 @@ impl OrderManager {
                     qty: Qty(rec.qty),
                     filled_qty: Qty(rec.filled_qty),
                     fee_policy: rec.fee_policy,
-                    executed_turnover: Money::ZERO,
+                    bound_fee_model: rec.bound_fee_model,
                     state,
                     reserved_capital: Money(rec.reserved_amount),
                     created_at_ns: rec.created_at_ns.max(0) as u64,
@@ -1253,6 +1257,8 @@ impl OrderManager {
             recovery_error: None,
             paper_capability: PaperExecutionCapability::simulation_only(),
             intent_audits: VecDeque::new(),
+            charge_rule_registry: None,
+            fee_resolution_context: None,
         })
     }
 
@@ -2174,7 +2180,7 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
             qty,
             filled_qty: Qty::ZERO,
             fee_policy: self.validated_fee_policy,
-            executed_turnover: Money::ZERO,
+            bound_fee_model: None,
             state: OrderState::New,
             reserved_capital: Money::ZERO,
             created_at_ns: now_ns,
@@ -2349,7 +2355,7 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
             qty,
             filled_qty: Qty::ZERO,
             fee_policy: self.validated_fee_policy,
-            executed_turnover: Money::ZERO,
+            bound_fee_model: None,
             state: OrderState::New,
             reserved_capital: Money::ZERO,
             created_at_ns: now_ns,
@@ -2564,7 +2570,7 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
             qty,
             filled_qty: Qty::ZERO,
             fee_policy: FeePolicyVersion::LegacyShare20V1,
-            executed_turnover: Money::ZERO,
+            bound_fee_model: None,
             state: OrderState::New,
             reserved_capital: Money::ZERO,
             created_at_ns: now_ns,
@@ -2776,7 +2782,7 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
             qty,
             filled_qty: Qty::ZERO,
             fee_policy: FeePolicyVersion::LegacyShare20V1,
-            executed_turnover: Money::ZERO,
+            bound_fee_model: None,
             state: OrderState::New,
             reserved_capital: Money::ZERO,
             created_at_ns: now_ns,
@@ -2908,7 +2914,7 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
             qty,
             filled_qty: Qty::ZERO,
             fee_policy: FeePolicyVersion::LegacyShare20V1,
-            executed_turnover: Money::ZERO,
+            bound_fee_model: None,
             state: OrderState::Rejected,
             reserved_capital: Money::ZERO,
             created_at_ns: now_ns,

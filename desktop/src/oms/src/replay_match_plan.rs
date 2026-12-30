@@ -101,7 +101,7 @@ fn order(id: u64, side: Side, price: i64, qty: i64, filled: i64) -> Order {
         filled_qty: Qty(filled),
         state: if filled == 0 { OrderState::Accepted } else { OrderState::PartiallyFilled },
         fee_policy: Default::default(),
-        executed_turnover: Default::default(),
+        bound_fee_model: None,
         reserved_capital: Default::default(),
         created_at_ns: 0,
         updated_at_ns: 0,
