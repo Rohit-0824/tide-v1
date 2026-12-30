@@ -134,7 +134,7 @@ impl<T: ProviderTransport> Drop for AiWorkerPool<T> {
     fn drop(&mut self) {
         // Briefly lock to drop all Worker structs, closing their channels
         // and causing worker threads to exit cleanly.
-        let _ = self.inner.lock();
+        drop(self.inner.lock());
     }
 }
 
