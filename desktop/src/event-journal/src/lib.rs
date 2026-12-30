@@ -1015,24 +1015,40 @@ impl EventJournal {
                 "non-monotonic matcher cohort_seq".into(),
             ));
         }
-        if !fills.is_empty() && Self::read_emergency_lock(&tx)? {
-            for bundle in fills {
-                if bundle.fill.side.as_deref() != Some("Sell")
-                    || bundle.fill.order_id != bundle.order_update.order_id
+        let emergency_locked = !fills.is_empty() && Self::read_emergency_lock(&tx)?;
+        for b in fills {
+            if emergency_locked {
+                if b.fill.side.as_deref() != Some("Sell")
+                    || b.fill.order_id != b.order_update.order_id
+                    || b.fill.qty <= 0
                 {
                     return Err(JournalError::EmergencyLocked);
                 }
-                let authorized_exit: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM orders WHERE id=?1 AND side='Sell' AND reduce_only=1)",
-                    [sql_id(bundle.fill.order_id)?],
-                    |row| row.get(0),
-                )?;
-                if !authorized_exit {
+                // Read the current row in this transaction. Earlier fills in
+                // the same cohort have already updated its running quantity.
+                let order: Option<(i64, i64)> = tx.query_row(
+                    "SELECT qty, COALESCE(filled_qty, 0) FROM orders
+                     WHERE id=?1 AND side='Sell' AND reduce_only=1
+                       AND status IN ('Accepted', 'PartiallyFilled')",
+                    [sql_id(b.fill.order_id)?],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                ).optional()?;
+                let Some((qty, previous)) = order else {
+                    return Err(JournalError::EmergencyLocked);
+                };
+                let Some(next) = previous.checked_add(b.fill.qty).filter(|&next| {
+                    previous >= 0 && next <= qty
+                }) else {
+                    return Err(JournalError::EmergencyLocked);
+                };
+                let expected_status = if next == qty { "Filled" } else { "PartiallyFilled" };
+                if b.fill.cumulative_qty != Some(next)
+                    || b.order_update.filled_qty != next
+                    || b.order_update.status != expected_status
+                {
                     return Err(JournalError::EmergencyLocked);
                 }
             }
-        }
-        for b in fills {
             Self::apply_fill_txn_body(
                 &tx,
                 b.fill,
