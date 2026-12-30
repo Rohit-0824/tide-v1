@@ -2795,52 +2795,48 @@ impl OrderManager {
                 // registry is installed and a verified rule matches this order,
                 // record its provenance. If a rule matches but is unverified,
                 // reject the order. No matching rule falls back to legacy fees.
-                if let Some(registry) = &self.charge_rule_registry {
-                    let ms_since_epoch = now_ns / 1_000_000;
-                    let days_since_epoch = ms_since_epoch / 86_400_000;
-                    let year = 1970u16.saturating_add(days_since_epoch.saturating_div(365) as u16);
-                    let trade_date = EffectiveDate::new(year, 1, 1)
-                        .unwrap_or_else(|| EffectiveDate::new(2024, 1, 1).unwrap());
-                    let turnover = Money(
-                        price
-                            .0
-                            .checked_mul(qty.0)
-                            .and_then(|v| v.checked_div(100))
-                            .ok_or(OmsError::Overflow)?,
-                    );
-                    let query = core_types::fees::ChargeQuery {
-                        exchange: ChargeExchange::Nse,
-                        segment: ChargeSegment::EquityCash,
-                        instrument_class: InstrumentClass::EquityIntraday,
-                        side,
-                        charge_type: 'brokerage'.to_string(),
-                        trade_date,
-                        turnover: Some(turnover),
-                        quantity: Some(qty),
-                        option_premium: None,
-                        unit_count: None,
-                        instrument_groups: Vec::new(),
-                    };
-                    if let Some(rule) = registry.rule_for_query(&query) {
-                        if !rule.verified {
-                            if side == Side::Buy {
-                                let _ = self.risk_engine.release_reservation(reserved_this);
-                                self.total_reserved = self
-                                    .total_reserved
-                                    .checked_sub(reserved_this)
-                                    .unwrap_or(Money::ZERO);
-                            }
-                            self.orders.remove(&order_id);
-                            self.idempotency_map.remove(idempotency_key);
-                            self.next_order_id = order_id;
-                            return Err(OmsError::FeeModelUnverified(format!(
-                                'FEE_MODEL_UNVERIFIED: rule {} unverified', rule.rule_id
-                            )));
-                        }
-                        order.charge_rule_id = Some(rule.rule_id.clone());
-                        order.charge_source_sha256 = Some(rule.source_sha256.clone());
-                    }
-                }
+                 if let Some(registry) = &self.charge_rule_registry {
+                     let ms_since_epoch = now_ns / 1_000_000;
+                     let trade_date = core_types::market_rules::ist_date_time_from_epoch_ms(ms_since_epoch as u64)
+                         .map(|(date, _)| date)
+                         .ok_or(OmsError::InvalidTransition("invalid trade timestamp".into()))?;
+                     let turnover = price.checked_mul_qty_money(qty)
+                         .ok_or(OmsError::Overflow)?;
+                     let query = core_types::fees::ChargeQuery {
+                         exchange: ChargeExchange::Nse,
+                         segment: ChargeSegment::EquityCash,
+                         instrument_class: InstrumentClass::EquityIntraday,
+                         side,
+                         charge_type: "brokerage".to_string(),
+                         trade_date,
+                         turnover: Some(turnover),
+                         quantity: Some(qty),
+                         option_premium: None,
+                         unit_count: None,
+                         instrument_groups: Vec::new(),
+                     };
+                     match registry.resolve_ready_rule(&query) {
+                         Ok(rule) => {
+                             order.charge_rule_id = Some(rule.rule_id.clone());
+                             order.charge_source_sha256 = Some(rule.source_sha256.clone());
+                         }
+                         Err(_) => {
+                             if side == Side::Buy {
+                                 let _ = self.risk_engine.release_reservation(reserved_this);
+                                 self.total_reserved = self
+                                     .total_reserved
+                                     .checked_sub(reserved_this)
+                                     .unwrap_or(Money::ZERO);
+                             }
+                             self.orders.remove(&order_id);
+                             self.idempotency_map.remove(idempotency_key);
+                             self.next_order_id = order_id;
+                             return Err(OmsError::FeeModelUnverified(format!(
+                                 "FEE_MODEL_UNVERIFIED: rule unverified"
+                             )));
+                         }
+                     }
+                 }
                 order.state = OrderState::Accepted;
                 order.reserved_capital = reserved_this;
                 order.updated_at_ns = now_ns;

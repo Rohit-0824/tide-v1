@@ -639,6 +639,16 @@ impl ChargeRuleRegistry {
         matched
     }
 
+    /// Resolve the charge rule for a query, failing closed on any issue:
+    /// missing rule, ambiguous overlap, invalid definition, unverified rule,
+    /// or bad source SHA-256.
+    pub fn resolve_ready_rule(
+        &self,
+        query: &ChargeQuery,
+    ) -> Result<&VersionedChargeRule, ChargeUnverifiedReason> {
+        self.resolve_rule(query)
+    }
+
     fn resolve_rule<'a>(
         &'a self,
         query: &ChargeQuery,
