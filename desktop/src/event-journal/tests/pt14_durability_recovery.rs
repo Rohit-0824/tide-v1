@@ -60,6 +60,7 @@ fn sqlite_enforces_wal_foreign_keys_and_rejects_orphan_order() {
         updated_at_ns: 1,
         reduce_only: Some(false),
         fee_policy: FeePolicyVersion::LegacyShare20V1,
+        bound_fee_model: None,
     };
     assert!(matches!(
         journal.record_order(orphan),
@@ -109,6 +110,7 @@ fn durable_append_restart_recovery_duplicate_guard_and_deterministic_replay() {
             updated_at_ns: 1_000,
             reduce_only: Some(false),
             fee_policy: FeePolicyVersion::LegacyShare20V1,
+            bound_fee_model: None,
         })
         .unwrap();
 

@@ -2895,6 +2895,7 @@ impl OrderManager {
             created_at_ns: i64_ns(o.created_at_ns),
             updated_at_ns: i64_ns(o.updated_at_ns),
             reduce_only: Some(o.reduce_only),
+            bound_fee_model: None,
         }
     }
 

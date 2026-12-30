@@ -315,7 +315,6 @@ impl EventJournal {
             Some(1) => Self::migrate_v1_to_v2(&conn)?,
             // v3 is a supported prior schema: the versioned block below upgrades it.
             Some(3..=7) => {}
-            Some(7) => {}
             Some(SCHEMA_VERSION) => {}
             Some(v) => return Err(JournalError::BadSchema(v)),
         }
@@ -1687,6 +1686,7 @@ mod tests {
             idempotency_key: Some("intent-1".into()), filled_qty: 0,
              reserved_amount: 1023, created_at_ns: 1, updated_at_ns: 1, reduce_only: None,
              fee_policy: FeePolicyVersion::NseCashIntradayEstimate2026V1,
+             bound_fee_model: None,
         }, Some(&IdempotencyRecord {
             scope: "paper".into(), key: "intent-1".into(), order_id: Some(11),
             decision: "Accepted".into(),
@@ -1849,9 +1849,10 @@ mod tests {
             filled_qty: 0, reserved_amount: 0, created_at_ns: 0, updated_at_ns: 0,
              reduce_only: None,
              fee_policy: FeePolicyVersion::LegacyShare20V1,
-        };
-        journal.record_order(order.clone()).unwrap();
-        EventJournal::request_emergency_stop(&path.with_extension("sqlite")).unwrap();
+             bound_fee_model: None,
+         };
+         journal.record_order(order.clone()).unwrap();
+         EventJournal::request_emergency_stop(&path.with_extension("sqlite")).unwrap();
         order.id = 2;
         assert!(matches!(journal.record_order(order), Err(JournalError::EmergencyLocked)));
         assert_eq!(journal.load_orders().unwrap().len(), 1);
@@ -2045,8 +2046,9 @@ mod tests {
                 filled_qty: 0, reserved_amount: 0, created_at_ns: 0, updated_at_ns: 0,
                  reduce_only: None,
                  fee_policy: FeePolicyVersion::LegacyShare20V1,
-            };
-            j.record_order(order).unwrap();
+                 bound_fee_model: None,
+             };
+             j.record_order(order).unwrap();
             let fid = PersistentEventIdentity(1);
             j.record_fill_and_ledger(
                  FillRecord { id: fid, order_id: 1, qty: 10, price: 100, classification: "SIMULATION_ONLY".into(), side: Some("Buy".into()), fee_amount: Some(20), cumulative_qty: Some(10), fee_components: None },
@@ -2076,8 +2078,9 @@ mod tests {
             filled_qty: 0, reserved_amount: 0, created_at_ns: 0, updated_at_ns: 0,
              reduce_only: None,
              fee_policy: FeePolicyVersion::LegacyShare20V1,
-        };
-        assert!(matches!(j.record_order(order.clone()), Err(JournalError::EmergencyLocked)));
+             bound_fee_model: None,
+         };
+         assert!(matches!(j.record_order(order.clone()), Err(JournalError::EmergencyLocked)));
         let mut exit = order;
         exit.id = 2;
         exit.side = Some("Sell".into());
@@ -2105,8 +2108,9 @@ mod tests {
                 status: "PartiallyFilled".into(), side: Some("Buy".into()), idempotency_key: Some("k1".into()),
                 filled_qty: 5, reserved_amount: 600, created_at_ns: 1, updated_at_ns: 2,
                  reduce_only: None,
-                 fee_policy: FeePolicyVersion::LegacyShare20V1,
-            }).unwrap();
+                  fee_policy: FeePolicyVersion::LegacyShare20V1,
+                  bound_fee_model: None,
+             }).unwrap();
             j.record_fill_and_ledger(
                  FillRecord { id: PersistentEventIdentity(1), order_id: 1, qty: 5, price: 100, classification: "SIMULATION_ONLY".into(), side: Some("Buy".into()), fee_amount: Some(100), cumulative_qty: Some(5), fee_components: None },
                 LedgerEntry { id: 1, fill_id: 1, amount: 500, classification: "SIMULATION_ONLY".into(), fee_amount: Some(100), cash_delta: Some(-600), realized_pnl_delta: Some(0), entry_kind: "BuyFill".into() },
@@ -2340,9 +2344,10 @@ mod tests {
                     created_at_ns: 1,
                     updated_at_ns: 1,
                     reduce_only: None,
-                    fee_policy: FeePolicyVersion::LegacyShare20V1,
-                },
-                None,
+                     fee_policy: FeePolicyVersion::LegacyShare20V1,
+                     bound_fee_model: None,
+                 },
+                 None,
                 Some(&AccountSnapshot {
                     account_id: 50,
                     cash_balance: 100_000,
@@ -2540,6 +2545,7 @@ mod tests {
                 updated_at_ns: 1,
                 reduce_only: Some(reduce_only),
                 fee_policy: FeePolicyVersion::LegacyShare20V1,
+                bound_fee_model: None,
             }).unwrap();
         }
         EventJournal::request_emergency_stop(&path.with_extension("sqlite")).unwrap();
