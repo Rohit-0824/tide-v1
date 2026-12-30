@@ -1041,7 +1041,7 @@ impl UpstoxV3SubscriptionManager {
         }
         // Insert new subscription.
         self.subscriptions.insert(new_key, ());
-        *self.mode_counts.get_mut(&new_mode).unwrap() = count + 1;
+        *self.mode_counts.get_mut(&new_mode).unwrap() = projected[&new_mode];
         self.provenance.total_subscriptions = self.provenance.total_subscriptions.saturating_add(1);
         self.provenance.last_updated_ms = now_ms;
         Ok(())

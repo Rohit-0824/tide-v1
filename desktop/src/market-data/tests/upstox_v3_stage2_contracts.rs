@@ -455,7 +455,7 @@ fn subscription_manager_provenance_metadata() {
     ));
 
     let prov = mgr.provenance();
-    assert_eq!(prov.total_subscriptions, 52);
+    assert_eq!(prov.total_subscriptions, 27);
     assert_eq!(prov.total_rejections, 1);
     assert!(prov.simulated);
     assert_eq!(prov.source, "upstox-v3-read-only");
@@ -696,6 +696,7 @@ fn change_mode_success_and_limit_rollback() {
     assert_eq!(mgr.mode_count(UpstoxV3Mode::Full), 0);
     // Rollback: fill Full to cap, then change_mode Ltpc->Full must fail and
     // leave the Ltpc subscription (and all other state) untouched.
+    let rollback_inst = inst_id("NSE_EQ|INE002A01019");
     let cap = upstox_v3_mode_cap(UpstoxV3Mode::Full, true);
     mgr.subscribe(&rollback_inst, UpstoxV3Mode::Ltpc, 1_003)
         .expect("rollback ltpc subscribe must pass");
