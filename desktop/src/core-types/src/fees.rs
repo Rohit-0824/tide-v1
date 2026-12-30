@@ -89,7 +89,7 @@ impl FeeBreakdown {
         .into_iter()
         .try_fold(Money::ZERO, Money::checked_add)
     }
-    fn delta(self, previous: Self) -> Option<Self> {
+    fn delta(&self, previous: &Self) -> Option<Self> {
         if !self.rule_components.is_empty() || !previous.rule_components.is_empty() {
             if self.rule_components.len() != previous.rule_components.len() {
                 return None;
@@ -102,7 +102,7 @@ impl FeeBreakdown {
                 components.push(RuleFeeComponent {
                     rule_id: current.rule_id.clone(),
                     charge_type: current.charge_type.clone(),
-                    amount: current.amount.checked_sub(prior.amount)?,
+                    amount: current.amount.checked_sub(prior.amount).filter(|money| money.0 >= 0)?,
                 });
             }
             if self.compatibility != Money::ZERO
@@ -243,7 +243,7 @@ impl FeePolicyVersion {
                 .turnover
                 .checked_add(price.checked_mul_qty_money(qty)?)?,
         };
-        let incremental = self.cumulative_fee(side, next)?.delta(previous)?;
+        let incremental = self.cumulative_fee(side, next)?.delta(&previous)?;
         incremental.total()?;
         Some((next, incremental))
     }
@@ -289,7 +289,7 @@ impl FeePolicyVersion {
                     turnover: progress.turnover.checked_add(remaining_turnover)?,
                 },
             )?;
-        remaining_turnover.checked_add(final_fee.delta(charged)?.total()?)
+        remaining_turnover.checked_add(final_fee.delta(&charged)?.total()?)
     }
 }
 
@@ -309,6 +309,17 @@ impl BoundFeeModel {
         }
         if self.required_charge_types.is_empty() {
             return Err(ChargeUnverifiedReason::EmptyRequiredCharges);
+        }
+        if self.source_sha256.len() > MAX_BOUND_SOURCE_BYTES {
+            return Err(ChargeUnverifiedReason::SizeLimitExceeded);
+        }
+        {
+            let mut seen = std::collections::HashSet::new();
+            for charge_type in &self.required_charge_types {
+                if !seen.insert(charge_type.as_str()) {
+                    return Err(ChargeUnverifiedReason::DuplicateChargeType);
+                }
+            }
         }
         if self.required_charge_types.len() > MAX_REQUIRED_CHARGE_TYPES
             || self.rules.is_empty()
@@ -333,6 +344,15 @@ impl BoundFeeModel {
         for rule in &self.rules {
             if !seen_rules.insert(rule.rule_id.as_str()) {
                 return Err(ChargeUnverifiedReason::DuplicateRuleId);
+            }
+            if !is_valid_token(&rule.rule_id) {
+                return Err(ChargeUnverifiedReason::SizeLimitExceeded);
+            }
+            if rule.exchange != self.exchange
+                || rule.segment != self.segment
+                || rule.instrument_class != self.instrument_class
+            {
+                return Err(ChargeUnverifiedReason::InvalidDisposition);
             }
             if rule.exclusions.len() > MAX_BOUND_EXCLUSIONS_PER_RULE
                 || rule.exclusions.iter().any(|exclusion| !is_valid_token(exclusion))
@@ -526,7 +546,7 @@ impl BoundFeeModel {
                 .checked_add(price.checked_mul_qty_money(qty)?)?,
         };
         let next_fee = self.cumulative_fee(side, next)?;
-        let incremental = next_fee.delta(prior_fee)?;
+        let incremental = next_fee.delta(&prior_fee)?;
         incremental.total()?;
         Some((next, incremental))
     }
@@ -558,7 +578,7 @@ impl BoundFeeModel {
             turnover: progress.turnover.checked_add(remaining_turnover)?,
         };
         let final_fee = self.cumulative_fee(Side::Buy, final_progress)?;
-        remaining_turnover.checked_add(final_fee.delta(charged)?.total()?)
+        remaining_turnover.checked_add(final_fee.delta(&charged)?.total()?)
     }
 }
 
@@ -1182,6 +1202,13 @@ impl ChargeRuleRegistry {
         if !is_valid_sha256_hex(&context.source_sha256) {
             return Err(ChargeUnverifiedReason::InvalidProvenance);
         }
+        if context
+            .instrument_groups
+            .iter()
+            .any(|group| !is_valid_token(group))
+        {
+            return Err(ChargeUnverifiedReason::SizeLimitExceeded);
+        }
         let mut rules = Vec::with_capacity(context.required_charge_types.len());
         let mut seen_types: std::collections::HashSet<&str> = std::collections::HashSet::new();
         for charge_type in &context.required_charge_types {
@@ -1250,6 +1277,7 @@ impl ChargeRuleRegistry {
             source_sha256: context.source_sha256.clone(),
             evidence_label: context.evidence_label,
             required_charge_types: context.required_charge_types.clone(),
+            rules,
             exclusions: Vec::new(),
             checksum: PayloadChecksum::new("0000000000000000".to_owned()),
         };
@@ -1686,7 +1714,7 @@ mod bound_model_tests {
             )
             .unwrap();
         assert_eq!(second.turnover, Money(200_000));
-        assert_eq!(second_increment.total().unwrap(), Money(1));
+        assert_eq!(second_increment.total().unwrap(), Money(2));
         assert_eq!(
             model
                 .cumulative_fee(
@@ -1742,6 +1770,16 @@ mod bound_model_tests {
         );
 
         let mut duplicate = ChargeRuleRegistry::new();
+        duplicate.register(rule(
+            "brokerage",
+            "BROKERAGE",
+            AssessmentUnit::Order,
+            ChargeBasis::TurnoverPaise,
+            ExactRate {
+                numerator: 1,
+                denominator: 1_000_000,
+            },
+        ));
         duplicate.register(rule(
             "exchange-a",
             "EXCHANGE",
