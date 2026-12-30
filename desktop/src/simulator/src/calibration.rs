@@ -253,6 +253,35 @@ impl CalibrationProfile {
     }
 }
 
+/// Immutable, causal calibration policy applied at the OMS planner boundary.
+///
+/// Zero look-ahead: only facts known at or before `admitted_at_ns` may
+/// constrain order eligibility. All fields are immutable once constructed and
+/// the policy carries no clock or mutable state.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CalibrationPolicy {
+    /// Latest admitted-at timestamp (nanoseconds). Orders admitted strictly
+    /// after this timestamp are ineligible — this is the causal,
+    /// zero-look-ahead cutoff enforced by the OMS planner.
+    pub admitted_at_ns: u64,
+    /// Average daily volume in the symbol's trading unit (qty), used for causal
+    /// liquidity sizing assumptions.
+    pub adv_qty: Qty,
+    /// Daily volatility in bps, used for causal impact/slippage assumptions.
+    pub sigma_daily_bps: u32,
+    /// Passive queue-depletion assumption, reused from the simulator kernel.
+    pub queue_model: QueueModel,
+}
+
+impl CalibrationPolicy {
+    /// Returns true when an order admitted at `admitted_at_ns` is causally
+    /// admissible under this policy: it was admitted at or before the
+    /// policy's `admitted_at_ns` cutoff (zero look-ahead).
+    pub fn is_causally_admitted(&self, admitted_at_ns: u64) -> bool {
+        admitted_at_ns <= self.admitted_at_ns
+    }
+}
+
 /// Deterministic square-root market impact model:
 /// `I_bps = Y * sigma_daily_bps * sqrt(order_qty / adv_qty)`
 ///

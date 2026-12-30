@@ -3,6 +3,7 @@
 
 use super::{Order, OrderState, Price, Qty, Side};
 use market_data::DepthLevel;
+use simulator::calibration::CalibrationPolicy;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct ProposedFill {
@@ -58,6 +59,36 @@ pub(crate) fn plan_level<'a>(
     fills
 }
 
+/// Zero-look-ahead causal admissibility: an order may only be planned when it
+/// was admitted at or before the policy's `admitted_at_ns` cutoff.
+fn order_is_causally_admissible(order: &Order, policy: &CalibrationPolicy) -> bool {
+    order.created_at_ns <= policy.admitted_at_ns
+}
+
+/// Plans a level against causally admissible orders only. When `policy` is
+/// `None`, behavior is identical to [`plan_level`]. When `Some`, orders
+/// admitted strictly after `policy.admitted_at_ns` are excluded (zero
+/// look-ahead), preserving deterministic limit/tick/liquidity semantics.
+#[allow(dead_code)]
+pub(crate) fn plan_level_with_policy<'a>(
+    orders: impl Iterator<Item = &'a Order>,
+    symbol: &str,
+    side: Side,
+    level: DepthLevel,
+    policy: Option<&CalibrationPolicy>,
+) -> Vec<ProposedFill> {
+    let orders: Vec<&Order> = match policy {
+        Some(policy) => orders
+            .filter(|order| order_is_causally_admissible(order, policy))
+            .collect(),
+        None => orders.collect(),
+    };
+    plan_level(orders.into_iter(), symbol, side, level)
+}
+
+#[cfg(test)]
+use simulator::calibration::QueueModel;
+
 #[cfg(test)]
 fn order(id: u64, side: Side, price: i64, qty: i64, filled: i64) -> Order {
     Order {
@@ -105,4 +136,60 @@ fn replay_match_plan_consumes_each_side_once_in_price_time_order() {
         vec![ProposedFill { order_id: 5, price: Price(98), cumulative_qty: Qty(2) }]
     );
     assert!(plan_level(orders.iter(), "TCS", Side::Buy, ask).is_empty());
+}
+
+#[test]
+fn plan_level_with_policy_excludes_orders_admitted_after_cutoff() {
+    let policy = CalibrationPolicy {
+        admitted_at_ns: 1_000,
+        adv_qty: Qty(1_000_000),
+        sigma_daily_bps: 20,
+        queue_model: QueueModel::ProbQueueLinear,
+    };
+    let mut early = order(1, Side::Buy, 105, 10, 0);
+    early.created_at_ns = 500;
+    let mut late = order(2, Side::Buy, 105, 10, 0);
+    late.created_at_ns = 2_000;
+    let orders = [early, late];
+    let ask = DepthLevel { price: Price(100), qty: Qty(13) };
+    let fills = plan_level_with_policy(orders.iter(), "RELIANCE", Side::Buy, ask, Some(&policy));
+    assert_eq!(fills.len(), 1);
+    assert_eq!(fills[0].order_id, 1);
+}
+
+#[test]
+fn plan_level_with_policy_admits_order_at_exact_cutoff() {
+    let policy = CalibrationPolicy {
+        admitted_at_ns: 1_000,
+        adv_qty: Qty(1_000_000),
+        sigma_daily_bps: 20,
+        queue_model: QueueModel::RiskAdverse,
+    };
+    let mut on_time = order(3, Side::Buy, 105, 10, 0);
+    on_time.created_at_ns = 1_000;
+    let orders = [on_time];
+    let ask = DepthLevel { price: Price(100), qty: Qty(13) };
+    let fills = plan_level_with_policy(orders.iter(), "RELIANCE", Side::Buy, ask, Some(&policy));
+    assert_eq!(fills.len(), 1);
+    assert_eq!(fills[0].order_id, 3);
+}
+
+#[test]
+fn plan_level_with_policy_none_matches_plan_level() {
+    let policy = CalibrationPolicy {
+        admitted_at_ns: 0,
+        adv_qty: Qty(0),
+        sigma_daily_bps: 0,
+        queue_model: QueueModel::NoneAggressiveOnly,
+    };
+    let orders = [order(1, Side::Buy, 105, 10, 0), order(2, Side::Buy, 105, 8, 0)];
+    let ask = DepthLevel { price: Price(100), qty: Qty(13) };
+    assert_eq!(
+        plan_level_with_policy(orders.iter(), "RELIANCE", Side::Buy, ask, None),
+        plan_level(orders.iter(), "RELIANCE", Side::Buy, ask)
+    );
+    assert_eq!(
+        plan_level_with_policy(orders.iter(), "RELIANCE", Side::Buy, ask, Some(&policy)),
+        plan_level(orders.iter(), "RELIANCE", Side::Buy, ask)
+    );
 }
