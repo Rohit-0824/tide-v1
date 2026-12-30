@@ -320,6 +320,7 @@ impl EventJournal {
         }
         if current != Some(SCHEMA_VERSION) {
             conn.pragma_update(None, "foreign_keys", "OFF")?;
+            let res: Result<()> = (|| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let column_exists: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('risk_state') WHERE name='max_cost_basis_equity')",
@@ -402,7 +403,8 @@ impl EventJournal {
                      ALTER TABLE orders_v8 RENAME TO orders;
                      CREATE INDEX IF NOT EXISTS idx_orders_session_id ON orders(session_id);",
                 )?;
-                if tx.prepare("PRAGMA foreign_key_check")?.exists([])? {
+                let fk_violated = tx.prepare("PRAGMA foreign_key_check")?.exists([])?;
+                if fk_violated {
                     return Err(JournalError::Constraint("orders v8 rebuild violated foreign keys".into()));
                 }
             }
@@ -424,8 +426,12 @@ impl EventJournal {
                 params![SCHEMA_VERSION],
             )?;
             tx.commit()?;
-            conn.pragma_update(None, "foreign_keys", "ON")?;
+                Ok(())
         }
+            })();
+            let restore = conn.pragma_update(None, "foreign_keys", "ON");
+            res?;
+            restore?;
         conn.execute(
             "INSERT OR IGNORE INTO emergency_lock (id, locked, reason, classification)
              SELECT 1, COALESCE(MAX(emergency_locked), 0), 'initialized from risk state', 'SIMULATION_ONLY' FROM risk_state",
