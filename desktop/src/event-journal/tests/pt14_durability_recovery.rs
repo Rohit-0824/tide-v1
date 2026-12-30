@@ -297,7 +297,7 @@ fn v7_to_v8_migration_preserves_rows_as_null_bindings() {
 fn tampered_bound_fee_model_json_is_rejected_on_load() {
     let (dir, base) = unique_db_base("v8tamper");
     {
-        let j = EventJournal::open(&base).expect("open v8");
+        let mut j = EventJournal::open(&base).expect("open v8");
         j.record_session(SessionRecord {
             id: 10,
             name: "session-tamper".to_owned(),
@@ -311,7 +311,7 @@ fn tampered_bound_fee_model_json_is_rejected_on_load() {
         ).unwrap();
     }
     {
-        let mut j = EventJournal::open(&base).expect("reopen v8");
+        let j = EventJournal::open(&base).expect("reopen v8");
         assert!(j.load_orders().is_err(), "tampered bound_fee_model_json must be rejected");
     }
     let _ = std::fs::remove_dir_all(&dir);
