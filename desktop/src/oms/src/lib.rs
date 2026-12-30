@@ -6656,7 +6656,7 @@ mod tests {
                 oms.process_fill(order_id, "RELIANCE", Side::Buy, Price(500), Qty(2), 2_000_000_000).unwrap();
                 let fills = oms.journal().unwrap().load_fills().unwrap();
                 assert_eq!(fills.len(), 1);
-                assert_eq!(fills[0].fee_components.unwrap().total(), Some(Money(1)));
+                assert_eq!(fills[0].fee_components.as_ref().unwrap().total(), Some(Money(1)));
                 assert_eq!(oms.ledger().cash_balance, Money(START.0 - 1_001));
             }
             drop(oms);
