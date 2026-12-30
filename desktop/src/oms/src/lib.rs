@@ -405,6 +405,12 @@ pub struct OrderManager {
     intent_audits: VecDeque<OrderIntentAudit>,
 }
 
+pub struct ResolvedOrderFee {
+    pub fee_policy: FeePolicyVersion,
+    pub bound_fee_model: Option<core_types::fees::BoundFeeModel>,
+    pub required_buy_debit: Money,
+}
+
 fn inconsistent<T>(msg: String) -> Result<T, OmsError> {
     Err(OmsError::RecoveryInconsistent(msg))
 }
@@ -1756,6 +1762,30 @@ impl OrderManager {
     pub fn set_fee_resolution_context(&mut self, c: core_types::fees::FeeResolutionContext) {
         self.fee_resolution_context = Some(c);
     }
+
+pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, side: Side, price: Price, qty: Qty) -> Result<ResolvedOrderFee, OmsError> {
+    match requested_policy {
+        FeePolicyVersion::LegacyShare20V1 | FeePolicyVersion::NseCashIntradayEstimate2026V1 => {
+            Ok(ResolvedOrderFee { fee_policy: requested_policy, bound_fee_model: None, required_buy_debit: Money::ZERO })
+        }
+        FeePolicyVersion::BoundRulesV1 => {
+            if qty.0 == 0 || price.0 <= 0 {
+                return Err(OmsError::FeeModelUnverified);
+            }
+            let reg = self.charge_rule_registry.as_ref().ok_or(OmsError::FeeModelUnverified)?;
+            let ctx = self.fee_resolution_context.as_ref().ok_or(OmsError::FeeModelUnverified)?;
+            let model = reg.resolve_bound_fee_model(ctx, side).map_err(|_| OmsError::FeeModelUnverified)?;
+            let json = model.to_bounded_json().map_err(|_| OmsError::FeeModelUnverified)?;
+            let _ = json;
+            let required = if side == Side::Buy {
+                model.buy_reservation(price, qty).map_err(|_| OmsError::Overflow)?
+            } else {
+                Money::ZERO
+            };
+            Ok(ResolvedOrderFee { fee_policy: FeePolicyVersion::BoundRulesV1, bound_fee_model: Some(model), required_buy_debit: required })
+        }
+    }
+}
 
     /// Installs authoritative session evidence. Once set, the risk engine's
     /// session gate stays required for every admission path: risk-increasing
