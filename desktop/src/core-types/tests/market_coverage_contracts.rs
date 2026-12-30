@@ -158,6 +158,8 @@ fn validate_rejects_order_book_without_observed_quote() {
 #[test]
 fn validate_rejects_observed_quote_without_order_book() {
     let mut c = default_coverage(MarketInstrumentClass::NseIndex);
+    c.supported_fidelities[DataFidelity::Indicative as usize] = false;
+    c.supported_fidelities[DataFidelity::Delayed as usize] = false;
     c.supported_fidelities[DataFidelity::ObservedQuote as usize] = true;
     assert!(matches!(
         validate_market_coverage(&c),
