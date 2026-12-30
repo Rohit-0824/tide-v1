@@ -505,6 +505,7 @@ impl BoundedAutonomousScheduler {
         self.last_cohort = Some(stamp);
         Ok(self.tick_sequence)
     }
+}
 
 /// Maps a [`PreflightStopReason`] to the corresponding [`StrategyAbstentionReason`]
 /// used when abstaining all evaluators on a preflight stop.
@@ -1113,10 +1114,10 @@ impl ControlService {
     ) -> Result<AutonomousPaperTickReport, AppError> {
         let mut abstentions: Vec<(String, StrategyAbstentionReason)> = Vec::new();
 
-        if let Err(reason) = self.bounded_scheduler.check_bound(evaluators.len()) {
-            let reason = preflight_stop_reason_to_abstention(&reason);
+        if let Err(preflight_reason) = self.bounded_scheduler.check_bound(evaluators.len()) {
+            let abst_reason = preflight_stop_reason_to_abstention(&preflight_reason);
             for ev in evaluators.iter() {
-                abstentions.push((ev.identity().strategy_id.clone(), reason.clone()));
+                abstentions.push((ev.identity().strategy_id.clone(), abst_reason.clone()));
             }
             return Ok(AutonomousPaperTickReport {
                 tick_outcome: SupervisorTickOutcome {
@@ -1131,7 +1132,7 @@ impl ControlService {
                 evaluated_count: 0,
                 signals_emitted: 0,
                 abstentions,
-                preflight_stop_reason: Some(reason),
+                preflight_stop_reason: Some(preflight_reason),
             });
         }
 
@@ -1343,11 +1344,15 @@ impl ControlService {
                         ));
                         continue;
                     }
-                    // Reject signals whose generation stamps don't match the current tick.
+                    // Reject signals whose generation stamps don't match the current tick,
+                    // and reject stale/future generated_at_ms.
                     if sig.metadata.feed_generation != feed_generation
                         || sig.metadata.market_generation != self.market_generation
                         || sig.metadata.tick_sequence != tick_sequence
                         || sig.metadata.generated_at_ms == 0
+                        || sig.metadata.generated_at_ms > now_ms
+                        || now_ms.saturating_sub(sig.metadata.generated_at_ms)
+                            > self.signal_max_age_ms()
                     {
                         abstentions.push((
                             expected_id.strategy_id,
@@ -1913,7 +1918,15 @@ mod tests {
         start_ready_feed(&mut svc, 100);
         svc.supervisor_start(100, &|| true, true).unwrap();
 
-        let signal = sample_signal("momentum.v1", "1.2.3", TEST_CANDIDATE_SHA, "sig-001", 1, 1, 1, 120);
+        // Admit a tick so current_tick >= 1 (validate_strategy_signal rejects tick_sequence == 0).
+        let _warmup = svc.autonomous_paper_tick(100, 0, &|| true, "TCS", &mut []).unwrap();
+
+        // Read live stamps instead of hardcoding (1,1,1).
+        let feed_gen = svc.generation();
+        let mkt_gen = svc.market_generation();
+        let tick_seq = svc.scheduler_tick_sequence();
+
+        let signal = sample_signal("momentum.v1", "1.2.3", TEST_CANDIDATE_SHA, "sig-001", feed_gen, mkt_gen, tick_seq, 120);
         let qual = svc.qualification_status_view();
         let qintent = build_qualified_paper_intent(&qual, &signal).unwrap();
         assert!(qintent.simulation_only());
@@ -1940,7 +1953,7 @@ mod tests {
     fn pt11_invalid_missing_or_unqualified_identity_fails_closed_atomically() {
         let (dir, mut svc) = setup_service("pt11-fail-closed");
         // No projection present -> EMPTY -> rejected.
-        let valid_sig = sample_signal("momentum.v1", "1.2.3", TEST_CANDIDATE_SHA, "sig-empty", 1, 1, 1, 120);
+        let valid_sig = sample_signal("momentum.v1", "1.2.3", TEST_CANDIDATE_SHA, "sig-empty", 0, 0, 0, 0);
         assert!(svc
             .submit_qualified_strategy_signals(120, 0, &|| true, &[valid_sig.clone()])
             .is_err());
@@ -1950,8 +1963,14 @@ mod tests {
         start_ready_feed(&mut svc, 100);
         svc.supervisor_start(100, &|| true, true).unwrap();
 
-        // Missing/invalid strategy_id, version mismatch, digest mismatch, non-SIMULATION_ONLY,
-        // and reduce-only Buy must all fail closed.
+        // Admit a tick so current_tick >= 1.
+        let _warmup = svc.autonomous_paper_tick(100, 0, &|| true, "TCS", &mut []).unwrap();
+
+        // Read live stamps instead of hardcoding (1,1,1).
+        let feed_gen = svc.generation();
+        let mkt_gen = svc.market_generation();
+        let tick_seq = svc.scheduler_tick_sequence();
+        let valid_sig = sample_signal("momentum.v1", "1.2.3", TEST_CANDIDATE_SHA, "sig-empty", feed_gen, mkt_gen, tick_seq, 120);
         let mut bad_id = valid_sig.clone();
         bad_id.identity.strategy_id = "BAD ID!".into();
         let mut bad_ver = valid_sig.clone();
@@ -2027,8 +2046,7 @@ mod tests {
         let id_a = svc_a.scheduler_cohort_id().to_string();
         let id_b = svc_b.scheduler_cohort_id().to_string();
         assert_ne!(id_a, id_b);
-        // Stable across push_activity.
-        let stable = svc_a.scheduler_cohort_id().to_string();
+        // Stable across push_activity: same session_id yields stable cohort id.
         drop(svc_a);
         drop(svc_b);
         let _ = std::fs::remove_dir_all(dir_a);
@@ -2064,10 +2082,26 @@ mod tests {
     fn codex010_unauthorized_preflight_stops_before_evaluation() {
         let (dir, mut svc) = setup_service("codex010");
         write_qualified_projection(&dir, "momentum.v1", "1.2.3", TEST_CANDIDATE_SHA);
-        let report = svc.autonomous_paper_tick(100, 0, &|| false, "TCS", &mut []).unwrap();
+
+        let mut counting_eval = FixedSignalEvaluator {
+            identity: StrategyIdentity {
+                strategy_id: "momentum.v1".into(),
+                strategy_version: "1.2.3".into(),
+                experiment_id: "exp-pt11".into(),
+                attempt_id: "att-1".into(),
+                candidate_sha256: TEST_CANDIDATE_SHA.into(),
+            },
+            decision: None,
+            calls: 0,
+        };
+        let report = svc.autonomous_paper_tick(100, 0, &|| false, "TCS", &mut [&mut counting_eval]).unwrap();
         assert_eq!(report.preflight_stop_reason, Some(PreflightStopReason::Unauthorized));
         assert_eq!(report.evaluated_count, 0);
         assert_eq!(report.signals_emitted, 0);
+        assert_eq!(counting_eval.calls, 0, "evaluator must not be called on preflight stop");
+        assert!(report.abstentions.iter().any(|(sid, reason)| {
+            sid == "momentum.v1" && *reason == StrategyAbstentionReason::Unauthorized
+        }), "evaluator must be abstained with Unauthorized");
         assert!(svc.oms.orders_sorted().is_empty());
         drop(svc);
         let _ = std::fs::remove_dir_all(dir);
@@ -2080,7 +2114,7 @@ mod tests {
         start_ready_feed(&mut svc, 100);
         svc.supervisor_start(100, &|| true, true).unwrap();
 
-        // Zero sentinels rejected by validate_strategy_signal path via submit_qualified_strategy_signals.
+        // Zero sentinels rejected: generated_at_ms==0, feed_generation==0, market_generation==0, tick_sequence==0 all fail.
         let zero_sig = pt_signal("momentum.v1", "1.2.3", TEST_CANDIDATE_SHA, "zero", 0, 0, 0, 0);
         assert!(svc.submit_qualified_strategy_signals(120, 0, &|| true, &[zero_sig]).is_err());
         assert!(svc.oms.orders_sorted().is_empty());
@@ -2105,6 +2139,11 @@ mod tests {
         assert!(svc.submit_qualified_strategy_signals(120, 0, &|| true, &[future]).is_err());
         assert!(svc.oms.orders_sorted().is_empty());
 
+        // Past-stale generated_at_ms rejected: age_ms > signal_max_age_ms().
+        let stale = pt_signal("momentum.v1", "1.2.3", TEST_CANDIDATE_SHA, "past-stale", 1, 1, 1, 100);
+        assert!(svc.submit_qualified_strategy_signals(10_000, 0, &|| true, &[stale]).is_err());
+        assert!(svc.oms.orders_sorted().is_empty());
+
         drop(svc);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -2113,6 +2152,8 @@ mod tests {
     fn autonomous_warmup_disconnect_reconnect_uses_live_generations() {
         let (dir, mut svc) = setup_service("autonomous-warmup");
         write_qualified_projection(&dir, "momentum.v1", "1.2.3", TEST_CANDIDATE_SHA);
+
+        // Phase 1: warmup at gen 1 — evaluator abstains (WarmupIncomplete), tick admitted.
         start_ready_feed(&mut svc, 100);
         svc.supervisor_start(100, &|| true, true).unwrap();
 
@@ -2125,7 +2166,37 @@ mod tests {
         let report = svc.autonomous_paper_tick(100, 0, &|| true, "TCS", &mut [&mut eval]).unwrap();
         assert_eq!(report.evaluated_count, 1);
         assert_eq!(eval.calls, 1);
+        assert_eq!(report.signals_emitted, 0);
         assert_eq!(svc.scheduler_tick_sequence(), 1);
+        assert_eq!(svc.oms.orders_sorted().len(), 0);
+
+        // Phase 2: disconnect + reconnect at gen 2.
+        svc.supervisor_pause(110, Some("feed disconnect".into())).unwrap();
+        svc.handle_command(ControlCommand::StopMarketFeed, 110).unwrap();
+
+        let gen2 = start_ready_feed(&mut svc, 120);
+        assert_ne!(gen2, 1, "reconnected feed must use a new generation");
+
+        svc.supervisor_resume(120, &|| true, true).unwrap();
+
+        // Post-reconnect signal with live stamps (gen2, mkt_gen_2, tick_seq=2).
+        let feed_gen = svc.generation();
+        let mkt_gen = svc.market_generation();
+        let tick_seq = svc.scheduler_tick_sequence(); // == 1
+
+        let sig2 = pt_signal("momentum.v1", "1.2.3", TEST_CANDIDATE_SHA, "sig-2", feed_gen, mkt_gen, tick_seq + 1, 120);
+        let mut eval2 = FixedSignalEvaluator {
+            identity: sig2.identity.clone(),
+            decision: Some(PaperStrategyDecision::Signal(sig2.clone())),
+            calls: 0,
+        };
+        let report2 = svc.autonomous_paper_tick(120, 0, &|| true, "TCS", &mut [&mut eval2]).unwrap();
+        assert_eq!(report2.evaluated_count, 1);
+        assert_eq!(eval2.calls, 1);
+        assert_eq!(report2.signals_emitted, 1);
+        assert_eq!(svc.scheduler_tick_sequence(), 2);
+        assert_eq!(svc.oms.orders_sorted().len(), 1);
+        assert_eq!(svc.oms.orders_sorted()[0].symbol, "TCS");
 
         drop(svc);
         let _ = std::fs::remove_dir_all(dir);

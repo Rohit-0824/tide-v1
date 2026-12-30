@@ -511,6 +511,80 @@ mod tests {
     }
 
     #[test]
+    fn replay_cohort_id_is_collision_free_and_stable() {
+        let dir = std::env::temp_dir().join(format!("tide-replay-cohort-{}", generate_session_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let data = b"now_ms,source_ms,bid_p,ask_p,bid_qty,ask_qty\n100,90,100,101,5,5\n";
+        let tape = dir.join("tape.csv");
+        std::fs::write(&tape, data).unwrap();
+        let sha = format!("{:x}", Sha256::digest(data));
+        let config = AppConfig {
+            data_dir: dir.display().to_string(),
+            journal_path: dir.join("journal.sqlite").display().to_string(),
+            emergency_lock_path: dir.join("emergency.lock").display().to_string(),
+            ..AppConfig::default()
+        };
+        let manifest = dir.join("manifest.json");
+        std::fs::write(
+            &manifest,
+            serde_json::to_vec(&serde_json::json!({
+                "path": tape,
+                "expected_sha256": sha,
+                "stream_id": "fixture",
+                "instrument": {
+                    "instrument_id": "TCS",
+                    "source_class": "Synthetic",
+                    "tick_size_paise": 1,
+                    "lot_size_shares": 1,
+                    "lower_circuit_paise": null,
+                    "upper_circuit_paise": null,
+                    "valid_from_ms": 0,
+                    "valid_until_ms": null
+                },
+                "session": {
+                    "calendar_version": "synthetic-test-v1",
+                    "open_ms": 100,
+                    "entry_cutoff_ms": 500,
+                    "close_ms": 1000,
+                    "verified_open_session": true
+                },
+                "max_gap_ms": 600
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let mut service = ControlService::open(config.clone()).unwrap();
+        service.handle_command_now(ControlCommand::Replay(ReplayCommand::LoadManifest(manifest))).unwrap();
+        let step = |service: &mut ControlService| match
+            service.handle_command_now(ControlCommand::Replay(ReplayCommand::Step)).unwrap()
+        {
+            ControlResponse::Replay(Some(view)) => view,
+            _ => panic!("expected loaded replay"),
+        };
+        let first = step(&mut service);
+        // cohort_id must be length-prefixed, injective, and contain no path substring.
+        assert!(first.cohort_id.starts_with("6:replay:"));
+        assert_ne!(first.cohort_id, "");
+        assert!(!first.cohort_id.contains('/'));
+        assert!(!first.cohort_id.contains('\\'));
+        assert!(first.cohort_seq > 0);
+
+        // encode_cohort_id injectivity across ':' boundaries (replay namespace).
+        assert_ne!(
+            crate::supervisor::encode_cohort_id("replay", &["a:b", "c"]),
+            crate::supervisor::encode_cohort_id("replay", &["a", "b:c"])
+        );
+        assert_ne!(
+            crate::supervisor::encode_cohort_id("replay", &["ns", ""]),
+            crate::supervisor::encode_cohort_id("replay", &["ns"])
+        );
+
+        drop(service);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn replay_paper_matching_persists_run_id_and_respects_session_window() {
         let dir = std::env::temp_dir().join(format!("tide-replay-match-{}", generate_session_id()));
         std::fs::create_dir_all(&dir).unwrap();

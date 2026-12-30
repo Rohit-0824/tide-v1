@@ -748,4 +748,48 @@ mod tests {
         drop(gate);
         std::fs::remove_dir_all(dir).unwrap();
     }
+
+    #[test]
+    fn authenticated_cohort_identity_is_distinct_and_stable() {
+        let dir = std::env::temp_dir().join(format!("tide-auth-cohort-{}", random_string().as_str()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut config = AppConfig::default();
+        config.data_dir = dir.display().to_string();
+        config.journal_path = dir.join("journal.sqlite").display().to_string();
+        config.emergency_lock_path = dir.join("emergency.lock").display().to_string();
+
+        let mut gate_a = AuthenticatedControlService::open(config.clone()).unwrap();
+        let pass = random_string();
+        gate_a.enroll(password(&pass), password(&pass)).unwrap();
+        let cap = gate_a.login(password(&pass)).unwrap();
+        let id_a = gate_a.cohort_identity();
+        assert!(id_a.starts_with("5:auth:"), "cohort_identity must be length-prefixed: got {id_a}");
+        assert!(!id_a.contains('/'));
+        assert!(!id_a.contains('\\'));
+
+        // Stable across push_activity.
+        let _ = gate_a.command(Some(&cap), ControlCommand::ReadAccountSnapshot);
+        assert_eq!(gate_a.cohort_identity(), id_a);
+
+        // Distinct instance on the same config/session gets a different cohort id.
+        let mut gate_b = AuthenticatedControlService::open(config).unwrap();
+        gate_b.enroll(password(&pass), password(&pass)).unwrap();
+        let cap_b = gate_b.login(password(&pass)).unwrap();
+        let id_b = gate_b.cohort_identity();
+        assert_ne!(id_a, id_b, "distinct instances must have distinct cohort ids");
+
+        // encode_cohort_id injectivity across ':' boundaries (auth namespace).
+        assert_ne!(
+            crate::supervisor::encode_cohort_id("auth", &["a:b", "c"]),
+            crate::supervisor::encode_cohort_id("auth", &["a", "b:c"])
+        );
+        assert_ne!(
+            crate::supervisor::encode_cohort_id("auth", &["ns", ""]),
+            crate::supervisor::encode_cohort_id("auth", &["ns"])
+        );
+
+        drop(gate_a);
+        drop(gate_b);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
