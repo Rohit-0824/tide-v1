@@ -432,8 +432,8 @@ impl EventJournal {
             res?;
             restore?;
         }
-        }
         conn.execute(
+            "INSERT OR IGNORE INTO emergency_lock (id, locked, reason, classification)
              SELECT 1, COALESCE(MAX(emergency_locked), 0), 'initialized from risk state', 'SIMULATION_ONLY' FROM risk_state",
             [],
         )?;
