@@ -93,18 +93,19 @@ impl<T: ProviderTransport + 'static> AiWorkerPool<T> {
         if inner.workers.is_empty() {
             for i in 0..MAX_IN_FLIGHT_CALLS {
                 let (tx, rx) = mpsc::sync_channel::<Job>(1);
-                let transport_clone = Arc::clone(&transport);
+                let transport_for_thread = Arc::clone(&transport);
+                let transport_for_worker = Arc::clone(&transport);
                 let handle = thread::Builder::new()
                     .name(format!("tide-ai-worker-{}", i))
                     .spawn(move || {
-                        worker_loop(transport_clone, rx);
+                        worker_loop(transport_for_thread, rx);
                     })
                     .map_err(|e| {
                         ProviderUnavailable::TransportError(format!("thread spawn failed: {e}"))
                     })?;
                 inner.workers.push(Worker {
                     tx,
-                    _transport: transport_clone,
+                    _transport: transport_for_worker,
                     handle: Some(handle),
                 });
             }
@@ -115,7 +116,7 @@ impl<T: ProviderTransport + 'static> AiWorkerPool<T> {
             match worker.tx.try_send(Job {
                 payload: payload.clone(),
                 timeout,
-                result_tx,
+                result_tx: result_tx.clone(),
             }) {
                 Ok(()) => return Ok(result_rx),
                 Err(mpsc::TrySendError::Full(_)) => continue, // worker busy
@@ -131,13 +132,11 @@ impl<T: ProviderTransport + 'static> AiWorkerPool<T> {
 
 impl<T: ProviderTransport> Drop for AiWorkerPool<T> {
     fn drop(&mut self) {
-        if let Ok(mut inner) = self.inner.lock() {
-            for worker in &mut inner.workers {
-                drop(worker.tx.take());
-            }
+        if let Ok(inner) = self.inner.lock() {
+            // Dropping inner drops all Worker structs, closing their channels
+            // and causing worker threads to exit cleanly.
+            let _ = inner;
         }
-        // Do not join hung workers — dropping the channel lets each worker
-        // exit its loop cleanly when its current transport call returns.
     }
 }
 
