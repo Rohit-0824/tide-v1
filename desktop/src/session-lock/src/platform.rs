@@ -13,21 +13,28 @@
 use crate::{MonitorError, SessionEvent, SessionState};
 use std::cell::OnceCell;
 use std::ffi::c_void;
+use std::path::{Path, Prefix};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
-    GetLastError, HWND, LPARAM, LRESULT, WPARAM, ERROR_CLASS_ALREADY_EXISTS,
+    GetLastError, HWND, LPARAM, LRESULT, WPARAM, FILETIME, ERROR_CLASS_ALREADY_EXISTS,
 };
+use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::ProcessStatus::{
+    GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+};
 use windows_sys::Win32::System::RemoteDesktop::{
     WTSFreeMemory, WTSQuerySessionInformationW, WTSRegisterSessionNotification,
     WTSUnRegisterSessionNotification, WTSSessionInfoEx, WTS_CURRENT_SERVER_HANDLE,
     WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK, WTS_SESSIONSTATE_UNLOCK, WTSActive, WTSINFOEXW,
     NOTIFY_FOR_THIS_SESSION,
 };
+use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetSystemTimes};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
     GetWindowThreadProcessId, PostMessageW, PostQuitMessage, PostThreadMessageW, RegisterClassW,
@@ -126,6 +133,176 @@ fn map_session_change(wparam: usize) -> Option<SessionEvent> {
         }
         WTS_SESSION_UNLOCK | WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT => Some(SessionEvent::Unlocked),
         _ => None,
+    }
+}
+
+/// Monotonic system-time counters in 100-nanosecond units.
+#[derive(Clone, Copy, Debug)]
+struct HostTimes {
+    idle: u64,
+    kernel: u64,
+    user: u64,
+}
+
+fn filetime_to_u64(value: &FILETIME) -> u64 {
+    ((value.dwHighDateTime as u64) << 32) | value.dwLowDateTime as u64
+}
+
+/// Computes busy CPU in parts per 10,000 from two monotonic samples.
+///
+/// `None` on the first sample, a backward/wrapping counter, zero elapsed
+/// kernel time, or a negative busy delta. Values are clamped to `10_000`.
+pub(crate) fn compute_cpu_bps(previous: Option<HostTimes>, current: HostTimes) -> Option<u16> {
+    let previous = previous?;
+    if current.kernel < current.idle
+        || current.kernel < previous.kernel
+        || current.idle < previous.idle
+        || current.user < previous.user
+    {
+        return None;
+    }
+    let total = current.kernel - previous.kernel;
+    if total == 0 {
+        return None;
+    }
+    let current_busy = current
+        .kernel
+        .checked_sub(current.idle)?
+        .checked_add(current.user)?;
+    let previous_busy = previous
+        .kernel
+        .checked_sub(previous.idle)?
+        .checked_add(previous.user)?;
+    let busy = current_busy.checked_sub(previous_busy)?;
+    let bps = (busy as u128 * 10_000) / (total as u128);
+    Some(bps.min(10_000) as u16)
+}
+
+fn current_system_times() -> Option<HostTimes> {
+    let mut idle = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    let mut user = FILETIME::default();
+    // SAFETY: the three FILETIME out-parameters are valid and owned by this
+    // call; GetSystemTimes writes only through them.
+    let ok = unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) };
+    if ok == 0 {
+        return None;
+    }
+    Some(HostTimes {
+        idle: filetime_to_u64(&idle),
+        kernel: filetime_to_u64(&kernel),
+        user: filetime_to_u64(&user),
+    })
+}
+
+fn query_physical_memory() -> Option<(u64, u64)> {
+    let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    // SAFETY: zeroed initialization followed by dwLength; the out-parameter
+    // is a valid stack allocation owned by this call.
+    let ok = unsafe { GlobalMemoryStatusEx(&mut status) };
+    if ok == 0 {
+        return None;
+    }
+    Some((status.ullTotalPhys, status.ullAvailPhys))
+}
+
+fn query_process_memory() -> Option<(u64, u64)> {
+    let mut counters: PROCESS_MEMORY_COUNTERS_EX = unsafe { std::mem::zeroed() };
+    counters.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+    let handle = unsafe { GetCurrentProcess() };
+    // SAFETY: the EX layout is a superset of PROCESS_MEMORY_COUNTERS and the
+    // API is told the exact size via cb, so it writes only within the valid
+    // allocation; the handle is the current pseudo-handle.
+    let ok = unsafe {
+        GetProcessMemoryInfo(
+            handle,
+            &mut counters as *mut PROCESS_MEMORY_COUNTERS_EX as *mut PROCESS_MEMORY_COUNTERS,
+            counters.cb,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    Some((counters.PrivateUsage as u64, counters.WorkingSetSize as u64))
+}
+
+fn is_unc_path(path: &Path) -> bool {
+    matches!(
+        path.prefix(),
+        Some(Prefix::UNC(_, _)) | Some(Prefix::ServerPreferredUNC(_, _))
+    )
+}
+
+fn to_wide(path: &Path) -> Vec<u16> {
+    path.as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
+/// Win32-backed resource sampler. Unsafe calls are confined to this module.
+pub(crate) struct PlatformProbe {
+    previous_times: Option<HostTimes>,
+}
+
+impl PlatformProbe {
+    pub(crate) fn new() -> Self {
+        Self {
+            previous_times: None,
+        }
+    }
+
+    pub(crate) fn sample(&mut self) -> HostResourceSample {
+        let mut sample = HostResourceSample {
+            total_phys_bytes: None,
+            avail_phys_bytes: None,
+            process_private_bytes: None,
+            process_working_set_bytes: None,
+            cpu_busy_bps: None,
+            disk_avail_bytes: None,
+        };
+
+        if let Some(current) = current_system_times() {
+            if current.kernel >= current.idle {
+                sample.cpu_busy_bps = compute_cpu_bps(self.previous_times, current);
+                self.previous_times = Some(current);
+            }
+        }
+
+        if let Some((total, avail)) = query_physical_memory() {
+            sample.total_phys_bytes = Some(total);
+            sample.avail_phys_bytes = Some(avail);
+        }
+
+        if let Some((private, working_set)) = query_process_memory() {
+            sample.process_private_bytes = Some(private);
+            sample.process_working_set_bytes = Some(working_set);
+        }
+
+        sample
+    }
+
+    pub(crate) fn disk_available(&self, path: &Path) -> Option<u64> {
+        if is_unc_path(path) {
+            return None;
+        }
+        let canonical = path.canonicalize().ok()?;
+        if is_unc_path(&canonical) {
+            return None;
+        }
+        let wide = to_wide(&canonical);
+        let mut free: u64 = 0;
+        let mut total: u64 = 0;
+        let mut available: u64 = 0;
+        // SAFETY: `wide` is a NUL-terminated canonical path and all three
+        // out-parameters are valid stack allocations.
+        let ok =
+            unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, &mut total, &mut available) };
+        if ok == 0 {
+            return None;
+        }
+        Some(available)
     }
 }
 
@@ -391,6 +568,7 @@ impl Drop for PlatformMonitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
     use std::sync::Mutex;
     use windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW;
 
@@ -439,6 +617,135 @@ mod tests {
         assert_eq!(state.snapshot(), disconnected);
         monitor.shutdown();
         assert!(state.snapshot().monitor_failed());
+    }
+
+    #[test]
+    fn probe_first_sample_is_ram_only_and_second_is_cpu_bounded() {
+        let _serial = SERIAL.lock().unwrap();
+        use std::time::{Duration, Instant};
+
+        let mut probe = crate::HostResourceProbe::new();
+        let first = probe.sample();
+        assert_eq!(first.cpu_busy_bps, None);
+        let total = first.total_phys_bytes.expect("physical total");
+        let avail = first.avail_phys_bytes.expect("physical available");
+        assert!(avail <= total, "available physical memory exceeded total");
+        assert!(first.process_working_set_bytes.expect("working set") > 0);
+        assert_eq!(first.disk_avail_bytes, None);
+
+        let (mut monitor, state) = PlatformMonitor::start().unwrap();
+        assert!(state.snapshot().permits_operator());
+
+        let start = Instant::now();
+        let mut accumulator = 0u64;
+        while start.elapsed() < Duration::from_millis(25) {
+            for i in 0..10_000u64 {
+                accumulator = accumulator.wrapping_add(i);
+            }
+        }
+        let _ = accumulator;
+
+        let second = probe.sample();
+        let bps = second.cpu_busy_bps.expect("second sample CPU busy");
+        assert!((0..=10_000).contains(&bps), "CPU busy out of range: {bps}");
+
+        monitor.shutdown();
+        assert!(state.snapshot().monitor_failed());
+        monitor.shutdown();
+
+        let (mut again, _again_state) = PlatformMonitor::start().unwrap();
+        again.shutdown();
+    }
+
+    #[test]
+    fn compute_cpu_bps_rejects_first_sample() {
+        let current = HostTimes {
+            idle: 100,
+            kernel: 200,
+            user: 50,
+        };
+        assert_eq!(compute_cpu_bps(None, current), None);
+    }
+
+    #[test]
+    fn compute_cpu_bps_rejects_kernel_below_idle() {
+        let previous = HostTimes {
+            idle: 0,
+            kernel: 0,
+            user: 0,
+        };
+        let current = HostTimes {
+            idle: 300,
+            kernel: 200,
+            user: 50,
+        };
+        assert_eq!(compute_cpu_bps(Some(previous), current), None);
+    }
+
+    #[test]
+    fn compute_cpu_bps_rejects_backward_or_wrapping_times() {
+        let previous = HostTimes {
+            idle: 1_000,
+            kernel: 2_000,
+            user: 300,
+        };
+        let current = HostTimes {
+            idle: 500,
+            kernel: 1_000,
+            user: 200,
+        };
+        assert_eq!(compute_cpu_bps(Some(previous), current), None);
+    }
+
+    #[test]
+    fn compute_cpu_bps_rejects_zero_total() {
+        let previous = HostTimes {
+            idle: 500,
+            kernel: 1_000,
+            user: 0,
+        };
+        let current = HostTimes {
+            idle: 500,
+            kernel: 1_000,
+            user: 0,
+        };
+        assert_eq!(compute_cpu_bps(Some(previous), current), None);
+    }
+
+    #[test]
+    fn compute_cpu_bps_clamps_to_ten_thousand() {
+        let previous = HostTimes {
+            idle: 0,
+            kernel: 0,
+            user: 0,
+        };
+        let current = HostTimes {
+            idle: 0,
+            kernel: 1_000,
+            user: 0,
+        };
+        assert_eq!(compute_cpu_bps(Some(previous), current), Some(10_000));
+    }
+
+    #[test]
+    fn compute_cpu_bps_calculates_busy_ratio() {
+        let previous = HostTimes {
+            idle: 0,
+            kernel: 0,
+            user: 0,
+        };
+        let current = HostTimes {
+            idle: 500,
+            kernel: 1_000,
+            user: 0,
+        };
+        assert_eq!(compute_cpu_bps(Some(previous), current), Some(5_000));
+    }
+
+    #[test]
+    fn disk_probe_rejects_unc_paths() {
+        let probe = crate::HostResourceProbe::new();
+        assert_eq!(probe.disk_available(Path::new("\\\\server\\share")), None);
     }
 
     #[test]
