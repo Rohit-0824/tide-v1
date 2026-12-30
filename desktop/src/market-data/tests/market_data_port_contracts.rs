@@ -338,6 +338,18 @@ fn disconnect_and_reconnect_invalidate_prior_marks_until_fresh_snapshot() {
     assert!(bridge.step(1_000).unwrap().unwrap().usable_mark_available);
     assert!(bridge.risk_snapshot_at("s1", "HDFCBANK-EQ", 1_000).is_some());
 
+    bridge
+        .port_mut()
+        .enqueue_event(snapshot(
+            "s1",
+            "HDFCBANK-EQ",
+            SourceClass::Synthetic,
+            2,
+            1_100,
+            (1600_10, 40),
+            (1600_60, 40),
+        ))
+        .unwrap();
     bridge.port_mut().inject_disconnect("network reset", 1_500);
     assert!(bridge.risk_snapshot_at("s1", "HDFCBANK-EQ", 1_500).is_none());
     assert_eq!(bridge.step(1_500).unwrap_err(), PortError::Disconnected);
@@ -348,6 +360,8 @@ fn disconnect_and_reconnect_invalidate_prior_marks_until_fresh_snapshot() {
 
     bridge.port_mut().inject_reconnect(2_000);
     assert!(bridge.step(2_000).unwrap().is_none());
+    assert!(bridge.step(2_000).unwrap().is_none());
+    assert!(bridge.risk_snapshot_at("s1", "HDFCBANK-EQ", 2_000).is_none());
     // Delta without fresh snapshot must be rejected after reconnect.
     bridge
         .port_mut()
@@ -383,6 +397,71 @@ fn disconnect_and_reconnect_invalidate_prior_marks_until_fresh_snapshot() {
         .unwrap();
     assert!(bridge.step(2_200).unwrap().unwrap().usable_mark_available);
     assert!(bridge.risk_snapshot_at("s1", "HDFCBANK-EQ", 2_200).is_some());
+}
+
+#[test]
+fn reconnect_before_polling_keeps_cached_mark_unavailable() {
+    let mut fixture = FixtureMarketDataAdapter::new("fixture-rc", SourceClass::Synthetic, 2).unwrap();
+    fixture.connect().unwrap();
+    fixture
+        .subscribe(InstrumentId::new("HDFCBANK-EQ").unwrap())
+        .unwrap();
+    fixture
+        .push_event(snapshot(
+            "s1",
+            "HDFCBANK-EQ",
+            SourceClass::Synthetic,
+            1,
+            1_000,
+            (1600_00, 40),
+            (1600_50, 40),
+        ))
+        .unwrap();
+    let mut bridge = PortNormalizerBridge::new(fixture, Normalizer::new(MarketDataConfig::default()));
+    assert!(bridge.step(1_000).unwrap().unwrap().usable_mark_available);
+    bridge.port_mut().disconnect("transport reset").unwrap();
+    bridge.port_mut().connect().unwrap();
+    assert!(bridge.risk_snapshot_at("s1", "HDFCBANK-EQ", 1_000).is_none());
+    assert_eq!(bridge.step(1_000).unwrap_err(), PortError::Disconnected);
+    assert!(bridge.step(1_000).unwrap().is_none());
+    assert!(bridge.risk_snapshot_at("s1", "HDFCBANK-EQ", 1_000).is_none());
+}
+
+#[test]
+fn repeated_unpolled_reconnections_keep_only_the_latest_reset_pair() {
+    let mut mock = MockMarketDataAdapter::new("mock-flap", SourceClass::Synthetic, 1).unwrap();
+    mock.connect().unwrap();
+    for at_ms in 1..=32 {
+        mock.inject_disconnect("transport reset", at_ms * 2);
+        mock.inject_reconnect(at_ms * 2 + 1);
+    }
+    assert_eq!(mock.health().reconnect_count, 32);
+    assert!(matches!(
+        mock.poll_envelope(),
+        Some(PortEnvelope::Disconnected { at_ms: 64, .. })
+    ));
+    assert_eq!(mock.poll_envelope(), Some(PortEnvelope::Reconnected { at_ms: 65 }));
+    assert!(mock.poll_envelope().is_none());
+}
+
+#[test]
+fn first_connection_preserves_preloaded_fixture_after_overflow() {
+    let mut fixture = FixtureMarketDataAdapter::new("fixture-start", SourceClass::Synthetic, 1).unwrap();
+    fixture.subscribe(InstrumentId::new("HDFCBANK-EQ").unwrap()).unwrap();
+    let preloaded = snapshot(
+        "s1",
+        "HDFCBANK-EQ",
+        SourceClass::Synthetic,
+        1,
+        1_000,
+        (1600_00, 40),
+        (1600_50, 40),
+    );
+    fixture.push_event(preloaded.clone()).unwrap();
+    assert_eq!(fixture.push_event(preloaded.clone()), Err(PortError::QueueFull { capacity: 1 }));
+    fixture.connect().unwrap();
+    assert_eq!(fixture.health().reconnect_count, 0);
+    assert_eq!(fixture.poll_envelope(), Some(PortEnvelope::Event(preloaded)));
 }
 
 #[test]

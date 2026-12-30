@@ -134,6 +134,8 @@ pub struct PortHealth {
     pub capacity: usize,
     pub dropped_overflow: u64,
     pub malformed_count: u64,
+    /// Advances when a replacement connection becomes available, before its
+    /// events or reconnect notice can be consumed.
     pub reconnect_count: u64,
     pub last_event_source_time_ms: Option<SourceTimeMs>,
     pub last_error: Option<String>,
@@ -175,7 +177,9 @@ struct BoundedPortCore {
     state: PortConnectionState,
     capacity: usize,
     queue: VecDeque<PortEnvelope>,
-    pending_control: VecDeque<PortEnvelope>,
+    pending_disconnect: Option<PortEnvelope>,
+    pending_reconnect: Option<PortEnvelope>,
+    needs_reconnect: bool,
     subscriptions: HashSet<InstrumentId>,
     dropped_overflow: u64,
     malformed_count: u64,
@@ -193,7 +197,9 @@ impl BoundedPortCore {
             state: PortConnectionState::Disconnected,
             capacity,
             queue: VecDeque::with_capacity(capacity),
-            pending_control: VecDeque::new(),
+            pending_disconnect: None,
+            pending_reconnect: None,
+            needs_reconnect: false,
             subscriptions: HashSet::new(),
             dropped_overflow: 0,
             malformed_count: 0,
@@ -221,25 +227,39 @@ impl BoundedPortCore {
         if self.state == PortConnectionState::Connected {
             return Err(PortError::AlreadyConnected);
         }
-        let was_disconnected = self.reconnect_count > 0 || self.last_error.is_some();
-        self.state = PortConnectionState::Connected;
-        if was_disconnected {
-            self.reconnect_count = self.reconnect_count.saturating_add(1);
-            self.pending_control
-                .push_back(PortEnvelope::Reconnected { at_ms: self.clock_ms });
+        if self.needs_reconnect {
+            self.reconnect_at(self.clock_ms);
+        } else {
+            self.state = PortConnectionState::Connected;
         }
         Ok(())
     }
 
     fn disconnect(&mut self, reason: &str) -> Result<(), PortError> {
-        self.state = PortConnectionState::Disconnected;
-        let reason = reason.to_owned();
-        self.last_error = Some(reason.clone());
-        self.pending_control.push_back(PortEnvelope::Disconnected {
-            reason,
-            at_ms: self.clock_ms,
-        });
+        self.disconnect_at(reason.to_owned(), self.clock_ms);
         Ok(())
+    }
+
+    fn disconnect_at(&mut self, reason: String, at_ms: RiskTimeMs) {
+        self.state = PortConnectionState::Disconnected;
+        self.needs_reconnect = true;
+        self.clock_ms = self.clock_ms.max(at_ms);
+        self.last_error = Some(reason.clone());
+        self.last_event_source_time_ms = None;
+        self.queue.clear();
+        // Retain the current reset boundary, even when the reader falls behind.
+        self.pending_disconnect = Some(PortEnvelope::Disconnected { reason, at_ms });
+        self.pending_reconnect = None;
+    }
+
+    fn reconnect_at(&mut self, at_ms: RiskTimeMs) {
+        self.clock_ms = self.clock_ms.max(at_ms);
+        self.queue.clear();
+        self.last_event_source_time_ms = None;
+        self.reconnect_count = self.reconnect_count.saturating_add(1);
+        self.needs_reconnect = false;
+        self.state = PortConnectionState::Connected;
+        self.pending_reconnect = Some(PortEnvelope::Reconnected { at_ms });
     }
 
     fn subscribe(&mut self, instrument_id: InstrumentId) -> Result<(), PortError> {
@@ -278,6 +298,19 @@ impl BoundedPortCore {
     }
 
     fn push_envelope(&mut self, envelope: PortEnvelope) -> Result<(), PortError> {
+        // Control notifications take effect on arrival rather than waiting
+        // behind data that belongs to the retired connection.
+        let envelope = match envelope {
+            PortEnvelope::Disconnected { reason, at_ms } => {
+                self.disconnect_at(reason, at_ms);
+                return Ok(());
+            }
+            PortEnvelope::Reconnected { at_ms } => {
+                self.reconnect_at(at_ms);
+                return Ok(());
+            }
+            data => data,
+        };
         if self.queue.len() >= self.capacity {
             self.dropped_overflow = self.dropped_overflow.saturating_add(1);
             let err = PortError::QueueFull {
@@ -291,8 +324,8 @@ impl BoundedPortCore {
     }
 
     fn poll_envelope(&mut self) -> Option<PortEnvelope> {
-        if let Some(ctrl) = self.pending_control.pop_front() {
-            return Some(ctrl);
+        if let Some(notice) = self.pending_disconnect.take().or_else(|| self.pending_reconnect.take()) {
+            return Some(notice);
         }
         if self.state != PortConnectionState::Connected {
             return None;
@@ -431,22 +464,11 @@ impl MockMarketDataAdapter {
     }
 
     pub fn inject_disconnect(&mut self, reason: &str, at_ms: RiskTimeMs) {
-        self.core.clock_ms = self.core.clock_ms.max(at_ms);
-        self.core.state = PortConnectionState::Disconnected;
-        let reason = reason.to_owned();
-        self.core.last_error = Some(reason.clone());
-        self.core
-            .pending_control
-            .push_back(PortEnvelope::Disconnected { reason, at_ms });
+        self.core.disconnect_at(reason.to_owned(), at_ms);
     }
 
     pub fn inject_reconnect(&mut self, at_ms: RiskTimeMs) {
-        self.core.clock_ms = self.core.clock_ms.max(at_ms);
-        self.core.state = PortConnectionState::Connected;
-        self.core.reconnect_count = self.core.reconnect_count.saturating_add(1);
-        self.core
-            .pending_control
-            .push_back(PortEnvelope::Reconnected { at_ms });
+        self.core.reconnect_at(at_ms);
     }
 }
 
@@ -493,11 +515,17 @@ impl MarketDataPort for MockMarketDataAdapter {
 pub struct PortNormalizerBridge<P: MarketDataPort> {
     port: P,
     normalizer: Normalizer,
+    observed_reconnect_count: u64,
 }
 
 impl<P: MarketDataPort> PortNormalizerBridge<P> {
     pub fn new(port: P, normalizer: Normalizer) -> Self {
-        Self { port, normalizer }
+        let observed_reconnect_count = port.health().reconnect_count;
+        Self {
+            port,
+            normalizer,
+            observed_reconnect_count,
+        }
     }
 
     pub fn port(&self) -> &P {
@@ -524,7 +552,10 @@ impl<P: MarketDataPort> PortNormalizerBridge<P> {
         instrument_id: &str,
         risk_now_ms: RiskTimeMs,
     ) -> Option<RiskMarkSnapshot> {
-        if self.port.connection_state() != PortConnectionState::Connected {
+        let health = self.port.health();
+        if health.state != PortConnectionState::Connected
+            || health.reconnect_count != self.observed_reconnect_count
+        {
             return None;
         }
         self.normalizer
@@ -537,6 +568,11 @@ impl<P: MarketDataPort> PortNormalizerBridge<P> {
     /// stale/future timestamps, and crossed books reset all cached streams so
     /// a fresh validated snapshot is required before usable marks resume.
     pub fn step(&mut self, risk_now_ms: RiskTimeMs) -> Result<Option<NormalizationOutcome>, PortError> {
+        let reconnect_count = self.port.health().reconnect_count;
+        if reconnect_count != self.observed_reconnect_count {
+            self.normalizer.reset_all();
+            self.observed_reconnect_count = reconnect_count;
+        }
         match self.port.poll_envelope() {
             None => {
                 if self.port.connection_state() != PortConnectionState::Connected {
