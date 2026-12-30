@@ -33,9 +33,9 @@ fn checked_read_id(id: i64) -> rusqlite::Result<u64> {
         .ok_or(rusqlite::Error::IntegralValueOutOfRange(0, id))
 }
 
-use core_types::fees::{FeeBreakdown, FeePolicyVersion};
+use core_types::fees::{BoundFeeModel, FeeBreakdown, FeePolicyVersion};
 
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 8;
 pub const MONEY_SCALE: i64 = 100;
 pub const PRICE_SCALE: i64 = 100;
 pub const CLASSIFICATION_SIMULATION_ONLY: &str = "SIMULATION_ONLY";
@@ -146,6 +146,10 @@ pub struct OrderRecord {
     pub reduce_only: Option<bool>,
     #[serde(default)]
     pub fee_policy: FeePolicyVersion,
+    /// Immutable bound fee model for code-2 orders. NULL for legacy (0/1)
+    /// policies. Populated in the same transaction as the order insert.
+    #[serde(default)]
+    pub bound_fee_model: Option<BoundFeeModel>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -310,7 +314,8 @@ impl EventJournal {
             None | Some(2) => Self::create_schema_v2(&conn)?,
             Some(1) => Self::migrate_v1_to_v2(&conn)?,
             // v3 is a supported prior schema: the versioned block below upgrades it.
-            Some(3..=6) => {}
+            Some(3..=7) => {}
+            Some(7) => {}
             Some(SCHEMA_VERSION) => {}
             Some(v) => return Err(JournalError::BadSchema(v)),
         }
@@ -344,8 +349,14 @@ impl EventJournal {
             }
             Self::add_column_if_missing(
                 &tx, "orders", "fee_policy",
-                "INTEGER NOT NULL DEFAULT 0 CHECK(fee_policy IN (0,1))",
+                "INTEGER NOT NULL DEFAULT 0 CHECK(fee_policy IN (0,1,2))",
             )?;
+            let bound_fee_model_exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('orders') WHERE name='bound_fee_model_json')",
+                [], |row| row.get(0))?;
+            if !bound_fee_model_exists {
+                tx.execute_batch("ALTER TABLE orders ADD COLUMN bound_fee_model_json TEXT")?;
+            }
             Self::add_column_if_missing(&tx, "fills", "fee_components", "TEXT")?;
             tx.execute_batch(
                 "CREATE TABLE IF NOT EXISTS matcher_cohorts (
@@ -718,13 +729,36 @@ impl EventJournal {
         if o.status == "Accepted" && !o.reduce_only.unwrap_or(false) && Self::read_emergency_lock(&tx)? {
             return Err(JournalError::EmergencyLocked);
         }
-        let fee_policy = match o.fee_policy {
-            FeePolicyVersion::LegacyShare20V1 => 0,
-            FeePolicyVersion::NseCashIntradayEstimate2026V1 => 1,
+        let (fee_policy, bound_fee_model_json) = match o.fee_policy {
+            FeePolicyVersion::LegacyShare20V1 => {
+                if o.bound_fee_model.is_some() {
+                    return Err(JournalError::Constraint(
+                        "legacy fee policy must not carry a bound fee model".into(),
+                    ));
+                }
+                (0, None)
+            }
+            FeePolicyVersion::NseCashIntradayEstimate2026V1 => {
+                if o.bound_fee_model.is_some() {
+                    return Err(JournalError::Constraint(
+                        "estimate fee policy must not carry a bound fee model".into(),
+                    ));
+                }
+                (1, None)
+            }
+            FeePolicyVersion::BoundRulesV1 => {
+                let model = o.bound_fee_model.as_ref().ok_or_else(|| {
+                    JournalError::Constraint("bound rules v1 requires a bound fee model".into())
+                })?;
+                let json = serde_json::to_string(model).map_err(|e| {
+                    JournalError::Constraint(format!("bound fee model serialization failed: {e}"))
+                })?;
+                (2, Some(json))
+            }
         };
         tx.execute(
-            "INSERT INTO orders (id, session_id, symbol, qty, price, status, classification, side, idempotency_key, filled_qty, reserved_amount, created_at_ns, updated_at_ns, reduce_only, fee_policy) VALUES (?1,?2,?3,?4,?5,?6,'SIMULATION_ONLY',?7,?8,?9,?10,?11,?12,?13,?14)",
-            params![sql_id(o.id)?, sql_id(o.session_id)?, o.symbol, o.qty, o.price, o.status, o.side, o.idempotency_key, o.filled_qty, o.reserved_amount, o.created_at_ns, o.updated_at_ns, i64::from(o.reduce_only.unwrap_or(false)), fee_policy],
+            "INSERT INTO orders (id, session_id, symbol, qty, price, status, classification, side, idempotency_key, filled_qty, reserved_amount, created_at_ns, updated_at_ns, reduce_only, fee_policy, bound_fee_model_json) VALUES (?1,?2,?3,?4,?5,?6,'SIMULATION_ONLY',?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
+            params![sql_id(o.id)?, sql_id(o.session_id)?, o.symbol, o.qty, o.price, o.status, o.side, o.idempotency_key, o.filled_qty, o.reserved_amount, o.created_at_ns, o.updated_at_ns, i64::from(o.reduce_only.unwrap_or(false)), fee_policy, bound_fee_model_json],
         )?;
         if let Some(rec) = idem {
             tx.execute(
@@ -1251,8 +1285,16 @@ impl EventJournal {
         Ok(out)
     }
     pub fn load_orders(&self) -> Result<Vec<OrderRecord>> {
-        let mut stmt = self.conn.prepare("SELECT id, session_id, symbol, qty, price, status, side, idempotency_key, filled_qty, reserved_amount, created_at_ns, updated_at_ns, reduce_only, fee_policy FROM orders ORDER BY id")?;
+        let mut stmt = self.conn.prepare("SELECT id, session_id, symbol, qty, price, status, side, idempotency_key, filled_qty, reserved_amount, created_at_ns, updated_at_ns, reduce_only, fee_policy, bound_fee_model_json FROM orders ORDER BY id")?;
         let rows = stmt.query_map([], |r| {
+            let bound_json: Option<String> = r.get::<_, Option<String>>(14)?;
+            let bound_fee_model = match bound_json {
+                Some(json) => Some(
+                    serde_json::from_str(&json)
+                        .map_err(|e| rusqlite::Error::FromSqlConversionFailure(14, rusqlite::types::Type::Text, Box::new(e)))?,
+                ),
+                None => None,
+            };
             Ok(OrderRecord {
                 id: sql_id_from(r, 0)?,
                 session_id: sql_id_from(r, 1)?,
@@ -1270,8 +1312,10 @@ impl EventJournal {
                 fee_policy: match r.get::<_, i64>(13)? {
                     0 => FeePolicyVersion::LegacyShare20V1,
                     1 => FeePolicyVersion::NseCashIntradayEstimate2026V1,
+                    2 => FeePolicyVersion::BoundRulesV1,
                     version => return Err(rusqlite::Error::IntegralValueOutOfRange(13, version)),
                 },
+                bound_fee_model,
             })
         })?;
         let mut out = Vec::new();
