@@ -578,7 +578,20 @@ impl RiskEngine {
     fn rate_limit_reason(&self, state: &mut SessionState, now_ms: u64) -> Option<RejectionReason> {
         let cutoff = now_ms.saturating_sub(1_000);
         state.order_timestamps.retain(|&ts| ts >= cutoff);
-        let recent = state.order_timestamps.len() as u32;
+        self.rate_limit_reason_from_count(state.order_timestamps.len() as u32)
+    }
+
+    fn rate_limit_reason_readonly(&self, state: &SessionState, now_ms: u64) -> Option<RejectionReason> {
+        let cutoff = now_ms.saturating_sub(1_000);
+        let recent = state
+            .order_timestamps
+            .iter()
+            .filter(|&&ts| ts >= cutoff)
+            .count() as u32;
+        self.rate_limit_reason_from_count(recent)
+    }
+
+    fn rate_limit_reason_from_count(&self, recent: u32) -> Option<RejectionReason> {
         if recent >= self.config.max_order_rate_per_sec {
             Some(RejectionReason::OrderRateLimitExceeded {
                 current_ops: recent,
@@ -586,6 +599,19 @@ impl RiskEngine {
             })
         } else {
             None
+        }
+    }
+
+    fn cache_decision_if_unmanaged(
+        state: &mut SessionState,
+        cache_allowed: bool,
+        key: &str,
+        decision: &RiskDecision,
+    ) {
+        if cache_allowed {
+            state
+                .processed_idempotency_keys
+                .insert(key.to_string(), decision.clone());
         }
     }
 
@@ -1182,11 +1208,13 @@ impl RiskEngine {
             }
         };
 
+        let cache_allowed = pending.is_none();
+
         if order_val.0 > self.config.max_order_size.0 {
             let decision = RiskDecision::Rejected {
                 reason: RejectionReason::ExceedsMaxOrderSize { order: order_val, max: self.config.max_order_size },
             };
-            state.processed_idempotency_keys.insert(intent.idempotency_key.clone(), decision.clone());
+            Self::cache_decision_if_unmanaged(&mut state, cache_allowed, &intent.idempotency_key, &decision);
             return decision;
         }
 
@@ -1201,7 +1229,7 @@ impl RiskEngine {
                 let decision = RiskDecision::Rejected {
                     reason: RejectionReason::StaleMarketData { age_ms: age, threshold_ms: self.config.stale_data_threshold_ms },
                 };
-                state.processed_idempotency_keys.insert(intent.idempotency_key.clone(), decision.clone());
+                Self::cache_decision_if_unmanaged(&mut state, cache_allowed, &intent.idempotency_key, &decision);
                 return decision;
             }
             if md.bid.0 <= 0 || md.ask.0 <= 0 || md.ask.0 < md.bid.0 {
@@ -1222,7 +1250,7 @@ impl RiskEngine {
                 let decision = RiskDecision::Rejected {
                     reason: RejectionReason::InsufficientHoldings { required: intent.quantity, available: available_qty },
                 };
-                state.processed_idempotency_keys.insert(intent.idempotency_key.clone(), decision.clone());
+                Self::cache_decision_if_unmanaged(&mut state, cache_allowed, &intent.idempotency_key, &decision);
                 return decision;
             }
         } else {
@@ -1239,7 +1267,7 @@ impl RiskEngine {
                 let decision = RiskDecision::Rejected {
                     reason: RejectionReason::InsufficientFunds { required, available },
                 };
-                state.processed_idempotency_keys.insert(intent.idempotency_key.clone(), decision.clone());
+                Self::cache_decision_if_unmanaged(&mut state, cache_allowed, &intent.idempotency_key, &decision);
                 return decision;
             }
 
@@ -1263,7 +1291,7 @@ impl RiskEngine {
                 let decision = RiskDecision::Rejected {
                     reason: RejectionReason::ExceedsMaxExposure { current: current_exposure, order: order_exposure, max: self.config.max_position_exposure },
                 };
-                state.processed_idempotency_keys.insert(intent.idempotency_key.clone(), decision.clone());
+                Self::cache_decision_if_unmanaged(&mut state, cache_allowed, &intent.idempotency_key, &decision);
                 return decision;
             }
         }
@@ -1272,7 +1300,7 @@ impl RiskEngine {
             let decision = RiskDecision::Rejected {
                 reason: RejectionReason::ExceedsDailyLossLimit { current_loss: Money(negate_or_max(state.daily_pnl.0)), limit: self.config.max_daily_loss },
             };
-            state.processed_idempotency_keys.insert(intent.idempotency_key.clone(), decision.clone());
+            Self::cache_decision_if_unmanaged(&mut state, cache_allowed, &intent.idempotency_key, &decision);
             return decision;
         }
 
@@ -1284,7 +1312,7 @@ impl RiskEngine {
                     let decision = RiskDecision::Rejected {
                         reason: RejectionReason::InvalidMarketData { detail: "cost equity unavailable; risk-increasing action blocked".to_string() },
                     };
-                    state.processed_idempotency_keys.insert(intent.idempotency_key.clone(), decision.clone());
+                    Self::cache_decision_if_unmanaged(&mut state, cache_allowed, &intent.idempotency_key, &decision);
                     return decision;
                 }
                 state.cash_balance
@@ -1297,7 +1325,7 @@ impl RiskEngine {
                     let decision = RiskDecision::Rejected {
                         reason: RejectionReason::InvalidMarketData { detail: "cost drawdown overflow; risk-increasing action blocked".to_string() },
                     };
-                    state.processed_idempotency_keys.insert(intent.idempotency_key.clone(), decision.clone());
+                    Self::cache_decision_if_unmanaged(&mut state, cache_allowed, &intent.idempotency_key, &decision);
                     return decision;
                 }
                 Money::ZERO
@@ -1307,13 +1335,18 @@ impl RiskEngine {
             let decision = RiskDecision::Rejected {
                 reason: RejectionReason::ExceedsMaxDrawdown { current_drawdown: drawdown, limit: self.config.max_drawdown },
             };
-            state.processed_idempotency_keys.insert(intent.idempotency_key.clone(), decision.clone());
+            Self::cache_decision_if_unmanaged(&mut state, cache_allowed, &intent.idempotency_key, &decision);
             return decision;
         }
 
-        if let Some(reason) = self.rate_limit_reason(&mut state, risk_now_ms) {
+        let rate_reason = if cache_allowed {
+            self.rate_limit_reason(&mut state, risk_now_ms)
+        } else {
+            self.rate_limit_reason_readonly(&state, risk_now_ms)
+        };
+        if let Some(reason) = rate_reason {
             let decision = RiskDecision::Rejected { reason };
-            state.processed_idempotency_keys.insert(intent.idempotency_key.clone(), decision.clone());
+            Self::cache_decision_if_unmanaged(&mut state, cache_allowed, &intent.idempotency_key, &decision);
             return decision;
         }
 
@@ -1329,7 +1362,7 @@ impl RiskEngine {
                     let decision = RiskDecision::Rejected {
                         reason: RejectionReason::InvalidMarketData { detail },
                     };
-                    state.processed_idempotency_keys.insert(intent.idempotency_key.clone(), decision.clone());
+                    Self::cache_decision_if_unmanaged(&mut state, cache_allowed, &intent.idempotency_key, &decision);
                     return decision;
                 }
                 ValidatedMtmEvidence::Complete { equity } => {
@@ -1342,7 +1375,7 @@ impl RiskEngine {
                                     detail: "MTM drawdown overflow; risk-increasing action blocked".to_string(),
                                 },
                             };
-                            state.processed_idempotency_keys.insert(intent.idempotency_key.clone(), decision.clone());
+                            Self::cache_decision_if_unmanaged(&mut state, cache_allowed, &intent.idempotency_key, &decision);
                             return decision;
                         }
                     };
@@ -1350,7 +1383,7 @@ impl RiskEngine {
                         let decision = RiskDecision::Rejected {
                             reason: RejectionReason::ExceedsMaxDrawdown { current_drawdown: mtm_drawdown, limit: self.config.max_mtm_drawdown },
                         };
-                        state.processed_idempotency_keys.insert(intent.idempotency_key.clone(), decision.clone());
+                        Self::cache_decision_if_unmanaged(&mut state, cache_allowed, &intent.idempotency_key, &decision);
                         return decision;
                     }
                 }
@@ -1369,7 +1402,7 @@ impl RiskEngine {
                         max: self.config.max_capital,
                     },
                 };
-                state.processed_idempotency_keys.insert(intent.idempotency_key.clone(), decision.clone());
+                Self::cache_decision_if_unmanaged(&mut state, cache_allowed, &intent.idempotency_key, &decision);
                 return decision;
             }
         }
