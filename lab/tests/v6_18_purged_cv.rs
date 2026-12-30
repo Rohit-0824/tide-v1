@@ -258,6 +258,112 @@ fn embargo_start_equals_test_end_is_not_embargoed() {
 }
 
 #[test]
+fn purging_uses_closed_effective_horizons() {
+    let maturity = [iv(0, 10, 12, 18), iv(1, 15, 16, 16), iv(2, 18, 20, 20), iv(3, 19, 22, 22)];
+    let observation_end = [iv(0, 0, 15, 5), iv(1, 10, 12, 12), iv(2, 20, 25, 21)];
+    let symmetric = [
+        iv(0, 0, 4, 4), iv(1, 2, 5, 5), iv(2, 10, 12, 12),
+        iv(3, 15, 16, 16), iv(4, 17, 19, 19), iv(5, 18, 20, 20),
+    ];
+    let fold = build_purged_fold(&maturity, &[0], 0, 0).unwrap();
+    assert_eq!(fold.purged_indices, [1, 2]);
+    assert_eq!(fold.train_indices, [3]);
+    assert!(fold.embargoed_indices.is_empty());
+
+    let fold = build_purged_fold(&observation_end, &[1], 0, 0).unwrap();
+    assert_eq!(fold.purged_indices, [0]);
+    assert_eq!(fold.train_indices, [2]);
+    assert!(fold.embargoed_indices.is_empty());
+
+    let fold = build_purged_fold(&symmetric, &[2], 5, 0).unwrap();
+    assert_eq!(fold.purged_indices, [1, 3, 4]);
+    assert_eq!(fold.train_indices, [0, 5]);
+    assert!(fold.embargoed_indices.is_empty());
+}
+
+#[test]
+fn embargo_after_maturity_has_lower_precedence_than_purge() {
+    let intervals = [
+        iv(0, 0, 5, 5), iv(1, 10, 12, 18), iv(2, 15, 16, 16), iv(3, 18, 19, 19),
+        iv(4, 20, 21, 21), iv(5, 21, 22, 22), iv(6, 25, 26, 26), iv(7, 26, 27, 27),
+    ];
+    let fold = build_purged_fold(&intervals, &[1], 0, 7).unwrap();
+    assert_eq!(fold.purged_indices, [2, 3]);
+    assert_eq!(fold.embargoed_indices, [4, 5, 6]);
+    assert_eq!(fold.train_indices, [0, 7]);
+
+    let fold = build_purged_fold(&intervals, &[1], 2, 7).unwrap();
+    assert_eq!(fold.purged_indices, [2, 3, 4]);
+    assert_eq!(fold.embargoed_indices, [5, 6]);
+    assert_eq!(fold.train_indices, [0, 7]);
+
+    let fold = build_purged_fold(&intervals, &[1], 7, 5).unwrap();
+    assert_eq!(fold.purged_indices, [0, 2, 3, 4, 5, 6]);
+    assert!(fold.embargoed_indices.is_empty());
+    assert_eq!(fold.train_indices, [7]);
+}
+
+#[test]
+fn cpcv_partitions_disjoint_groups_by_individual_horizons() {
+    let intervals = [
+        iv(0, 0, 2, 8), iv(1, 5, 7, 14), iv(2, 15, 17, 17), iv(3, 25, 27, 27),
+        iv(4, 40, 42, 42), iv(5, 45, 47, 55), iv(6, 57, 59, 59), iv(7, 70, 72, 72),
+    ];
+    let folds = iter_cpcv(&intervals, 4, 2, 1, 3, 6).unwrap();
+    let expected = [
+        ([0, 1, 2, 3], vec![4, 5, 6, 7], vec![], vec![]),
+        ([0, 1, 4, 5], vec![3, 7], vec![2], vec![6]),
+        ([0, 1, 6, 7], vec![3, 4, 5], vec![2], vec![]),
+        ([2, 3, 4, 5], vec![0, 7], vec![1], vec![6]),
+        ([2, 3, 6, 7], vec![0, 4, 5], vec![1], vec![]),
+        ([4, 5, 6, 7], vec![0, 1, 2, 3], vec![], vec![]),
+    ];
+    assert_eq!(folds.len(), expected.len());
+    for (fold, (test, train, purged, embargoed)) in folds.iter().zip(expected) {
+        assert_eq!(fold.test_indices, test);
+        assert_eq!(fold.train_indices, train);
+        assert_eq!(fold.purged_indices, purged);
+        assert_eq!(fold.embargoed_indices, embargoed);
+    }
+}
+
+#[test]
+fn held_out_bounds_preserve_gaps_and_deduplicate_test_positions() {
+    let intervals = [iv(0, 0, 2, 2), iv(1, 10, 12, 12), iv(2, 5, 7, 7)];
+    let fold = build_purged_fold(&intervals, &[1, 0, 1], 0, 0).unwrap();
+    assert_eq!(fold.test_indices, [0, 1]);
+    assert_eq!(fold.train_indices, [2]);
+    assert!(fold.purged_indices.is_empty());
+    let fold = build_purged_fold(&intervals, &[1, 0, 1], 0, 3).unwrap();
+    assert_eq!(fold.embargoed_indices, [2]);
+    assert!(fold.train_indices.is_empty());
+}
+
+#[test]
+fn held_out_bounds_check_effective_horizon_overflow() {
+    let intervals = [iv(0, 10, 12, i64::MAX - 2), iv(1, 20, 21, 21)];
+    for (purge, embargo) in [(3, 0), (0, 3)] {
+        assert!(matches!(
+            build_purged_fold(&intervals, &[0], purge, embargo),
+            Err(MathError::NumericalOverflow)
+        ));
+    }
+    let fold = build_purged_fold(&intervals, &[0], 2, 2).unwrap();
+    assert_eq!(fold.purged_indices, [1]);
+    assert!(fold.train_indices.is_empty());
+
+    let low = [iv(0, i64::MIN + 2, i64::MIN + 3, i64::MIN + 3), iv(1, 20, 21, 21)];
+    assert!(matches!(build_purged_fold(&low, &[0], 3, 0), Err(MathError::NumericalOverflow)));
+    let fold = build_purged_fold(&low, &[0], 2, 0).unwrap();
+    assert_eq!(fold.train_indices, [1]);
+
+    assert!(matches!(
+        build_purged_fold(&intervals[..1], &[0], 3, 0),
+        Err(MathError::NumericalOverflow)
+    ));
+}
+
+#[test]
 fn generate_combinations_terminates_exact_once() {
     let cases: &[(usize, usize)] = &[(4, 2), (6, 3), (5, 1), (5, 5), (2, 1)];
     for &(n, k) in cases {
