@@ -842,6 +842,7 @@ impl OrderManager {
                     filled_qty: Qty(rec.filled_qty),
                     fee_policy: rec.fee_policy,
                     bound_fee_model: rec.bound_fee_model,
+                    executed_turnover: Money::ZERO,
                     state,
                     reserved_capital: Money(rec.reserved_amount),
                     created_at_ns: rec.created_at_ns.max(0) as u64,
