@@ -270,7 +270,7 @@ fn v7_to_v8_migration_preserves_rows_as_null_bindings() {
         let conn = Connection::open(base.with_extension("sqlite")).unwrap();
         conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
         conn.execute_batch(
-            "CREATE TABLE orders_v7 AS SELECT id, session_id, symbol, side, qty, price, order_type, status, filled_qty, reserved_amount, created_at_ns, updated_at_ns, reduce_only, fee_policy FROM orders;
+            "CREATE TABLE orders_v7 AS SELECT id, session_id, symbol, qty, price, status, classification, side, idempotency_key, filled_qty, reserved_amount, created_at_ns, updated_at_ns, reduce_only, fee_policy FROM orders;
              DROP TABLE orders;
              ALTER TABLE orders_v7 RENAME TO orders;
              UPDATE schema_meta SET version = 7;"
@@ -306,7 +306,7 @@ fn tampered_bound_fee_model_json_is_rejected_on_load() {
         .unwrap();
         let mut conn = Connection::open(base.with_extension("sqlite")).unwrap();
         conn.execute(
-            "INSERT INTO orders (id, session_id, symbol, side, qty, price, order_type, status, filled_qty, reserved_amount, created_at_ns, updated_at_ns, reduce_only, fee_policy, bound_fee_model_json) VALUES (1, 10, 'X', 'Buy', 1, 100, 'Limit', 'New', 0, 100, 1, 1, 0, 2, '0000000000000000')",
+            "INSERT INTO orders (id, session_id, symbol, qty, price, status, classification, side, idempotency_key, filled_qty, reserved_amount, created_at_ns, updated_at_ns, reduce_only, fee_policy, bound_fee_model_json) VALUES (1, 10, 'X', 1, 100, 'New', 'SIMULATION_ONLY', 'Buy', NULL, 0, 100, 1, 1, 0, 2, '0000000000000000')",
             [],
         ).unwrap();
     }
