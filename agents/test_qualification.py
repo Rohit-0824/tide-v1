@@ -297,21 +297,76 @@ class TestV618TemporalPartitioning(unittest.TestCase):
         self.assertEqual([f.test_indices for f in expanding], [(4, 5), (6, 7), (8, 9)])
 
     def test_03_04_06_purged_k_fold_overlap_and_embargo(self):
-        # Labels extend 2500ms past start -> overlapping observations MUST be purged.
         ivs = make_intervals(12, step_ms=1000, label_span_ms=2500)
         folds = qual.purged_k_fold(ivs, n_splits=3, purge_ms=500, embargo_ms=1500)
         self.assertEqual(len(folds), 3)
-        # Fold 1 tests [4..7] (test_start=4000, test_end=7999):
-        # Train obs 1 (label_avail=3500 >= 4000-500=3500) purged; obs 8,9 inside embargo [8000, 9500) embargoed.
+        # The latest test label matures at 9500. Purge includes 10000 and
+        # embargo includes 11000, so observation 11 is embargoed.
         f1 = folds[1]
         self.assertEqual(f1.test_indices, (4, 5, 6, 7))
-        self.assertIn(1, f1.purged_indices)
-        self.assertIn(2, f1.purged_indices)
-        self.assertIn(3, f1.purged_indices)
-        self.assertIn(8, f1.embargoed_indices)
-        self.assertEqual(set(f1.train_indices).intersection(f1.test_indices), set())
-        self.assertEqual(set(f1.train_indices).intersection(f1.purged_indices), set())
-        self.assertEqual(set(f1.train_indices).intersection(f1.embargoed_indices), set())
+        self.assertEqual(f1.train_indices, (0,))
+        self.assertEqual(f1.purged_indices, (1, 2, 3, 8, 9, 10))
+        self.assertEqual(f1.embargoed_indices, (11,))
+
+    def test_purge_uses_closed_effective_horizons(self):
+        maturity = [(10, 12, 18), (15, 16, 16), (18, 20, 20), (19, 22, 22)]
+        observation_end = [(0, 15, 5), (10, 12, 12), (20, 25, 21)]
+        symmetric = [(0, 4, 4), (2, 5, 5), (10, 12, 12), (15, 16, 16), (17, 19, 19), (18, 20, 20)]
+        near_max = [(0, 4, 4), (10, 12, (1 << 63) - 3), (20, 21, 21)]
+        cases = (
+            ("held-out label", maturity, 0, 0, (3,), (1, 2)),
+            ("training observation", observation_end, 1, 0, (2,), (0,)),
+            ("symmetric margin", symmetric, 2, 5, (0, 5), (1, 3, 4)),
+            ("i64 boundary", near_max, 1, 2, (0,), (2,)),
+        )
+        for name, rows, test_pos, margin, train, purged in cases:
+            with self.subTest(name=name):
+                ivs = [qual.ObservationInterval(i, *row) for i, row in enumerate(rows)]
+                fold = qual._build_purged_fold(ivs, 0, [(test_pos, test_pos + 1)], margin, 0)
+                self.assertEqual(fold.test_indices, (test_pos,))
+                self.assertEqual(fold.train_indices, train)
+                self.assertEqual(fold.purged_indices, purged)
+                self.assertEqual(fold.embargoed_indices, ())
+
+    def test_embargo_after_maturity_with_purge_precedence(self):
+        rows = [(0, 5, 5), (10, 12, 18), (15, 16, 16), (18, 19, 19),
+                (20, 21, 21), (21, 22, 22), (25, 26, 26), (26, 27, 27)]
+        ivs = [qual.ObservationInterval(i, *row) for i, row in enumerate(rows)]
+        cases = (
+            (0, 7, (0, 7), (2, 3), (4, 5, 6)),
+            (2, 7, (0, 7), (2, 3, 4), (5, 6)),
+            (7, 5, (7,), (0, 2, 3, 4, 5, 6), ()),
+        )
+        for purge, embargo, train, purged, embargoed in cases:
+            with self.subTest(purge=purge, embargo=embargo):
+                fold = qual._build_purged_fold(ivs, 0, [(1, 2)], purge, embargo)
+                self.assertEqual(fold.train_indices, train)
+                self.assertEqual(fold.purged_indices, purged)
+                self.assertEqual(fold.embargoed_indices, embargoed)
+
+    def test_cpcv_partitions_disjoint_groups_by_individual_horizons(self):
+        rows = [(0, 2, 8), (5, 7, 14), (15, 17, 17), (25, 27, 27),
+                (40, 42, 42), (45, 47, 55), (57, 59, 59), (70, 72, 72)]
+        ivs = [qual.ObservationInterval(i, *row) for i, row in enumerate(rows)]
+        folds = list(qual.iter_cpcv(ivs, n_groups=4, k_test_groups=2, purge_ms=1, embargo_ms=3))
+        expected = [
+            ((0, 1, 2, 3), (4, 5, 6, 7), (), ()),
+            ((0, 1, 4, 5), (3, 7), (2,), (6,)),
+            ((0, 1, 6, 7), (3, 4, 5), (2,), ()),
+            ((2, 3, 4, 5), (0, 7), (1,), (6,)),
+            ((2, 3, 6, 7), (0, 4, 5), (1,), ()),
+            ((4, 5, 6, 7), (0, 1, 2, 3), (), ()),
+        ]
+        actual = [(f.test_indices, f.train_indices, f.purged_indices, f.embargoed_indices) for f in folds]
+        self.assertEqual(actual, expected)
+
+    def test_purge_builder_rejects_negative_or_boolean_windows(self):
+        ivs = make_intervals(3)
+        for purge, embargo, parameter in ((-1, 0, "purge_ms"), (0, -1, "embargo_ms"),
+                                          (True, 0, "purge_ms"), (0, True, "embargo_ms")):
+            with self.subTest(purge=purge, embargo=embargo):
+                with self.assertRaisesRegex(ValueError, f"invalid {parameter}"):
+                    qual._build_purged_fold(ivs, 0, [(1, 2)], purge, embargo)
 
     def test_05_cpcv_combinations_paths_and_lazy_iteration(self):
         ivs = make_intervals(12, step_ms=1000, label_span_ms=1200)

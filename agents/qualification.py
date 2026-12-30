@@ -220,8 +220,17 @@ def _build_purged_fold(
     purge_ms: int,
     embargo_ms: int,
 ) -> PartitionFold:
+    require(_is_strict_int(purge_ms) and purge_ms >= 0, "invalid purge_ms")
+    require(_is_strict_int(embargo_ms) and embargo_ms >= 0, "invalid embargo_ms")
     test_positions = {pos for s, e in test_spans for pos in range(s, e)}
     require(bool(test_positions), f"empty test fold at index {fold_index}")
+    test_bounds = []
+    for pos in sorted(test_positions):
+        test = intervals[pos]
+        test_end = max(test.end_ms, test.label_available_ms)
+        test_bounds.append((test.start_ms - purge_ms, test_end + purge_ms,
+                            test_end, test_end + embargo_ms))
+
     train_idx: list[int] = []
     purged_idx: list[int] = []
     embargoed_idx: list[int] = []
@@ -230,19 +239,15 @@ def _build_purged_fold(
         if pos in test_positions:
             continue
         iv_start = iv.start_ms
-        iv_label_end = iv.label_available_ms
+        iv_end = max(iv.end_ms, iv.label_available_ms)
         purged = False
         embargoed = False
-        for s, e in test_spans:
-            t_start = min(intervals[p].start_ms for p in range(s, e))
-            t_end = max(intervals[p].end_ms for p in range(s, e))
-            # Purge any training observation whose [start_ms, label_available_ms] overlaps
-            # [t_start - purge_ms, t_end].
-            if iv_start <= t_end and iv_label_end >= t_start - purge_ms:
+        for purge_start, purge_end, test_end, embargo_end in test_bounds:
+            # The effective observation and purge windows are both closed.
+            if iv_start <= purge_end and iv_end >= purge_start:
                 purged = True
                 break
-            # Embargo observations immediately following a test block inside (t_end, t_end + embargo_ms].
-            if embargo_ms > 0 and t_end < iv_start <= t_end + embargo_ms:
+            if test_end < iv_start <= embargo_end:
                 embargoed = True
         if purged:
             purged_idx.append(iv.index)
