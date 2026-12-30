@@ -327,6 +327,41 @@ class TestV618TemporalPartitioning(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "combination bound"):
             list(qual.iter_cpcv(make_intervals(20), n_groups=20, k_test_groups=10, max_combinations=100))
 
+    def test_06_reconstruct_cpcv_paths_bijection_and_canonical_oracle(self):
+        # Canonical (6, 2) matrix matching Rust tide_lab::math::reconstruct_cpcv_paths byte-for-byte.
+        expected_6_2 = (
+            (0, 0, 1, 2, 3, 4),
+            (1, 5, 5, 6, 7, 8),
+            (2, 6, 9, 9, 10, 11),
+            (3, 7, 10, 12, 12, 13),
+            (4, 8, 11, 13, 14, 14),
+        )
+        self.assertEqual(qual.reconstruct_cpcv_paths(6, 2), expected_6_2)
+        self.assertEqual(qual.reconstruct_cpcv_paths(5, 1), ((0, 1, 2, 3, 4),))
+
+        import itertools
+        for n in range(2, 9):
+            for k in range(1, n):
+                combos = list(itertools.combinations(range(n), k))
+                paths = qual.reconstruct_cpcv_paths(n, k)
+                self.assertEqual(len(paths), qual.cpcv_path_count(n, k))
+                split_counts = [0] * len(combos)
+                seen_pairs = set()
+                for path in paths:
+                    self.assertEqual(len(path), n)
+                    for g, split_idx in enumerate(path):
+                        self.assertIn(g, combos[split_idx])
+                        self.assertNotIn((split_idx, g), seen_pairs)
+                        seen_pairs.add((split_idx, g))
+                        split_counts[split_idx] += 1
+                self.assertEqual(split_counts, [k] * len(combos))
+                self.assertEqual(len(seen_pairs), len(combos) * k)
+
+        with self.assertRaisesRegex(ValueError, "combination bound"):
+            qual.reconstruct_cpcv_paths(20, 10, max_combinations=100)
+        with self.assertRaisesRegex(ValueError, "max_combinations"):
+            qual.reconstruct_cpcv_paths(4, 2, max_combinations=0)
+
     def test_07_08_empty_invalid_and_unordered_partitions_rejected(self):
         unordered = [
             qual.ObservationInterval(0, 2000, 2500, 2600),

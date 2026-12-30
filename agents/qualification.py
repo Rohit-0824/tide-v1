@@ -297,6 +297,35 @@ def cpcv_path_count(n_groups: int, k_test_groups: int) -> int:
     return (k_test_groups * total) // n_groups
 
 
+def reconstruct_cpcv_paths(
+    n_groups: int,
+    k_test_groups: int,
+    *,
+    max_combinations: int = MAX_CPCV_COMBINATIONS,
+) -> tuple[tuple[int, ...], ...]:
+    """Return canonical CPCV backtest path matrix mapping `(path_idx, group_idx) -> split_idx`.
+
+    Each of the `k * C(N, k) / N` paths assigns every group `0..n_groups-1` to a
+    unique split index `0..C(N, k)-1` in which that group is held out for test.
+    """
+    require(_is_strict_int(max_combinations) and max_combinations >= 1, "invalid max_combinations")
+    total = cpcv_combination_count(n_groups, k_test_groups)
+    require(total <= max_combinations, f"CPCV combination bound exceeded: {total} > {max_combinations}")
+    n_paths = cpcv_path_count(n_groups, k_test_groups)
+    per_group_splits: list[list[int]] = [[] for _ in range(n_groups)]
+    for split_idx, combo in enumerate(itertools.combinations(range(n_groups), k_test_groups)):
+        for group_idx in combo:
+            per_group_splits[group_idx].append(split_idx)
+    require(
+        all(len(splits) == n_paths for splits in per_group_splits),
+        "CPCV path reconstruction count mismatch",
+    )
+    return tuple(
+        tuple(per_group_splits[group_idx][path_idx] for group_idx in range(n_groups))
+        for path_idx in range(n_paths)
+    )
+
+
 def iter_cpcv(
     intervals: Sequence[ObservationInterval],
     *,

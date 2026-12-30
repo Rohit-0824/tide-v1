@@ -5,7 +5,7 @@
 use tide_lab::math::purged_cv::{
     build_purged_fold, cpcv_combination_count, cpcv_path_count, fold_range_summary,
     folds_partition_intervals, generate_combinations, iter_cpcv, partition_groups, purged_k_fold,
-    ObservationInterval,
+    reconstruct_cpcv_paths, ObservationInterval,
 };
 use tide_lab::math::MathError;
 
@@ -24,9 +24,82 @@ fn cpcv_count_c6_3_equals_20() {
 }
 
 #[test]
-fn cpcv_path_count_matches_combinations() {
-    assert_eq!(cpcv_path_count(4, 2).unwrap(), 6);
-    assert_eq!(cpcv_path_count(6, 3).unwrap(), 20);
+fn cpcv_path_count_matches_phi_formula() {
+    assert_eq!(cpcv_path_count(4, 2).unwrap(), 3);
+    assert_eq!(cpcv_path_count(6, 2).unwrap(), 5);
+    assert_eq!(cpcv_path_count(6, 3).unwrap(), 10);
+    assert_eq!(cpcv_path_count(5, 1).unwrap(), 1);
+}
+
+#[test]
+fn iter_cpcv_rejects_large_combos_before_allocating() {
+    let intervals: Vec<_> = (0..20)
+        .map(|i| iv(i, i as i64 * 10, i as i64 * 10 + 9, i as i64 * 10))
+        .collect();
+    let err = iter_cpcv(&intervals, 20, 10, 0, 0, 100).unwrap_err();
+    assert!(matches!(err, MathError::InvalidWindow { window: 184_756, series_len: 100 }));
+}
+
+#[test]
+fn build_purged_fold_rejects_negative_windows_and_purges_forward_labels() {
+    let intervals = vec![
+        iv(0, 0, 5, 25),
+        iv(1, 20, 30, 30),
+        iv(2, 40, 50, 50),
+    ];
+    assert!(matches!(
+        build_purged_fold(&intervals, &[1], -1, 0),
+        Err(MathError::InvalidParameter { name: "purge_ms" })
+    ));
+    assert!(matches!(
+        build_purged_fold(&intervals, &[1], 0, -1),
+        Err(MathError::InvalidParameter { name: "embargo_ms" })
+    ));
+    let fold = build_purged_fold(&intervals, &[1], 0, 0).unwrap();
+    assert!(fold.purged_indices.contains(&0));
+    assert!(!fold.train_indices.contains(&0));
+    assert!(fold.train_indices.contains(&2));
+}
+
+#[test]
+fn reconstruct_cpcv_paths_bijection_and_python_oracle_parity() {
+    let expected_6_2 = vec![
+        vec![0, 0, 1, 2, 3, 4],
+        vec![1, 5, 5, 6, 7, 8],
+        vec![2, 6, 9, 9, 10, 11],
+        vec![3, 7, 10, 12, 12, 13],
+        vec![4, 8, 11, 13, 14, 14],
+    ];
+    assert_eq!(reconstruct_cpcv_paths(6, 2, 100).unwrap(), expected_6_2);
+    assert_eq!(reconstruct_cpcv_paths(5, 1, 100).unwrap(), vec![vec![0, 1, 2, 3, 4]]);
+    assert!(matches!(
+        reconstruct_cpcv_paths(20, 10, 100),
+        Err(MathError::InvalidWindow { window: 184_756, series_len: 100 })
+    ));
+    assert!(matches!(
+        reconstruct_cpcv_paths(4, 2, 0),
+        Err(MathError::InvalidParameter { name: "max_combos" })
+    ));
+
+    for n in 2..=8usize {
+        for k in 1..n {
+            let combos = generate_combinations(n, k).unwrap();
+            let paths = reconstruct_cpcv_paths(n, k, 1000).unwrap();
+            assert_eq!(paths.len(), cpcv_path_count(n, k).unwrap());
+            let mut split_counts = vec![0usize; combos.len()];
+            let mut seen_pairs = std::collections::HashSet::new();
+            for path in &paths {
+                assert_eq!(path.len(), n);
+                for (g, &split_idx) in path.iter().enumerate() {
+                    assert!(combos[split_idx].contains(&g));
+                    assert!(seen_pairs.insert((split_idx, g)));
+                    split_counts[split_idx] += 1;
+                }
+            }
+            assert!(split_counts.iter().all(|&c| c == k));
+            assert_eq!(seen_pairs.len(), combos.len() * k);
+        }
+    }
 }
 
 #[test]
