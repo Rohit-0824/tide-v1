@@ -24,7 +24,8 @@ use thiserror::Error;
 
 pub const AI_PROVIDER_SCHEMA_VERSION: u32 = 1;
 pub const RAM_EVICTION_THRESHOLD_PCT: u8 = 82;
-pub const MAX_TIER1_MODEL_PARAMS_TENTHS: u16 = 17; // <= 1.7B parameters
+pub const MAX_TIER1_MODEL_PARAMS_TENTHS: u16 = 17; 
+// <= 1.7B parameters
 pub const MAX_EXPLANATION_BYTES: usize = 65_536;
 pub const MAX_TIMEOUT_MS: u64 = 30_000;
 pub const MAX_TOPIC_BYTES: usize = 512;
@@ -32,7 +33,8 @@ pub const MAX_FACTS_COUNT: usize = 256;
 pub const MAX_FACT_KEY_BYTES: usize = 128;
 pub const MAX_FACT_VALUE_BYTES: usize = 4_096;
 pub const MAX_IN_FLIGHT_CALLS: usize = 2;
-
+pub const MAX_AI_CACHE_ENTRIES: usize = 32;
+pub const MAX_AI_CACHE_BYTES: usize = 2 * 1024 * 1024;
 static IN_FLIGHT_CALLS: AtomicUsize = AtomicUsize::new(0);
 
 struct InFlightGuard;
@@ -869,11 +871,72 @@ impl<T: ProviderTransport + 'static> LlmProviderPort for Tier2ByoCloudAdapter<T>
     }
 }
 
+/// Bounded cache for AI explanations.
+struct ExplanationCache {
+    entries: Vec<([u8; 32], Explanation, usize)>,
+    total_bytes: usize,
+}
+
+impl ExplanationCache {
+    fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+            total_bytes: 0,
+        }
+    }
+
+    fn lookup(&self, key: &[u8; 32]) -> Option<&Explanation> {
+        self.entries.iter().find(|(k, _, _)| k == key).map(|(_, e, _)| e)
+    }
+
+    fn insert(&mut self, key: [u8; 32], exp: Explanation, entry_bytes: usize) {
+        if entry_bytes > MAX_AI_CACHE_BYTES {
+            return;
+        }
+        while self.entries.len() >= MAX_AI_CACHE_ENTRIES
+            || self.total_bytes + entry_bytes > MAX_AI_CACHE_BYTES
+        {
+            if self.entries.is_empty() {
+                break;
+            }
+            let (_, _, removed_bytes) = self.entries.remove(0);
+            self.total_bytes = self.total_bytes.saturating_sub(removed_bytes);
+        }
+        self.total_bytes += entry_bytes;
+        self.entries.push((key, exp, entry_bytes));
+    }
+}
+
+fn explanation_cache_key(
+    schema_version: u32,
+    mode: ProviderMode,
+    provider_tier: ProviderTier,
+    provider_id: &str,
+    max_output_bytes: usize,
+    canonical_context: &GroundedContext,
+) -> Result<[u8; 32], ProviderUnavailable> {
+    use sha2::{Digest, Sha256};
+    let ctx_bytes = serde_json::to_vec(canonical_context)
+        .map_err(|_| ProviderUnavailable::SchemaViolation("context serialization failed".into()))?;
+    let mut hasher = Sha256::new();
+    hasher.update(schema_version.to_le_bytes());
+    hasher.update(format!("{:?}", mode).as_bytes());
+    hasher.update(format!("{:?}", provider_tier).as_bytes());
+    hasher.update(provider_id.as_bytes());
+    hasher.update(max_output_bytes.to_le_bytes());
+    hasher.update(&ctx_bytes);
+    let result = hasher.finalize();
+    let mut key = [0u8; 32];
+    key.copy_from_slice(&result);
+    Ok(key)
+}
+
 /// Fail-closed router that deterministically falls back to Tier 0 templates.
 pub struct ProviderRouter<'a> {
     config: ProviderConfig,
     tier0: Tier0TemplateProvider,
     external: Option<&'a dyn LlmProviderPort>,
+    cache: std::sync::Mutex<Option<ExplanationCache>>,
 }
 
 impl<'a> ProviderRouter<'a> {
@@ -882,6 +945,7 @@ impl<'a> ProviderRouter<'a> {
             config,
             tier0: Tier0TemplateProvider,
             external,
+            cache: std::sync::Mutex::new(Some(ExplanationCache::new())),
         }
     }
 
@@ -915,7 +979,25 @@ impl<'a> ProviderRouter<'a> {
                         );
                     }
                     match sanitize_context_for_external(context)
-                        .and_then(|clean| ext.explain(&clean).map(|e| (clean, e)))
+                        .and_then(|clean| {
+                            // Cache lookup after sanitization
+                            let cache_key = explanation_cache_key(
+                                AI_PROVIDER_SCHEMA_VERSION,
+                                self.config.mode,
+                                expected_tier,
+                                ext.provider_id(),
+                                self.config.max_output_bytes,
+                                &clean,
+                            )?;
+                            if let Some(cache) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                                if let Some(cached) = cache.lookup(&cache_key) {
+                                    if validate_explanation(cached, &clean, self.config.max_output_bytes).is_ok() {
+                                        return Ok((clean, cached.clone()));
+                                    }
+                                }
+                            }
+                            ext.explain(&clean).map(|e| (clean, e))
+                        })
                         .and_then(|(clean, exp)| {
                             if exp.provider_tier != expected_tier {
                                 return Err(ProviderUnavailable::SchemaViolation(
@@ -923,7 +1005,24 @@ impl<'a> ProviderRouter<'a> {
                                 ));
                             }
                             validate_explanation(&exp, &clean, self.config.max_output_bytes)
-                                .map(|()| exp)
+                                .map(|()| {
+                                    // Cache the validated result
+                                    let entry_bytes = serde_json::to_vec(&exp).map(|v| v.len()).unwrap_or(0);
+                                    let cache_key = explanation_cache_key(
+                                        AI_PROVIDER_SCHEMA_VERSION,
+                                        self.config.mode,
+                                        expected_tier,
+                                        ext.provider_id(),
+                                        self.config.max_output_bytes,
+                                        &clean,
+                                    ).ok();
+                                    if let Some(key) = cache_key {
+                                        if let Some(cache) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                                            cache.insert(key, exp.clone(), entry_bytes);
+                                        }
+                                    }
+                                    exp
+                                })
                         }) {
                         Ok(exp) => Ok(exp),
                         Err(ProviderUnavailable::NonSimulationRejected) => {
