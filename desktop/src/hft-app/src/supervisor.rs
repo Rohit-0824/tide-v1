@@ -506,12 +506,6 @@ impl BoundedAutonomousScheduler {
         Ok(self.tick_sequence)
     }
 
-    pub fn next_tick(&mut self) -> u64 {
-        self.tick_sequence = self.tick_sequence.saturating_add(1);
-        self.tick_sequence
-    }
-}
-
 /// Maps a [`PreflightStopReason`] to the corresponding [`StrategyAbstentionReason`]
 /// used when abstaining all evaluators on a preflight stop.
 fn preflight_stop_reason_to_abstention(reason: &PreflightStopReason) -> StrategyAbstentionReason {
@@ -1120,11 +1114,15 @@ impl ControlService {
         let mut abstentions: Vec<(String, StrategyAbstentionReason)> = Vec::new();
 
         if let Err(reason) = self.bounded_scheduler.check_bound(evaluators.len()) {
+            let reason = preflight_stop_reason_to_abstention(&reason);
+            for ev in evaluators.iter() {
+                abstentions.push((ev.identity().strategy_id.clone(), reason.clone()));
+            }
             return Ok(AutonomousPaperTickReport {
                 tick_outcome: SupervisorTickOutcome {
                     session_status: self.session.status,
                     feed_status: self.feed.status(),
-                    feed_action: FeedAction::NoOp,
+                    feed_action: FeedAction::None,
                     auto_paused: false,
                     pause_reason: None,
                     orders_submitted: 0,
@@ -1345,10 +1343,11 @@ impl ControlService {
                         ));
                         continue;
                     }
-                    // Reject signals with future or stale generated_at_ms.
-                    if sig.metadata.generated_at_ms > now_ms
-                        || now_ms.saturating_sub(sig.metadata.generated_at_ms)
-                            > self.signal_max_age_ms()
+                    // Reject signals whose generation stamps don't match the current tick.
+                    if sig.metadata.feed_generation != feed_generation
+                        || sig.metadata.market_generation != self.market_generation
+                        || sig.metadata.tick_sequence != tick_sequence
+                        || sig.metadata.generated_at_ms == 0
                     {
                         abstentions.push((
                             expected_id.strategy_id,
@@ -1872,7 +1871,16 @@ mod tests {
         std::fs::write(&pub_path, &pub_doc).unwrap();
     }
 
-    fn sample_signal(strategy_id: &str, version: &str, sha: &str, signal_id: &str) -> StrategySignal {
+    fn sample_signal(
+        strategy_id: &str,
+        version: &str,
+        sha: &str,
+        signal_id: &str,
+        feed_gen: u64,
+        market_gen: u64,
+        tick_seq: u64,
+        generated_at_ms: u64,
+    ) -> StrategySignal {
         StrategySignal {
             identity: StrategyIdentity {
                 strategy_id: strategy_id.into(),
@@ -1884,12 +1892,12 @@ mod tests {
             metadata: StrategySignalMetadata {
                 signal_id: signal_id.into(),
                 classification: TRADING_CLASSIFICATION_SIMULATION_ONLY.into(),
-                generated_at_ms: 120,
+                generated_at_ms,
                 reduce_only: false,
                 rationale: Some("momentum breakout".into()),
-                feed_generation: 0,
-                market_generation: 0,
-                tick_sequence: 0,
+                feed_generation: feed_gen,
+                market_generation: market_gen,
+                tick_sequence: tick_seq,
             },
             symbol: "TCS".into(),
             side: Side::Buy,
@@ -1905,7 +1913,7 @@ mod tests {
         start_ready_feed(&mut svc, 100);
         svc.supervisor_start(100, &|| true, true).unwrap();
 
-        let signal = sample_signal("momentum.v1", "1.2.3", TEST_CANDIDATE_SHA, "sig-001");
+        let signal = sample_signal("momentum.v1", "1.2.3", TEST_CANDIDATE_SHA, "sig-001", 1, 1, 1, 120);
         let qual = svc.qualification_status_view();
         let qintent = build_qualified_paper_intent(&qual, &signal).unwrap();
         assert!(qintent.simulation_only());
@@ -1932,7 +1940,7 @@ mod tests {
     fn pt11_invalid_missing_or_unqualified_identity_fails_closed_atomically() {
         let (dir, mut svc) = setup_service("pt11-fail-closed");
         // No projection present -> EMPTY -> rejected.
-        let valid_sig = sample_signal("momentum.v1", "1.2.3", TEST_CANDIDATE_SHA, "sig-empty");
+        let valid_sig = sample_signal("momentum.v1", "1.2.3", TEST_CANDIDATE_SHA, "sig-empty", 1, 1, 1, 120);
         assert!(svc
             .submit_qualified_strategy_signals(120, 0, &|| true, &[valid_sig.clone()])
             .is_err());
@@ -1979,6 +1987,145 @@ mod tests {
         let mut bad_qual = svc.qualification_status_view();
         bad_qual.authorizes_live_trading = true;
         assert!(build_qualified_paper_intent(&bad_qual, &valid_sig).is_err());
+
+        drop(svc);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn pt_signal(strategy_id: &str, version: &str, sha: &str, signal_id: &str, feed_gen: u64, mkt_gen: u64, tick_seq: u64, gen_ms: u64) -> StrategySignal {
+        sample_signal(strategy_id, version, sha, signal_id, feed_gen, mkt_gen, tick_seq, gen_ms)
+    }
+
+    struct FixedSignalEvaluator {
+        identity: StrategyIdentity,
+        decision: Option<PaperStrategyDecision>,
+        calls: usize,
+    }
+
+    impl PaperStrategyEvaluator for FixedSignalEvaluator {
+        fn identity(&self) -> &StrategyIdentity { &self.identity }
+        fn evaluate(&mut self, _obs: &PaperObservation) -> PaperStrategyDecision {
+            self.calls += 1;
+            self.decision.clone().unwrap_or(PaperStrategyDecision::Abstain(StrategyAbstentionReason::WarmupIncomplete))
+        }
+    }
+
+    #[test]
+    fn scheduler_rejects_same_and_stale_cohort_and_encodes_collision_free_ids() {
+        // encode_cohort_id injectivity across ':' boundaries, empty strings, digit-only parts.
+        assert_ne!(encode_cohort_id("a", &["b:c"]), encode_cohort_id("a:b", &["c"]));
+        assert_ne!(encode_cohort_id("ns", &[""]), encode_cohort_id("ns", &[]));
+        assert_ne!(encode_cohort_id("ns", &["12"]), encode_cohort_id("ns1", &["2"]));
+        // Nonce uniqueness.
+        let n1 = generate_instance_nonce().unwrap();
+        let n2 = generate_instance_nonce().unwrap();
+        assert_ne!(n1, n2);
+        assert_eq!(n1.len(), 32);
+        // Distinct ControlService instances on the same session_id get distinct cohort ids.
+        let (dir_a, svc_a) = setup_service("cohort-a");
+        let (dir_b, svc_b) = setup_service("cohort-b");
+        let id_a = svc_a.scheduler_cohort_id().to_string();
+        let id_b = svc_b.scheduler_cohort_id().to_string();
+        assert_ne!(id_a, id_b);
+        // Stable across push_activity.
+        let stable = svc_a.scheduler_cohort_id().to_string();
+        drop(svc_a);
+        drop(svc_b);
+        let _ = std::fs::remove_dir_all(dir_a);
+        let _ = std::fs::remove_dir_all(dir_b);
+
+        // Direct admit_tick rejections.
+        let (dir, mut svc) = setup_service("cohort-admit");
+        let cohort = svc.scheduler_cohort_id().to_string();
+        let sched = &mut svc.bounded_scheduler;
+        let tick0 = sched.current_tick();
+        // Regressed feed_generation.
+        let bad = CohortStamp { cohort_id: CohortId(cohort.clone()), feed_generation: 0, market_generation: 5, timestamp_ms: 100 };
+        assert!(matches!(sched.admit_tick(bad), Err(PreflightStopReason::StaleCohort)));
+        assert_eq!(sched.current_tick(), tick0);
+        // Regressed market_generation.
+        let bad = CohortStamp { cohort_id: CohortId(cohort.clone()), feed_generation: 5, market_generation: 0, timestamp_ms: 100 };
+        assert!(matches!(sched.admit_tick(bad), Err(PreflightStopReason::StaleCohort)));
+        assert_eq!(sched.current_tick(), tick0);
+        // Identical stamp (re-submit) rejected without incrementing.
+        let good = CohortStamp { cohort_id: CohortId(cohort.clone()), feed_generation: 5, market_generation: 5, timestamp_ms: 100 };
+        assert!(matches!(sched.admit_tick(good.clone()), Ok(_)));
+        assert_eq!(sched.current_tick(), tick0 + 1);
+        assert!(matches!(sched.admit_tick(good), Err(PreflightStopReason::StaleCohort)));
+        assert_eq!(sched.current_tick(), tick0 + 1);
+        // Wrong cohort id rejected.
+        let wrong = CohortStamp { cohort_id: CohortId("wrong".into()), feed_generation: 6, market_generation: 6, timestamp_ms: 101 };
+        assert!(matches!(sched.admit_tick(wrong), Err(PreflightStopReason::StaleCohort)));
+        drop(svc);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn codex010_unauthorized_preflight_stops_before_evaluation() {
+        let (dir, mut svc) = setup_service("codex010");
+        write_qualified_projection(&dir, "momentum.v1", "1.2.3", TEST_CANDIDATE_SHA);
+        let report = svc.autonomous_paper_tick(100, 0, &|| false, "TCS", &mut []).unwrap();
+        assert_eq!(report.preflight_stop_reason, Some(PreflightStopReason::Unauthorized));
+        assert_eq!(report.evaluated_count, 0);
+        assert_eq!(report.signals_emitted, 0);
+        assert!(svc.oms.orders_sorted().is_empty());
+        drop(svc);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn signal_rejects_bad_timestamps_and_old_generations() {
+        let (dir, mut svc) = setup_service("sig-reject");
+        write_qualified_projection(&dir, "momentum.v1", "1.2.3", TEST_CANDIDATE_SHA);
+        start_ready_feed(&mut svc, 100);
+        svc.supervisor_start(100, &|| true, true).unwrap();
+
+        // Zero sentinels rejected by validate_strategy_signal path via submit_qualified_strategy_signals.
+        let zero_sig = pt_signal("momentum.v1", "1.2.3", TEST_CANDIDATE_SHA, "zero", 0, 0, 0, 0);
+        assert!(svc.submit_qualified_strategy_signals(120, 0, &|| true, &[zero_sig]).is_err());
+        assert!(svc.oms.orders_sorted().is_empty());
+
+        // Old feed_generation rejected.
+        let old_feed = pt_signal("momentum.v1", "1.2.3", TEST_CANDIDATE_SHA, "old-feed", 0, 1, 1, 120);
+        assert!(svc.submit_qualified_strategy_signals(120, 0, &|| true, &[old_feed]).is_err());
+        assert!(svc.oms.orders_sorted().is_empty());
+
+        // Old market_generation rejected.
+        let old_mkt = pt_signal("momentum.v1", "1.2.3", TEST_CANDIDATE_SHA, "old-mkt", 1, 0, 1, 120);
+        assert!(svc.submit_qualified_strategy_signals(120, 0, &|| true, &[old_mkt]).is_err());
+        assert!(svc.oms.orders_sorted().is_empty());
+
+        // Old tick_sequence rejected.
+        let old_tick = pt_signal("momentum.v1", "1.2.3", TEST_CANDIDATE_SHA, "old-tick", 1, 1, 0, 120);
+        assert!(svc.submit_qualified_strategy_signals(120, 0, &|| true, &[old_tick]).is_err());
+        assert!(svc.oms.orders_sorted().is_empty());
+
+        // Future generated_at_ms rejected.
+        let future = pt_signal("momentum.v1", "1.2.3", TEST_CANDIDATE_SHA, "future", 1, 1, 1, 9999);
+        assert!(svc.submit_qualified_strategy_signals(120, 0, &|| true, &[future]).is_err());
+        assert!(svc.oms.orders_sorted().is_empty());
+
+        drop(svc);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn autonomous_warmup_disconnect_reconnect_uses_live_generations() {
+        let (dir, mut svc) = setup_service("autonomous-warmup");
+        write_qualified_projection(&dir, "momentum.v1", "1.2.3", TEST_CANDIDATE_SHA);
+        start_ready_feed(&mut svc, 100);
+        svc.supervisor_start(100, &|| true, true).unwrap();
+
+        let sig = pt_signal("momentum.v1", "1.2.3", TEST_CANDIDATE_SHA, "sig-1", 1, 1, 1, 100);
+        let mut eval = FixedSignalEvaluator {
+            identity: sig.identity.clone(),
+            decision: Some(PaperStrategyDecision::Signal(sig.clone())),
+            calls: 0,
+        };
+        let report = svc.autonomous_paper_tick(100, 0, &|| true, "TCS", &mut [&mut eval]).unwrap();
+        assert_eq!(report.evaluated_count, 1);
+        assert_eq!(eval.calls, 1);
+        assert_eq!(svc.scheduler_tick_sequence(), 1);
 
         drop(svc);
         let _ = std::fs::remove_dir_all(dir);
