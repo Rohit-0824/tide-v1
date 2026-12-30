@@ -319,6 +319,7 @@ impl EventJournal {
             Some(v) => return Err(JournalError::BadSchema(v)),
         }
         if current != Some(SCHEMA_VERSION) {
+            conn.pragma_update(None, "foreign_keys", "OFF")?;
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let column_exists: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('risk_state') WHERE name='max_cost_basis_equity')",
@@ -346,6 +347,12 @@ impl EventJournal {
                      CHECK(extra_cost_qty >= 0 AND extra_cost_qty <= qty_remaining);",
                 )?;
             }
+            Self::add_column_if_missing(
+                &tx,
+                "orders",
+                "fee_policy",
+                "INTEGER NOT NULL DEFAULT 0",
+            )?;
             let bound_fee_model_exists: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('orders') WHERE name='bound_fee_model_json')",
                 [], |row| row.get(0))?;
@@ -392,8 +399,8 @@ impl EventJournal {
                      ALTER TABLE orders_v8 RENAME TO orders;
                      CREATE INDEX IF NOT EXISTS idx_orders_session_id ON orders(session_id);",
                 )?;
-                let fk_rows: i64 = tx.query_row("PRAGMA foreign_key_check", [], |row| row.get::<_, i64>(0))?;
-                if fk_rows != 0 {
+                if tx.prepare("PRAGMA foreign_key_check")?.exists([])? {
+                    conn.pragma_update(None, "foreign_keys", "ON")?;
                     return Err(JournalError::Constraint("orders v8 rebuild violated foreign keys".into()));
                 }
             }
@@ -415,6 +422,7 @@ impl EventJournal {
                 params![SCHEMA_VERSION],
             )?;
             tx.commit()?;
+            conn.pragma_update(None, "foreign_keys", "ON")?;
         }
         conn.execute(
             "INSERT OR IGNORE INTO emergency_lock (id, locked, reason, classification)

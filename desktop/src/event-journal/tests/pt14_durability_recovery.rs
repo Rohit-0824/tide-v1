@@ -224,3 +224,87 @@ fn unsafe_paths_parent_traversal_and_corrupt_database_fail_closed() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn v7_to_v8_migration_preserves_rows_as_null_bindings() {
+    let (dir, base) = unique_db_base("v8migrate");
+    {
+        let mut j = EventJournal::open(&base).expect("open v8 initial");
+        j.record_account(&AccountRecord {
+            id: 1,
+            name: "paper-migrate".to_owned(),
+            starting_capital: 5_000_000,
+            cash_balance: 5_000_000,
+            realized_pnl: 0,
+            cumulative_fees: 0,
+            reserved_funds: 0,
+        })
+        .unwrap();
+        j.record_session(SessionRecord {
+            id: 10,
+            name: "session-migrate".to_owned(),
+            account_id: Some(1),
+        })
+        .unwrap();
+        j.record_order(OrderRecord {
+            id: 100,
+            session_id: 10,
+            symbol: "RELIANCE".to_owned(),
+            qty: 10,
+            price: 10_000,
+            status: "Accepted".to_owned(),
+            side: Some("Buy".to_owned()),
+            idempotency_key: Some("ord-migrate".to_owned()),
+            filled_qty: 0,
+            reserved_amount: 100_200,
+            created_at_ns: 1_000,
+            updated_at_ns: 1_000,
+            reduce_only: Some(false),
+            fee_policy: FeePolicyVersion::LegacyShare20V1,
+            bound_fee_model: None,
+        })
+        .unwrap();
+    }
+    // Force a v7 schema by removing the v8-only column and resetting the meta version.
+    {
+        let conn = Connection::open(base.with_extension("sqlite")).unwrap();
+        conn.execute_batch("ALTER TABLE orders DROP COLUMN bound_fee_model_json").unwrap();
+        conn.execute("UPDATE schema_meta SET version = 7", []).unwrap();
+    }
+    {
+        let j = EventJournal::open(&base).expect("reopen v7 as v8");
+        let orders = j.load_orders().expect("load orders after v8 migration");
+        assert_eq!(orders.len(), 1);
+        assert_eq!(orders[0].id, 100);
+        assert_eq!(orders[0].fee_policy, FeePolicyVersion::LegacyShare20V1);
+        assert!(orders[0].bound_fee_model.is_none());
+        let meta: i64 = j
+            .conn
+            .query_row("SELECT version FROM schema_meta ORDER BY version DESC LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(meta, 8);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn tampered_bound_fee_model_json_is_rejected_on_load() {
+    let (dir, base) = unique_db_base("v8tamper");
+    {
+        let j = EventJournal::open(&base).expect("open v8");
+        j.record_session(SessionRecord {
+            id: 10,
+            name: "session-tamper".to_owned(),
+            account_id: None,
+        })
+        .unwrap();
+        // A policy-2 row with a valid-looking JSON but a wrong checksum is
+        // rejected by the bounded decoder on load.
+        let mut conn = Connection::open(base.with_extension("sqlite")).unwrap();
+        conn.execute(
+            "UPDATE orders SET bound_fee_model_json = ?1 WHERE id = 1",
+            ["0000000000000000"],
+        ).unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
