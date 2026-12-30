@@ -33,9 +33,9 @@ fn checked_read_id(id: i64) -> rusqlite::Result<u64> {
         .ok_or(rusqlite::Error::IntegralValueOutOfRange(0, id))
 }
 
-use core_types::fees::{FeeBreakdown, FeePolicyVersion};
+use core_types::fees::{BoundFeeModel, FeeBreakdown, FeePolicyVersion};
 
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 8;
 pub const MONEY_SCALE: i64 = 100;
 pub const PRICE_SCALE: i64 = 100;
 pub const CLASSIFICATION_SIMULATION_ONLY: &str = "SIMULATION_ONLY";
@@ -146,6 +146,10 @@ pub struct OrderRecord {
     pub reduce_only: Option<bool>,
     #[serde(default)]
     pub fee_policy: FeePolicyVersion,
+    /// Immutable bound fee model for code-2 orders. NULL for legacy (0/1)
+    /// policies. Populated in the same transaction as the order insert.
+    #[serde(default)]
+    pub bound_fee_model: Option<BoundFeeModel>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -310,11 +314,13 @@ impl EventJournal {
             None | Some(2) => Self::create_schema_v2(&conn)?,
             Some(1) => Self::migrate_v1_to_v2(&conn)?,
             // v3 is a supported prior schema: the versioned block below upgrades it.
-            Some(3..=6) => {}
+            Some(3..=7) => {}
             Some(SCHEMA_VERSION) => {}
             Some(v) => return Err(JournalError::BadSchema(v)),
         }
         if current != Some(SCHEMA_VERSION) {
+            conn.pragma_update(None, "foreign_keys", "OFF")?;
+            let res: Result<()> = (|| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let column_exists: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('risk_state') WHERE name='max_cost_basis_equity')",
@@ -343,9 +349,65 @@ impl EventJournal {
                 )?;
             }
             Self::add_column_if_missing(
-                &tx, "orders", "fee_policy",
-                "INTEGER NOT NULL DEFAULT 0 CHECK(fee_policy IN (0,1))",
+                &tx,
+                "orders",
+                "fee_policy",
+                "INTEGER NOT NULL DEFAULT 0",
             )?;
+            let bound_fee_model_exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('orders') WHERE name='bound_fee_model_json')",
+                [], |row| row.get(0))?;
+            if !bound_fee_model_exists {
+                tx.execute_batch("ALTER TABLE orders ADD COLUMN bound_fee_model_json TEXT")?;
+            }
+            let fee_policy_check: Option<String> = tx
+                .query_row(
+                    "SELECT sql FROM sqlite_master WHERE type='table' AND name='orders'",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .ok();
+            let needs_fee_policy_check = fee_policy_check
+                .as_deref()
+                .map(|sql| {
+                    !sql.contains("fee_policy IN (0,1,2)")
+                        || !sql.contains("bound_fee_model_json IS NOT NULL")
+                })
+                .unwrap_or(true);
+            if needs_fee_policy_check {
+                tx.execute_batch(
+                    "CREATE TABLE orders_v8 (
+                        id INTEGER PRIMARY KEY,
+                        session_id INTEGER NOT NULL,
+                        symbol TEXT NOT NULL,
+                        qty INTEGER NOT NULL CHECK(qty >= 0),
+                        price INTEGER NOT NULL CHECK(price > 0),
+                        status TEXT NOT NULL,
+                        classification TEXT NOT NULL CHECK(classification='SIMULATION_ONLY'),
+                        side TEXT,
+                        idempotency_key TEXT,
+                        filled_qty INTEGER,
+                        reserved_amount INTEGER,
+                        created_at_ns INTEGER,
+                        updated_at_ns INTEGER,
+                        reduce_only INTEGER NOT NULL DEFAULT 0,
+                        fee_policy INTEGER NOT NULL DEFAULT 0 CHECK(fee_policy IN (0,1,2)),
+                        bound_fee_model_json TEXT,
+                        FOREIGN KEY(session_id) REFERENCES sessions(id),
+                        CHECK((fee_policy = 2 AND bound_fee_model_json IS NOT NULL)
+                            OR (fee_policy IN (0,1) AND bound_fee_model_json IS NULL))
+                    );
+                     INSERT INTO orders_v8 (id, session_id, symbol, qty, price, status, classification, side, idempotency_key, filled_qty, reserved_amount, created_at_ns, updated_at_ns, reduce_only, fee_policy, bound_fee_model_json)
+                     SELECT id, session_id, symbol, qty, price, status, classification, side, idempotency_key, filled_qty, reserved_amount, created_at_ns, updated_at_ns, COALESCE(reduce_only,0), COALESCE(fee_policy,0), bound_fee_model_json FROM orders;
+                     DROP TABLE orders;
+                     ALTER TABLE orders_v8 RENAME TO orders;
+                     CREATE INDEX IF NOT EXISTS idx_orders_session_id ON orders(session_id);",
+                )?;
+                let fk_violated = tx.prepare("PRAGMA foreign_key_check")?.exists([])?;
+                if fk_violated {
+                    return Err(JournalError::Constraint("orders v8 rebuild violated foreign keys".into()));
+                }
+            }
             Self::add_column_if_missing(&tx, "fills", "fee_components", "TEXT")?;
             tx.execute_batch(
                 "CREATE TABLE IF NOT EXISTS matcher_cohorts (
@@ -364,6 +426,11 @@ impl EventJournal {
                 params![SCHEMA_VERSION],
             )?;
             tx.commit()?;
+                Ok(())
+            })();
+            let restore = conn.pragma_update(None, "foreign_keys", "ON");
+            res?;
+            restore?;
         }
         conn.execute(
             "INSERT OR IGNORE INTO emergency_lock (id, locked, reason, classification)
@@ -718,13 +785,41 @@ impl EventJournal {
         if o.status == "Accepted" && !o.reduce_only.unwrap_or(false) && Self::read_emergency_lock(&tx)? {
             return Err(JournalError::EmergencyLocked);
         }
-        let fee_policy = match o.fee_policy {
-            FeePolicyVersion::LegacyShare20V1 => 0,
-            FeePolicyVersion::NseCashIntradayEstimate2026V1 => 1,
+        let (fee_policy, bound_fee_model_json) = match o.fee_policy {
+            FeePolicyVersion::LegacyShare20V1 => {
+                if o.bound_fee_model.is_some() {
+                    return Err(JournalError::Constraint(
+                        "legacy fee policy must not carry a bound fee model".into(),
+                    ));
+                }
+                (0, None)
+            }
+            FeePolicyVersion::NseCashIntradayEstimate2026V1 => {
+                if o.bound_fee_model.is_some() {
+                    return Err(JournalError::Constraint(
+                        "estimate fee policy must not carry a bound fee model".into(),
+                    ));
+                }
+                (1, None)
+            }
+            FeePolicyVersion::BoundRulesV1 => {
+                let model = o.bound_fee_model.as_ref().ok_or_else(|| {
+                    JournalError::Constraint("bound rules v1 requires a bound fee model".into())
+                })?;
+                model.validate().map_err(|reason| {
+                    JournalError::Constraint(format!(
+                        "bound fee model failed validation: {reason:?}"
+                    ))
+                })?;
+                let json = model.to_bounded_json().ok_or_else(|| {
+                    JournalError::Constraint("bound fee model exceeded 64 KiB or serialization failed".into())
+                })?;
+                (2, Some(json))
+            }
         };
         tx.execute(
-            "INSERT INTO orders (id, session_id, symbol, qty, price, status, classification, side, idempotency_key, filled_qty, reserved_amount, created_at_ns, updated_at_ns, reduce_only, fee_policy) VALUES (?1,?2,?3,?4,?5,?6,'SIMULATION_ONLY',?7,?8,?9,?10,?11,?12,?13,?14)",
-            params![sql_id(o.id)?, sql_id(o.session_id)?, o.symbol, o.qty, o.price, o.status, o.side, o.idempotency_key, o.filled_qty, o.reserved_amount, o.created_at_ns, o.updated_at_ns, i64::from(o.reduce_only.unwrap_or(false)), fee_policy],
+            "INSERT INTO orders (id, session_id, symbol, qty, price, status, classification, side, idempotency_key, filled_qty, reserved_amount, created_at_ns, updated_at_ns, reduce_only, fee_policy, bound_fee_model_json) VALUES (?1,?2,?3,?4,?5,?6,'SIMULATION_ONLY',?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+            params![sql_id(o.id)?, sql_id(o.session_id)?, o.symbol, o.qty, o.price, o.status, o.side, o.idempotency_key, o.filled_qty, o.reserved_amount, o.created_at_ns, o.updated_at_ns, i64::from(o.reduce_only.unwrap_or(false)), fee_policy, bound_fee_model_json],
         )?;
         if let Some(rec) = idem {
             tx.execute(
@@ -843,7 +938,7 @@ impl EventJournal {
             "SELECT fee_policy FROM orders WHERE id=?1", params![sql_id(fill.order_id)?],
             |row| row.get(0),
         )?;
-        if let Some(components) = fill.fee_components {
+        if let Some(components) = fill.fee_components.clone() {
             let total = components.total().map(|fee| fee.0);
             if total.is_none() || total != fill.fee_amount || total != ledger.fee_amount {
                 return Err(JournalError::Constraint("fill fee components do not reconcile".into()));
@@ -1251,8 +1346,34 @@ impl EventJournal {
         Ok(out)
     }
     pub fn load_orders(&self) -> Result<Vec<OrderRecord>> {
-        let mut stmt = self.conn.prepare("SELECT id, session_id, symbol, qty, price, status, side, idempotency_key, filled_qty, reserved_amount, created_at_ns, updated_at_ns, reduce_only, fee_policy FROM orders ORDER BY id")?;
+        let mut stmt = self.conn.prepare("SELECT id, session_id, symbol, qty, price, status, side, idempotency_key, filled_qty, reserved_amount, created_at_ns, updated_at_ns, reduce_only, fee_policy, bound_fee_model_json FROM orders ORDER BY id")?;
         let rows = stmt.query_map([], |r| {
+            let bound_json: Option<String> = r.get::<_, Option<String>>(14)?;
+            let bound_fee_model = match bound_json {
+                Some(json) => Some(
+                    BoundFeeModel::from_bounded_json(&json).ok_or_else(|| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            14,
+                            rusqlite::types::Type::Text,
+                            Box::new(JournalError::Constraint(
+                                "bound fee model JSON checksum/validate failure".into(),
+                            )),
+                        )
+                    })?,
+                ),
+                None => None,
+            };
+            let fee_policy = match r.get::<_, i64>(13)? {
+                0 => FeePolicyVersion::LegacyShare20V1,
+                1 => FeePolicyVersion::NseCashIntradayEstimate2026V1,
+                2 => FeePolicyVersion::BoundRulesV1,
+                version => return Err(rusqlite::Error::IntegralValueOutOfRange(13, version)),
+            };
+            if (fee_policy == FeePolicyVersion::BoundRulesV1 && bound_fee_model.is_none())
+                || (fee_policy != FeePolicyVersion::BoundRulesV1 && bound_fee_model.is_some())
+            {
+                return Err(rusqlite::Error::IntegralValueOutOfRange(14, 0));
+            }
             Ok(OrderRecord {
                 id: sql_id_from(r, 0)?,
                 session_id: sql_id_from(r, 1)?,
@@ -1267,11 +1388,8 @@ impl EventJournal {
                 created_at_ns: r.get::<_, Option<i64>>(10)?.unwrap_or(0),
                 updated_at_ns: r.get::<_, Option<i64>>(11)?.unwrap_or(0),
                 reduce_only: r.get::<_, Option<i64>>(12)?.map(|v| v != 0),
-                fee_policy: match r.get::<_, i64>(13)? {
-                    0 => FeePolicyVersion::LegacyShare20V1,
-                    1 => FeePolicyVersion::NseCashIntradayEstimate2026V1,
-                    version => return Err(rusqlite::Error::IntegralValueOutOfRange(13, version)),
-                },
+                fee_policy,
+                bound_fee_model,
             })
         })?;
         let mut out = Vec::new();
@@ -1643,6 +1761,7 @@ mod tests {
             idempotency_key: Some("intent-1".into()), filled_qty: 0,
              reserved_amount: 1023, created_at_ns: 1, updated_at_ns: 1, reduce_only: None,
              fee_policy: FeePolicyVersion::NseCashIntradayEstimate2026V1,
+             bound_fee_model: None,
         }, Some(&IdempotencyRecord {
             scope: "paper".into(), key: "intent-1".into(), order_id: Some(11),
             decision: "Accepted".into(),
@@ -1692,7 +1811,7 @@ mod tests {
         assert_eq!(order.fee_policy, FeePolicyVersion::NseCashIntradayEstimate2026V1);
         let restored_fill = &reopened.load_fills().unwrap()[0];
         assert_eq!(restored_fill.id, fill);
-        assert_eq!(restored_fill.fee_components.unwrap().total(), Some(core_types::Money(23)));
+        assert_eq!(restored_fill.fee_components.clone().unwrap().total(), Some(core_types::Money(23)));
         assert_eq!(reopened.load_ledger().unwrap()[0].cash_delta, Some(-1023));
         assert_eq!(reopened.load_idempotency().unwrap()[0].key, "intent-1");
         assert!(reopened.load_risk_state(7).unwrap().unwrap().emergency_locked);
@@ -1805,9 +1924,10 @@ mod tests {
             filled_qty: 0, reserved_amount: 0, created_at_ns: 0, updated_at_ns: 0,
              reduce_only: None,
              fee_policy: FeePolicyVersion::LegacyShare20V1,
-        };
-        journal.record_order(order.clone()).unwrap();
-        EventJournal::request_emergency_stop(&path.with_extension("sqlite")).unwrap();
+             bound_fee_model: None,
+         };
+         journal.record_order(order.clone()).unwrap();
+         EventJournal::request_emergency_stop(&path.with_extension("sqlite")).unwrap();
         order.id = 2;
         assert!(matches!(journal.record_order(order), Err(JournalError::EmergencyLocked)));
         assert_eq!(journal.load_orders().unwrap().len(), 1);
@@ -2001,8 +2121,9 @@ mod tests {
                 filled_qty: 0, reserved_amount: 0, created_at_ns: 0, updated_at_ns: 0,
                  reduce_only: None,
                  fee_policy: FeePolicyVersion::LegacyShare20V1,
-            };
-            j.record_order(order).unwrap();
+                 bound_fee_model: None,
+             };
+             j.record_order(order).unwrap();
             let fid = PersistentEventIdentity(1);
             j.record_fill_and_ledger(
                  FillRecord { id: fid, order_id: 1, qty: 10, price: 100, classification: "SIMULATION_ONLY".into(), side: Some("Buy".into()), fee_amount: Some(20), cumulative_qty: Some(10), fee_components: None },
@@ -2032,8 +2153,9 @@ mod tests {
             filled_qty: 0, reserved_amount: 0, created_at_ns: 0, updated_at_ns: 0,
              reduce_only: None,
              fee_policy: FeePolicyVersion::LegacyShare20V1,
-        };
-        assert!(matches!(j.record_order(order.clone()), Err(JournalError::EmergencyLocked)));
+             bound_fee_model: None,
+         };
+         assert!(matches!(j.record_order(order.clone()), Err(JournalError::EmergencyLocked)));
         let mut exit = order;
         exit.id = 2;
         exit.side = Some("Sell".into());
@@ -2061,8 +2183,9 @@ mod tests {
                 status: "PartiallyFilled".into(), side: Some("Buy".into()), idempotency_key: Some("k1".into()),
                 filled_qty: 5, reserved_amount: 600, created_at_ns: 1, updated_at_ns: 2,
                  reduce_only: None,
-                 fee_policy: FeePolicyVersion::LegacyShare20V1,
-            }).unwrap();
+                  fee_policy: FeePolicyVersion::LegacyShare20V1,
+                  bound_fee_model: None,
+             }).unwrap();
             j.record_fill_and_ledger(
                  FillRecord { id: PersistentEventIdentity(1), order_id: 1, qty: 5, price: 100, classification: "SIMULATION_ONLY".into(), side: Some("Buy".into()), fee_amount: Some(100), cumulative_qty: Some(5), fee_components: None },
                 LedgerEntry { id: 1, fill_id: 1, amount: 500, classification: "SIMULATION_ONLY".into(), fee_amount: Some(100), cash_delta: Some(-600), realized_pnl_delta: Some(0), entry_kind: "BuyFill".into() },
@@ -2082,7 +2205,6 @@ mod tests {
             conn.execute_batch(
                 "ALTER TABLE orders DROP COLUMN reduce_only;
                   ALTER TABLE position_lots DROP COLUMN extra_cost_qty;
-                  ALTER TABLE orders DROP COLUMN fee_policy;
                   ALTER TABLE fills DROP COLUMN fee_components;
                   DELETE FROM schema_meta WHERE version > 3;
                  INSERT INTO schema_meta (version, applied_at) VALUES (3, 'v3');",
@@ -2146,7 +2268,6 @@ mod tests {
             conn.execute_batch(
                 "ALTER TABLE orders DROP COLUMN reduce_only;
                   ALTER TABLE position_lots DROP COLUMN extra_cost_qty;
-                  ALTER TABLE orders DROP COLUMN fee_policy;
                   ALTER TABLE fills DROP COLUMN fee_components;
                   DELETE FROM schema_meta WHERE version > 3;
                  INSERT INTO schema_meta (version, applied_at) VALUES (3, 'v3');
@@ -2192,7 +2313,6 @@ mod tests {
                  INSERT INTO position_lots (fill_id, session_id, account_id, symbol, qty_remaining, unit_cost, sequence, classification)
                  VALUES (1, 1, 1, 'TCS', 4, 120, 1, 'SIMULATION_ONLY');
                  ALTER TABLE position_lots DROP COLUMN extra_cost_qty;
-                 ALTER TABLE orders DROP COLUMN fee_policy;
                  ALTER TABLE fills DROP COLUMN fee_components;
                  DELETE FROM schema_meta WHERE version > 4;
                  INSERT INTO schema_meta (version, applied_at) VALUES (4, 'v4');",
@@ -2296,9 +2416,10 @@ mod tests {
                     created_at_ns: 1,
                     updated_at_ns: 1,
                     reduce_only: None,
-                    fee_policy: FeePolicyVersion::LegacyShare20V1,
-                },
-                None,
+                     fee_policy: FeePolicyVersion::LegacyShare20V1,
+                     bound_fee_model: None,
+                 },
+                 None,
                 Some(&AccountSnapshot {
                     account_id: 50,
                     cash_balance: 100_000,
@@ -2496,6 +2617,7 @@ mod tests {
                 updated_at_ns: 1,
                 reduce_only: Some(reduce_only),
                 fee_policy: FeePolicyVersion::LegacyShare20V1,
+                bound_fee_model: None,
             }).unwrap();
         }
         EventJournal::request_emergency_stop(&path.with_extension("sqlite")).unwrap();
@@ -2738,7 +2860,6 @@ mod tests {
             conn.execute_batch(
                 "ALTER TABLE orders DROP COLUMN reduce_only;
                  ALTER TABLE position_lots DROP COLUMN extra_cost_qty;
-                 ALTER TABLE orders DROP COLUMN fee_policy;
                  ALTER TABLE fills DROP COLUMN fee_components;
                  DELETE FROM schema_meta WHERE version > 3;
                  INSERT INTO schema_meta (version, applied_at) VALUES (3, 'v3');",

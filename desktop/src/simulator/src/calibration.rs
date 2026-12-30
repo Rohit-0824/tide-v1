@@ -596,6 +596,7 @@ impl CalibrationComparisonReport {
             "fee_policy",
             match self.fee_policy {
                 FeePolicyVersion::LegacyShare20V1 => "legacy-share-20-v1",
+FeePolicyVersion::BoundRulesV1 => "bound-rules-v1",
                 FeePolicyVersion::NseCashIntradayEstimate2026V1 => {
                     "nse-cash-intraday-estimate-2026-12-v1"
                 }
@@ -1414,6 +1415,7 @@ fn compute_result_digest(
     h.write_str(profile.queue_model.as_str());
     h.write_str(match fee_policy {
         FeePolicyVersion::LegacyShare20V1 => "legacy",
+FeePolicyVersion::BoundRulesV1 => "bound_v1",
         FeePolicyVersion::NseCashIntradayEstimate2026V1 => "nse2026",
     });
     h.write_u64(fills.len() as u64);
