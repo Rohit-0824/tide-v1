@@ -1776,7 +1776,12 @@ impl OrderManager {
 pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, side: Side, price: Price, qty: Qty) -> Result<ResolvedOrderFee, OmsError> {
     match requested_policy {
         FeePolicyVersion::LegacyShare20V1 | FeePolicyVersion::NseCashIntradayEstimate2026V1 => {
-            Ok(ResolvedOrderFee { fee_policy: requested_policy, bound_fee_model: None, required_buy_debit: Money::ZERO })
+            let required = if side == Side::Buy {
+                requested_policy.buy_reservation(price, qty).ok_or(OmsError::Overflow)?
+            } else {
+                Money::ZERO
+            };
+            Ok(ResolvedOrderFee { fee_policy: requested_policy, bound_fee_model: None, required_buy_debit: required })
         }
         FeePolicyVersion::BoundRulesV1 => {
             if qty.0 == 0 || price.0 <= 0 {
