@@ -916,6 +916,31 @@ impl UpstoxV3SubscriptionManager {
         }
     }
 
+    /// Validate all active modes in `projected` against their (possibly combined) caps.
+    fn validate_projected_counts(
+        &mut self,
+        projected: &std::collections::BTreeMap<UpstoxV3Mode, usize>,
+        now_ms: SourceTimeMs,
+    ) -> Result<(), UpstoxV3Error> {
+        let active_modes = projected.values().filter(|c| **c > 0).count();
+        let combined = active_modes > 1;
+        for (m, c) in projected {
+            if *c > 0 {
+                let limit = upstox_v3_mode_cap(*m, combined);
+                if *c > limit {
+                    self.provenance.total_rejections = self.provenance.total_rejections.saturating_add(1);
+                    self.provenance.last_updated_ms = now_ms;
+                    return Err(UpstoxV3Error::SubscriptionLimitExceeded {
+                        mode: *m,
+                        count: *c,
+                        limit,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Subscribe `instrument_id` under `mode`. Enforces per-mode caps.
     pub fn subscribe(
         &mut self,
@@ -932,22 +957,10 @@ impl UpstoxV3SubscriptionManager {
                 mode,
             });
         }
-        let other_modes_active = self.mode_counts.iter().any(|(m, c)| *m != mode && *c > 0);
         let mut projected: std::collections::BTreeMap<UpstoxV3Mode, usize> = self.mode_counts.clone();
         *projected.entry(mode).or_insert(0) += 1;
-        let active_modes = projected.values().filter(|c| **c > 0).count();
-        let combined = active_modes > 1;
         // Validate every active mode against its (possibly combined) cap.
-        for (m, c) in &projected {
-            if *c > 0 {
-                let limit = upstox_v3_mode_cap(*m, combined);
-                if *c > limit {
-                    self.provenance.total_rejections = self.provenance.total_rejections.saturating_add(1);
-                    self.provenance.last_updated_ms = now_ms;
-                    return Err(UpstoxV3Error::SubscriptionLimitExceeded { mode: *m, count: *c, limit });
-                }
-            }
-        }
+        self.validate_projected_counts(&projected, now_ms)?;
         self.subscriptions.insert(key, ());
         *self.mode_counts.get_mut(&mode).unwrap() = projected[&mode];
         self.provenance.total_subscriptions = self.provenance.total_subscriptions.saturating_add(1);
@@ -1015,24 +1028,8 @@ impl UpstoxV3SubscriptionManager {
             }
         }
         *projected.entry(new_mode).or_insert(0) += 1;
-        // Combined if more than one mode has projected count > 0.
-        let active_modes = projected.values().filter(|c| **c > 0).count();
-        let combined = active_modes > 1;
         // Validate every active mode against its (possibly combined) cap.
-        for (m, c) in &projected {
-            if *c > 0 {
-                let limit = upstox_v3_mode_cap(*m, combined);
-                if *c > limit {
-                    self.provenance.total_rejections = self.provenance.total_rejections.saturating_add(1);
-                    self.provenance.last_updated_ms = now_ms;
-                    return Err(UpstoxV3Error::SubscriptionLimitExceeded {
-                        mode: *m,
-                        count: *c,
-                        limit,
-                    });
-                }
-            }
-        }
+        self.validate_projected_counts(&projected, now_ms)?;
         // Remove all old subscriptions for this instrument.
         for old in &old_modes {
             let old_key = (instrument_id.clone(), *old);

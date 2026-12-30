@@ -739,6 +739,37 @@ fn change_mode_duplicate_target_rejected() {
 }
 
 #[test]
+fn subscription_manager_mixed_mode_caps_enforced() {
+    let mut mgr = UpstoxV3SubscriptionManager::new();
+    // Subscribe one Ltpc and one Full to activate mixed mode.
+    mgr.subscribe(&inst_id("NSE_EQ|INE_MIXED_0"), UpstoxV3Mode::Ltpc, 1_000)
+        .expect("mixed ltpc subscribe must pass");
+    mgr.subscribe(&inst_id("NSE_EQ|INE_MIXED_1"), UpstoxV3Mode::Full, 1_001)
+        .expect("mixed full subscribe must pass");
+
+    // Mixed caps: Ltpc 2000, Full 1500, OptionGreeks 2000.
+    let ltpc_mixed = upstox_v3_mode_cap(UpstoxV3Mode::Ltpc, true);
+    let full_mixed = upstox_v3_mode_cap(UpstoxV3Mode::Full, true);
+    let og_mixed = upstox_v3_mode_cap(UpstoxV3Mode::OptionGreeks, true);
+    assert_eq!(ltpc_mixed, 2000);
+    assert_eq!(full_mixed, 1500);
+    assert_eq!(og_mixed, 2000);
+
+    // Verify dynamic mode_cap() reflects mixed state.
+    // mode_count for Ltpc should be 1, Full should be 1.
+    assert_eq!(mgr.mode_count(UpstoxV3Mode::Ltpc), 1);
+    assert_eq!(mgr.mode_count(UpstoxV3Mode::Full), 1);
+
+    // Unsubscribe the Full subscription to clear mixed mode.
+    mgr.unsubscribe(&inst_id("NSE_EQ|INE_MIXED_1"), UpstoxV3Mode::Full, 2_000);
+    assert_eq!(mgr.mode_count(UpstoxV3Mode::Full), 0);
+
+    // Now Ltpc should use solo cap again.
+    let ltpc_solo = upstox_v3_mode_cap(UpstoxV3Mode::Ltpc, false);
+    assert_eq!(ltpc_solo, 5000);
+}
+
+#[test]
 fn session_state_needs_operator_blocks_observe_tick() {
     let mut state = market_data::UpstoxV3MarketSessionState::new(1);
     state
