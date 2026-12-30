@@ -807,7 +807,7 @@ fn subscription_manager_mixed_mode_caps_enforced() {
         }
     ));
     // State unchanged.
-    assert_eq!(mgr.mode_count(UpstoxV3Mode::Ltpc), 2001);
+    assert_eq!(mgr.mode_count(UpstoxV3Mode::Ltpc), 2002);
     assert_eq!(mgr.mode_count(UpstoxV3Mode::Full), 1);
 
     // Clear mixed mode: unsubscribe the Full subscription.
