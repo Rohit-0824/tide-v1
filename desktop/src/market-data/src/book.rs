@@ -232,12 +232,23 @@ impl BoundedOrderBook {
                 limit: MAX_INPUT_LEVELS_PER_SIDE,
             });
         }
-        let mut levels: Vec<DepthLevel> = Vec::new();
+        if input.len() <= MAX_DEPTH_LEVELS_PER_SIDE {
+            Self::build_snapshot_side_small(input, side, is_bid)
+        } else {
+            Self::build_snapshot_side_large(input, side, is_bid)
+        }
+    }
+
+    fn build_snapshot_side_small(
+        input: &[PriceLevelInput],
+        side: BookSide,
+        is_bid: bool,
+    ) -> Result<([DepthLevel; MAX_DEPTH_LEVELS_PER_SIDE], usize), BookError> {
+        let mut out = [ZERO_LEVEL; MAX_DEPTH_LEVELS_PER_SIDE];
+        let mut len = 0usize;
         for raw in input {
             if raw.price_paise <= 0 {
-                return Err(BookError::InvalidPrice {
-                    price: Price(raw.price_paise),
-                });
+                return Err(BookError::InvalidPrice { price: Price(raw.price_paise) });
             }
             if raw.qty_shares < 0 {
                 return Err(BookError::InvalidQuantity {
@@ -248,27 +259,66 @@ impl BoundedOrderBook {
             if raw.qty_shares == 0 {
                 continue;
             }
-            let level = DepthLevel {
-                price: Price(raw.price_paise),
-                qty: Qty(raw.qty_shares),
+            let price = Price(raw.price_paise);
+            if out[..len].iter().any(|seen| seen.price == price) {
+                return Err(BookError::DuplicatePriceLevel { side, price });
+            }
+            let idx = if is_bid {
+                out[..len].iter().position(|e| e.price < price).unwrap_or(len)
+            } else {
+                out[..len].iter().position(|e| e.price > price).unwrap_or(len)
             };
-            if levels.iter().any(|seen| seen.price == level.price) {
-                return Err(BookError::DuplicatePriceLevel {
-                    side,
-                    price: level.price,
+            if idx < len {
+                out[idx..=len].rotate_right(1);
+            }
+            out[idx] = DepthLevel { price, qty: Qty(raw.qty_shares) };
+            len += 1;
+        }
+        Ok((out, len))
+    }
+
+    #[inline(never)]
+    fn build_snapshot_side_large(
+        input: &[PriceLevelInput],
+        side: BookSide,
+        is_bid: bool,
+    ) -> Result<([DepthLevel; MAX_DEPTH_LEVELS_PER_SIDE], usize), BookError> {
+        let mut staging = [ZERO_LEVEL; MAX_INPUT_LEVELS_PER_SIDE];
+        let mut len = 0usize;
+        for raw in input {
+            if raw.price_paise <= 0 {
+                return Err(BookError::InvalidPrice { price: Price(raw.price_paise) });
+            }
+            if raw.qty_shares < 0 {
+                return Err(BookError::InvalidQuantity {
+                    price: Price(raw.price_paise),
+                    qty: Qty(raw.qty_shares),
                 });
             }
-            levels.push(level);
+            if raw.qty_shares == 0 {
+                continue;
+            }
+            let price = Price(raw.price_paise);
+            if staging[..len].iter().any(|seen| seen.price == price) {
+                return Err(BookError::DuplicatePriceLevel { side, price });
+            }
+            let slot = staging.get_mut(len).ok_or(BookError::InputTooLarge {
+                side,
+                count: input.len(),
+                limit: MAX_INPUT_LEVELS_PER_SIDE,
+            })?;
+            *slot = DepthLevel { price, qty: Qty(raw.qty_shares) };
+            len += 1;
         }
         if is_bid {
-            levels.sort_by(|a, b| b.price.cmp(&a.price));
+            staging[..len].sort_unstable_by(|a, b| b.price.cmp(&a.price));
         } else {
-            levels.sort_by(|a, b| a.price.cmp(&b.price));
+            staging[..len].sort_unstable_by(|a, b| a.price.cmp(&b.price));
         }
-        levels.truncate(MAX_DEPTH_LEVELS_PER_SIDE);
+        let out_len = len.min(MAX_DEPTH_LEVELS_PER_SIDE);
         let mut out = [ZERO_LEVEL; MAX_DEPTH_LEVELS_PER_SIDE];
-        out[..levels.len()].copy_from_slice(&levels);
-        Ok((out, levels.len()))
+        out[..out_len].copy_from_slice(&staging[..out_len]);
+        Ok((out, out_len))
     }
 
     fn check_delta_duplicates(input: &[PriceLevelInput], side: BookSide) -> Result<(), BookError> {
