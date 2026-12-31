@@ -8,6 +8,8 @@ use serde::Serialize;
 /// Maximum snapshots retained for bounded volatility computation.
 pub const MAX_VOLATILITY_SNAPSHOTS: usize = 64;
 
+const _: () = assert!(MAX_VOLATILITY_SNAPSHOTS <= 64);
+
 /// Maximum update rate windows retained.
 pub const MAX_UPDATE_RATE_WINDOWS: usize = 64;
 
@@ -176,6 +178,10 @@ pub struct BoundedPriceHistory {
     timestamps: [Option<u64>; MAX_VOLATILITY_SNAPSHOTS],
     len: usize,
     head: usize,
+    sq_returns: [u128; MAX_VOLATILITY_SNAPSHOTS],
+    sum_sq_lo: u128,
+    sum_sq_hi: u64,
+    pair_overflow_mask: u64,
 }
 
 impl Default for BoundedPriceHistory {
@@ -192,6 +198,10 @@ impl BoundedPriceHistory {
             timestamps: [const { None }; MAX_VOLATILITY_SNAPSHOTS],
             len: 0,
             head: 0,
+            sq_returns: [0; MAX_VOLATILITY_SNAPSHOTS],
+            sum_sq_lo: 0,
+            sum_sq_hi: 0,
+            pair_overflow_mask: 0,
         }
     }
 
@@ -210,6 +220,47 @@ impl BoundedPriceHistory {
         MAX_VOLATILITY_SNAPSHOTS
     }
 
+#[inline]
+    fn pair_sq(p_prev: i64, p_curr: i64) -> Option<u128> {
+        let prev = i128::from(p_prev);
+        let curr = i128::from(p_curr);
+        let scaled = (curr - prev).checked_mul(10_000)? / prev;
+        let sq = scaled.checked_mul(scaled)?;
+        u128::try_from(sq).ok()
+    }
+
+    #[inline]
+    fn add_sq(&mut self, idx: usize, sq: Option<u128>) {
+        let bit = 1u64 << idx;
+        match sq {
+            Some(val) => {
+                self.sq_returns[idx] = val;
+                self.pair_overflow_mask &= !bit;
+                let (lo, carry) = self.sum_sq_lo.overflowing_add(val);
+                self.sum_sq_lo = lo;
+                self.sum_sq_hi += u64::from(carry);
+            }
+            None => {
+                self.sq_returns[idx] = 0;
+                self.pair_overflow_mask |= bit;
+            }
+        }
+    }
+
+    #[inline]
+    fn remove_sq(&mut self, idx: usize) {
+        let bit = 1u64 << idx;
+        if (self.pair_overflow_mask & bit) != 0 {
+            self.pair_overflow_mask &= !bit;
+        } else {
+            let val = self.sq_returns[idx];
+            let (lo, borrow) = self.sum_sq_lo.overflowing_sub(val);
+            self.sum_sq_lo = lo;
+            self.sum_sq_hi -= u64::from(borrow);
+            self.sq_returns[idx] = 0;
+        }
+    }
+
     /// Push a new mid price snapshot. Overwrites oldest when full (ring buffer).
     /// Rejects non-positive prices and decreasing timestamps (equal allowed);
     /// a rejected push leaves the history unchanged.
@@ -225,14 +276,26 @@ impl BoundedPriceHistory {
                 }
             }
         }
+        let prev_price = if self.len > 0 {
+            let last_idx = (self.head + self.len - 1) % MAX_VOLATILITY_SNAPSHOTS;
+            self.prices[last_idx]
+        } else {
+            None
+        };
         if self.len == MAX_VOLATILITY_SNAPSHOTS {
-            self.head = (self.head + 1) % MAX_VOLATILITY_SNAPSHOTS;
+            let evicted_pair_idx = (self.head + 1) % MAX_VOLATILITY_SNAPSHOTS;
+            self.remove_sq(evicted_pair_idx);
+            self.head = evicted_pair_idx;
         } else {
             self.len += 1;
         }
         let idx = (self.head + self.len - 1) % MAX_VOLATILITY_SNAPSHOTS;
         self.prices[idx] = Some(price);
         self.timestamps[idx] = Some(source_time_ms);
+        if let Some(prev) = prev_price {
+            let sq = Self::pair_sq(prev.0, price.0);
+            self.add_sq(idx, sq);
+        }
         Ok(())
     }
 
@@ -266,9 +329,13 @@ impl BoundedPriceHistory {
             let idx = (self.head + i) % MAX_VOLATILITY_SNAPSHOTS;
             self.prices[idx] = None;
             self.timestamps[idx] = None;
+            self.sq_returns[idx] = 0;
         }
         self.len = 0;
         self.head = 0;
+        self.sum_sq_lo = 0;
+        self.sum_sq_hi = 0;
+        self.pair_overflow_mask = 0;
     }
 }
 
@@ -568,45 +635,20 @@ pub fn compute_imbalance(book: &BoundedOrderBook) -> Result<Option<Imbalance>, A
 pub fn compute_volatility(
     history: &BoundedPriceHistory,
 ) -> Result<Option<Volatility>, AnalyticsError> {
-    let prices = history.prices();
-    let timestamps = history.timestamps();
-    debug_assert_eq!(prices.len(), timestamps.len());
-
-    if prices.len() < 2 {
+    if history.len < 2 {
         return Err(AnalyticsError::InsufficientSnapshots {
-            have: prices.len(),
+            have: history.len,
             need: 2,
         });
     }
-
-    let mut sum_squared_returns: i128 = 0;
-    let mut valid_returns: i128 = 0;
-
-    for i in 1..prices.len() {
-        let p_prev = i128::from(prices[i - 1].0);
-        let p_curr = i128::from(prices[i].0);
-
-        if p_prev <= 0 || p_curr <= 0 {
-            continue;
-        }
-
-        let scaled_return = (p_curr - p_prev)
-            .checked_mul(10000)
-            .ok_or(AnalyticsError::ArithmeticOverflow)?
-            / p_prev;
-        let squared = scaled_return
-            .checked_mul(scaled_return)
-            .ok_or(AnalyticsError::ArithmeticOverflow)?;
-        sum_squared_returns = sum_squared_returns
-            .checked_add(squared)
-            .ok_or(AnalyticsError::ArithmeticOverflow)?;
-        valid_returns += 1;
+    if history.pair_overflow_mask != 0
+        || history.sum_sq_hi != 0
+        || history.sum_sq_lo > i128::MAX as u128
+    {
+        return Err(AnalyticsError::ArithmeticOverflow);
     }
-
-    if valid_returns == 0 {
-        return Ok(None);
-    }
-
+    let sum_squared_returns = history.sum_sq_lo as i128;
+    let valid_returns = (history.len - 1) as i128;
     let mean_squared = sum_squared_returns / valid_returns;
     let rms = integer_sqrt(mean_squared);
     let rms_bps = i64::try_from(rms).map_err(|_| AnalyticsError::ArithmeticOverflow)?;
@@ -959,6 +1001,16 @@ mod tests {
     }
 
     #[test]
+    fn volatility_clear_restores_canonical_eq() {
+        let mut h = BoundedPriceHistory::new();
+        h.push(Price(1), 1_000).unwrap();
+        h.push(Price(i64::MAX), 2_000).unwrap();
+        let _ = compute_volatility(&h);
+        h.clear();
+        assert_eq!(h, BoundedPriceHistory::new());
+    }
+
+    #[test]
     fn volatility_extreme_prices_overflow_not_panic() {
         let mut history = BoundedPriceHistory::new();
         history.push(Price(1), 1_000).unwrap();
@@ -967,6 +1019,18 @@ mod tests {
             compute_volatility(&history),
             Err(AnalyticsError::ArithmeticOverflow)
         );
+    }
+
+    #[test]
+    fn volatility_pair_overflow_recovers_after_eviction() {
+        let mut h = BoundedPriceHistory::new();
+        h.push(Price(1), 1_000).unwrap();
+        h.push(Price(i64::MAX), 2_000).unwrap();
+        assert_eq!(compute_volatility(&h), Err(AnalyticsError::ArithmeticOverflow));
+        for i in 0..64 {
+            h.push(Price(100_000), 3_000 + i as u64).unwrap();
+        }
+        assert_eq!(compute_volatility(&h), Ok(Some(Volatility::new(0))));
     }
 
     #[test]
