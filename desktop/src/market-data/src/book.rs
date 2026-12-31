@@ -724,4 +724,145 @@ mod tests {
         assert!(matches!(err, BookError::InputTooLarge { .. }));
         assert!(book.is_empty());
     }
+
+    #[test]
+    fn snapshot_large_dup_beyond_top_10_rejected() {
+        let mut book = BoundedOrderBook::new();
+        book.apply_snapshot(&[level(100_000, 10)], &[level(100_100, 7)]).unwrap();
+        let prior_bids = book.bids().to_vec();
+        let prior_asks = book.asks().to_vec();
+        let mut bids: Vec<PriceLevelInput> = Vec::with_capacity(MAX_INPUT_LEVELS_PER_SIDE);
+        for i in 0..MAX_INPUT_LEVELS_PER_SIDE {
+            bids.push(level(90_000 + i as i64, 1));
+        }
+        bids[1000] = level(90_000 + 500, 1);
+        let err = book.apply_snapshot(&bids, &[]).unwrap_err();
+        assert!(matches!(err, BookError::DuplicatePriceLevel { .. }));
+        assert_eq!(book.bids(), prior_bids.as_slice());
+        assert_eq!(book.asks(), prior_asks.as_slice());
+    }
+
+    #[test]
+    fn snapshot_duplicate_zero_qty_ignored_and_error_precedence_preserved() {
+        let res = BoundedOrderBook::build_snapshot_side(&[level(50_000, 0), level(50_000, 0)], true);
+        assert!(res.is_ok());
+        assert_eq!(res.unwrap().1, 0);
+        let mut large_zero: Vec<PriceLevelInput> = vec![level(50_000, 0), level(50_000, 0)];
+        for i in 0..10 {
+            large_zero.push(level(60_000 + i as i64, 1));
+        }
+        let res = BoundedOrderBook::build_snapshot_side(&large_zero, true);
+        assert!(res.is_ok());
+        assert_eq!(res.unwrap().1, 10);
+        let err = BoundedOrderBook::build_snapshot_side(
+            &[level(50_000, 5), level(50_000, 5), level(0, 1)],
+            true,
+        ).unwrap_err();
+        assert!(matches!(err, BookError::DuplicatePriceLevel { .. }));
+        let err = BoundedOrderBook::build_snapshot_side(
+            &[level(50_000, 5), level(0, 1), level(50_000, 5)],
+            true,
+        ).unwrap_err();
+        assert!(matches!(err, BookError::InvalidPrice { .. }));
+        let mut large_dup: Vec<PriceLevelInput> = vec![level(50_000, 5), level(50_000, 5)];
+        for i in 0..10 {
+            large_dup.push(level(60_000 + i as i64, 1));
+        }
+        large_dup.push(level(0, 1));
+        let err = BoundedOrderBook::build_snapshot_side(&large_dup, true).unwrap_err();
+        assert!(matches!(err, BookError::DuplicatePriceLevel { .. }));
+        let mut large_inv: Vec<PriceLevelInput> = vec![level(50_000, 5), level(0, 1), level(50_000, 5)];
+        for i in 0..10 {
+            large_inv.push(level(60_000 + i as i64, 1));
+        }
+        let err = BoundedOrderBook::build_snapshot_side(&large_inv, true).unwrap_err();
+        assert!(matches!(err, BookError::InvalidPrice { .. }));
+    }
+
+    #[test]
+    fn snapshot_seeded_parity_small_and_large() {
+        struct SplitMix64 { state: u64 }
+        impl SplitMix64 {
+            fn new(seed: u64) -> Self { Self { state: seed } }
+            fn next_u64(&mut self) -> u64 {
+                self.state = self.state.wrapping_add(0x9E3779B97F4A7C15);
+                let mut z = self.state;
+                z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+                z ^ (z >> 31)
+            }
+        }
+        fn reference_build_snapshot_side(
+            input: &[PriceLevelInput],
+            is_bid: bool,
+        ) -> Result<([DepthLevel; MAX_DEPTH_LEVELS_PER_SIDE], usize), BookError> {
+            let side = if is_bid { BookSide::Bid } else { BookSide::Ask };
+            if input.len() > MAX_INPUT_LEVELS_PER_SIDE {
+                return Err(BookError::InputTooLarge { side, count: input.len(), limit: MAX_INPUT_LEVELS_PER_SIDE });
+            }
+            let mut out: Vec<DepthLevel> = Vec::new();
+            for raw in input {
+                if raw.price_paise <= 0 {
+                    return Err(BookError::InvalidPrice { price: Price(raw.price_paise) });
+                }
+                if raw.qty_shares < 0 {
+                    return Err(BookError::InvalidQuantity { price: Price(raw.price_paise), qty: Qty(raw.qty_shares) });
+                }
+                if raw.qty_shares == 0 {
+                    continue;
+                }
+                let price = Price(raw.price_paise);
+                if out.iter().any(|seen| seen.price == price) {
+                    return Err(BookError::DuplicatePriceLevel { side, price });
+                }
+                out.push(DepthLevel { price, qty: Qty(raw.qty_shares) });
+            }
+            if is_bid {
+                out.sort_unstable_by(|a, b| b.price.cmp(&a.price));
+            } else {
+                out.sort_unstable_by(|a, b| a.price.cmp(&b.price));
+            }
+            let out_len = out.len().min(MAX_DEPTH_LEVELS_PER_SIDE);
+            let mut arr = [ZERO_LEVEL; MAX_DEPTH_LEVELS_PER_SIDE];
+            arr[..out_len].copy_from_slice(&out[..out_len]);
+            Ok((arr, out_len))
+        }
+        const LENGTHS: &[usize] = &[0, 1, 2, 5, 9, 10, 11, 12, 100, 500, 1023, 1024];
+        for &len in LENGTHS {
+            for seed in 1u64..=25 {
+                let mut rng = SplitMix64::new(seed.wrapping_mul(len as u64 + 1));
+                let mut input: Vec<PriceLevelInput> = Vec::with_capacity(len);
+                for _ in 0..len {
+                    let price_paise = match rng.next_u64() % 8 {
+                        0 => 0,
+                        1 => -1,
+                        2 => -(rng.next_u64() % 1_000_000 as i64),
+                        _ => (rng.next_u64() % 200 + 1) as i64,
+                    };
+                    let qty_shares = match rng.next_u64() % 8 {
+                        0 => 0,
+                        1 => -1,
+                        2 => -(rng.next_u64() % 1_000_000 as i64),
+                        _ => (rng.next_u64() % 50 + 1) as i64,
+                    };
+                    input.push(level(price_paise, qty_shares));
+                }
+                for i in 1..len {
+                    if rng.next_u64() % 3 == 0 {
+                        let src = (rng.next_u64() % i as u64) as usize;
+                        input[i] = level(input[src].price_paise, input[src].qty_shares);
+                    }
+                }
+                let is_bid = seed % 2 == 0;
+                let result = BoundedOrderBook::build_snapshot_side(&input, is_bid);
+                let expected = reference_build_snapshot_side(&input, is_bid);
+                assert_eq!(result, expected, "len={} seed={} is_bid={}", len, seed, is_bid);
+            }
+        }
+        let input: Vec<PriceLevelInput> = (0..1025).map(|i| level(100_000 + i as i64, 1)).collect();
+        for is_bid in [true, false] {
+            let err = BoundedOrderBook::build_snapshot_side(&input, is_bid).unwrap_err();
+            assert!(matches!(err, BookError::InputTooLarge { .. }));
+        }
+    }
 }
