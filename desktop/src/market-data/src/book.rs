@@ -834,16 +834,16 @@ mod tests {
                 let mut input: Vec<PriceLevelInput> = Vec::with_capacity(len);
                 for _ in 0..len {
                     let price_paise = match rng.next_u64() % 8 {
-                        0 => 0,
-                        1 => -1,
-                        2 => -(rng.next_u64() % 1_000_000 as i64),
-                        _ => (rng.next_u64() % 200 + 1) as i64,
+                        0 => 0i64,
+                        1 => -1i64,
+                        2 => -((rng.next_u64() as i64) % 1_000_000i64),
+                        _ => (rng.next_u64() as i64) % 200 + 1,
                     };
                     let qty_shares = match rng.next_u64() % 8 {
-                        0 => 0,
-                        1 => -1,
-                        2 => -(rng.next_u64() % 1_000_000 as i64),
-                        _ => (rng.next_u64() % 50 + 1) as i64,
+                        0 => 0i64,
+                        1 => -1i64,
+                        2 => -((rng.next_u64() as i64) % 1_000_000i64),
+                        _ => (rng.next_u64() as i64) % 50 + 1,
                     };
                     input.push(level(price_paise, qty_shares));
                 }
