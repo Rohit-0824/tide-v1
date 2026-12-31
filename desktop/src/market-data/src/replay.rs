@@ -616,10 +616,18 @@ mod tests {
         assert!(matches!(reader.next_batch(), Err(ReplayError::Bound)));
         assert_eq!(reader.line_buf.capacity(), MAX_LINE_BYTES + 1);
 
+        // MAX_LINE_BYTES counts the newline terminator, so 255 content bytes total 256 (accepted)
+        // and 256 content bytes total 257 (Bound), matching base 629470a behavior.
+        let line255 = "9".repeat(255);
+        let data = format!("now_ms,source_ms,bid_p,ask_p,bid_qty,ask_qty\n{}\n", line255);
+        let mut reader = tape(data.as_bytes());
+        assert!(!matches!(reader.next_batch(), Err(ReplayError::Bound)));
+        assert_eq!(reader.line_buf.capacity(), MAX_LINE_BYTES + 1);
+
         let line256 = "9".repeat(256);
         let data = format!("now_ms,source_ms,bid_p,ask_p,bid_qty,ask_qty\n{}\n", line256);
         let mut reader = tape(data.as_bytes());
-        assert!(!matches!(reader.next_batch(), Err(ReplayError::Bound)));
+        assert!(matches!(reader.next_batch(), Err(ReplayError::Bound)));
         assert_eq!(reader.line_buf.capacity(), MAX_LINE_BYTES + 1);
     }
 
