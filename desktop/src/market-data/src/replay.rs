@@ -598,6 +598,50 @@ mod tests {
     }
 
     #[test]
+    fn line_buf_reused_capacity_stays_bounded_across_rows() {
+        let data = b"now_ms,source_ms,bid_p,ask_p,bid_qty,ask_qty\n100,90,100,101,10,20\n101,91,101,102,10,20\n";
+        let mut reader = tape(data);
+        assert_eq!(reader.line_buf.capacity(), MAX_LINE_BYTES + 1);
+        let _ = reader.next_batch();
+        assert_eq!(reader.line_buf.capacity(), MAX_LINE_BYTES + 1);
+        let _ = reader.next_batch();
+        assert_eq!(reader.line_buf.capacity(), MAX_LINE_BYTES + 1);
+    }
+
+    #[test]
+    fn boundary_256_accepted_257_rejected_without_growth() {
+        let line257 = "9".repeat(257);
+        let data = format!("now_ms,source_ms,bid_p,ask_p,bid_qty,ask_qty\n{}\n", line257);
+        let mut reader = tape(data.as_bytes());
+        assert_eq!(reader.next_batch(), Err(ReplayError::Bound));
+        assert_eq!(reader.line_buf.capacity(), MAX_LINE_BYTES + 1);
+
+        let line256 = "9".repeat(256);
+        let data = format!("now_ms,source_ms,bid_p,ask_p,bid_qty,ask_qty\n{}\n", line256);
+        let mut reader = tape(data.as_bytes());
+        assert_ne!(reader.next_batch(), Err(ReplayError::Bound));
+        assert_eq!(reader.line_buf.capacity(), MAX_LINE_BYTES + 1);
+    }
+
+    #[test]
+    fn empty_header_and_crlf_only_lines_fail_closed() {
+        let result = CsvReplay::new(
+            Cursor::new(b""),
+            StreamId::new("fixture").unwrap(),
+            InstrumentId::new("TCS").unwrap(),
+            SourceClass::Synthetic,
+            session(true),
+            500,
+        );
+        assert_eq!(result, Err(ReplayError::Header));
+
+        let data = b"now_ms,source_ms,bid_p,ask_p,bid_qty,ask_qty\n\r\n";
+        let mut reader = tape(data);
+        assert_eq!(reader.next_batch(), Err(ReplayError::Record(1)));
+        assert_eq!(reader.next_batch(), Err(ReplayError::Faulted));
+    }
+
+    #[test]
     fn virtual_clock_pause_speed_timer_and_rewind_are_deterministic() {
         let mut clock = ReplayClock::new(1, 1_000).unwrap();
         clock.set_speed(ReplaySpeed::Quarter).unwrap();
