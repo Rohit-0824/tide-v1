@@ -613,13 +613,13 @@ mod tests {
         let line257 = "9".repeat(257);
         let data = format!("now_ms,source_ms,bid_p,ask_p,bid_qty,ask_qty\n{}\n", line257);
         let mut reader = tape(data.as_bytes());
-        assert_eq!(reader.next_batch(), Err(ReplayError::Bound));
+        assert!(matches!(reader.next_batch(), Err(ReplayError::Bound)));
         assert_eq!(reader.line_buf.capacity(), MAX_LINE_BYTES + 1);
 
         let line256 = "9".repeat(256);
         let data = format!("now_ms,source_ms,bid_p,ask_p,bid_qty,ask_qty\n{}\n", line256);
         let mut reader = tape(data.as_bytes());
-        assert_ne!(reader.next_batch(), Err(ReplayError::Bound));
+        assert!(!matches!(reader.next_batch(), Err(ReplayError::Bound)));
         assert_eq!(reader.line_buf.capacity(), MAX_LINE_BYTES + 1);
     }
 
@@ -633,7 +633,7 @@ mod tests {
             session(true),
             500,
         );
-        assert_eq!(result, Err(ReplayError::Header));
+        assert!(matches!(result, Err(ReplayError::Header)));
 
         let data = b"now_ms,source_ms,bid_p,ask_p,bid_qty,ask_qty\n\r\n";
         let mut reader = tape(data);
