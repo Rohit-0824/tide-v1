@@ -103,6 +103,10 @@ impl ExecutionEvent {
     }
 }
 
+/// Default cap on retained simulator events. Provisional value pending
+/// caller audit; no caller assumes unbounded history or an exact window.
+pub const DEFAULT_MAX_EVENT_HISTORY: usize = 16_384;
+
 /// Deterministic synthetic execution generator. Produces ExecutionEvent
 /// values from supplied fixtures and an explicit clock. Never connects to a
 /// real broker, never reads credentials, never submits real orders.
@@ -110,15 +114,13 @@ pub struct Simulator {
     clock: SimulationClock,
     events: Vec<ExecutionEvent>,
     cumulative_fills: HashMap<u64, Qty>,
+    max_events: usize,
+    evicted_events: u64,
 }
 
 impl Simulator {
     pub fn new(start_ns: u64) -> Self {
-        Self {
-            clock: SimulationClock::new(start_ns),
-            events: Vec::new(),
-            cumulative_fills: HashMap::new(),
-        }
+        Self::with_event_capacity(start_ns, DEFAULT_MAX_EVENT_HISTORY)
     }
 
     pub fn clock(&self) -> &SimulationClock {
@@ -139,6 +141,44 @@ impl Simulator {
         self.clock.set(now_ns);
     }
 
+    /// Create a simulator with an explicit event history cap. `max_events == 0`
+    /// disables retention: every produced event is counted as evicted and none
+    /// are stored, while `process_fixtures` still returns the full batch.
+    pub fn with_event_capacity(start_ns: u64, max_events: usize) -> Self {
+        Self {
+            clock: SimulationClock::new(start_ns),
+            events: Vec::new(),
+            cumulative_fills: HashMap::new(),
+            max_events,
+            evicted_events: 0,
+        }
+    }
+
+    /// Maximum number of events retained in history.
+    pub fn max_events(&self) -> usize {
+        self.max_events
+    }
+
+    /// Count of events evicted from history (saturating). Cleared by `reset`.
+    pub fn evicted_events(&self) -> u64 {
+        self.evicted_events
+    }
+
+    /// Store one event, draining the oldest half of the window when full so
+    /// retention stays at or below `max_events` with amortized O(1) push.
+    fn record_event(&mut self, event: ExecutionEvent) {
+        if self.max_events == 0 {
+            self.evicted_events = self.evicted_events.saturating_add(1);
+            return;
+        }
+        if self.events.len() == self.max_events {
+            let evict = (self.max_events / 2).max(1);
+            self.events.drain(..evict);
+            self.evicted_events = self.evicted_events.saturating_add(evict as u64);
+        }
+        self.events.push(event);
+    }
+
     /// Process a batch of fixtures and emit deterministic ExecutionEvent values.
     /// Each fixture produces at most one event. Fill events track cumulative
     /// quantity per order_id across calls.
@@ -156,8 +196,13 @@ impl Simulator {
                     reason: "simulated rejection".to_string(),
                     timestamp_ns: ts,
                 };
-                batch.push(event.clone());
-                self.events.push(event);
+                if self.max_events == 0 {
+                    self.evicted_events = self.evicted_events.saturating_add(1);
+                    batch.push(event);
+                } else {
+                    batch.push(event.clone());
+                    self.record_event(event);
+                }
                 continue;
             }
 
@@ -184,8 +229,13 @@ impl Simulator {
                     cumulative_qty: cumulative,
                     timestamp_ns: ts,
                 };
-                batch.push(event.clone());
-                self.events.push(event);
+                if self.max_events == 0 {
+                    self.evicted_events = self.evicted_events.saturating_add(1);
+                    batch.push(event);
+                } else {
+                    batch.push(event.clone());
+                    self.record_event(event);
+                }
             }
 
             // If neither reject nor fill, no event is emitted (order remains pending).
@@ -203,7 +253,7 @@ impl Simulator {
             symbol,
             timestamp_ns: ts,
         };
-        self.events.push(event.clone());
+        self.record_event(event.clone());
         event
     }
 
@@ -218,6 +268,7 @@ impl Simulator {
     pub fn reset(&mut self) {
         self.events.clear();
         self.cumulative_fills.clear();
+        self.evicted_events = 0;
     }
 }
 
@@ -425,5 +476,178 @@ mod tests {
         fx.qty = Qty(10);
         fx.fill_ratio = 1.0;
         assert!(sim.process_fixtures(&[fx]).is_empty());
+    }
+
+    #[test]
+    fn bounded_event_history_evicts_oldest_deterministically() {
+        let mut sim = Simulator::with_event_capacity(0, 4);
+        let mut emitted = 0u64;
+        for i in 1..=7u64 {
+            let mut fx = fx_full();
+            fx.order_id = i;
+            let batch = sim.process_fixtures(&[fx]);
+            assert_eq!(batch.len(), 1);
+            emitted += 1;
+        }
+        let retained: Vec<u64> = sim
+            .events()
+            .iter()
+            .map(|ev| match ev {
+                ExecutionEvent::Fill { order_id, .. } => *order_id,
+                other => panic!("expected Fill, got {other:?}"),
+            })
+            .collect();
+        assert!(sim.events().len() <= 4, "history must stay within cap");
+        assert_eq!(retained, vec![5, 6, 7], "exact oldest-half tail order");
+        assert_eq!(sim.evicted_events(), 4, "deterministic eviction counter");
+        assert_eq!(emitted, 7, "returned batch retains every produced event");
+    }
+
+    #[test]
+    fn zero_and_one_capacity_edge_cases() {
+        // max_events == 0: nothing stored, counter increments, batch still returned whole.
+        let mut sim0 = Simulator::with_event_capacity(0, 0);
+        assert_eq!(sim0.max_events(), 0);
+        for i in 1..=3u64 {
+            let mut fx = fx_full();
+            fx.order_id = i;
+            let batch = sim0.process_fixtures(&[fx]);
+            assert_eq!(batch.len(), 1, "batch must not be truncated when max_events == 0");
+        }
+        assert!(sim0.events().is_empty());
+        assert_eq!(sim0.evicted_events(), 3);
+
+        // max_events == 1: only the newest event is retained, exact eviction count.
+        let mut sim1 = Simulator::with_event_capacity(0, 1);
+        for i in 1..=4u64 {
+            let mut fx = fx_full();
+            fx.order_id = i;
+            let batch = sim1.process_fixtures(&[fx]);
+            assert_eq!(batch.len(), 1);
+        }
+        assert_eq!(sim1.events().len(), 1);
+        let retained: Vec<u64> = sim1
+            .events()
+            .iter()
+            .map(|ev| match ev {
+                ExecutionEvent::Fill { order_id, .. } => *order_id,
+                other => panic!("expected Fill, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(retained, vec![4]);
+        assert_eq!(sim1.evicted_events(), 3);
+    }
+
+    #[test]
+    fn eviction_preserves_cumulative_fill_and_simulation_only() {
+        let mut sim = Simulator::with_event_capacity(0, 4);
+        for _ in 0..6u64 {
+            let mut fx = fx_full();
+            fx.order_id = 1;
+            fx.fill_ratio = 0.25;
+            let batch = sim.process_fixtures(&[fx]);
+            assert_eq!(batch.len(), 1);
+            assert_eq!(batch[0].classification(), EventClassification::SIMULATION_ONLY);
+        }
+        assert!(sim.events().len() <= 4);
+        let last = sim.events().last().expect("at least one event retained");
+        assert_eq!(last.classification(), EventClassification::SIMULATION_ONLY);
+        match last {
+            ExecutionEvent::Fill { cumulative_qty, .. } => {
+                assert_eq!(*cumulative_qty, Qty(150), "cumulative must not reset after eviction");
+            }
+            other => panic!("expected Fill, got {other:?}"),
+        }
+        // cumulative_fills survives eviction for OMS recovery.
+        let mut fx = fx_full();
+        fx.order_id = 1;
+        fx.fill_ratio = 0.5;
+        let batch = sim.process_fixtures(&[fx]);
+        assert_eq!(batch.len(), 1);
+        match &batch[0] {
+            ExecutionEvent::Fill { cumulative_qty, .. } => {
+                assert_eq!(*cumulative_qty, Qty(200), "recovery continues from un-evicted cumulative");
+            }
+            other => panic!("expected Fill, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn reset_clears_evicted_counter() {
+        let mut sim = Simulator::with_event_capacity(0, 4);
+        for i in 1..=6u64 {
+            let mut fx = fx_full();
+            fx.order_id = i;
+            let _ = sim.process_fixtures(&[fx]);
+        }
+        assert!(sim.evicted_events() > 0);
+        assert!(!sim.events().is_empty());
+        let cap = sim.max_events();
+        sim.reset();
+        assert_eq!(sim.evicted_events(), 0);
+        assert!(sim.events().is_empty());
+        assert_eq!(sim.max_events(), cap);
+    }
+
+    #[test]
+    fn process_fixtures_batch_never_truncated_by_eviction() {
+        let mut sim = Simulator::with_event_capacity(0, 2);
+        let mut fx = fx_full();
+        fx.fill_ratio = 1.0;
+        let batch = sim.process_fixtures(&[fx.clone(), fx.clone(), fx]);
+        assert_eq!(batch.len(), 3, "process_fixtures must return every generated event");
+        assert!(sim.events().len() <= 2, "history capped but batch complete");
+    }
+
+    // Seeded SplitMix64 property loop (no proptest dependency due to zero Cargo.lock rule).
+    fn splitmix64_next(state: &mut u64) -> u64 {
+        *state = state.wrapping_add(0x9e3779b97f4a7c15);
+        let mut z = *state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+        z ^ (z >> 31)
+    }
+
+    #[test]
+    fn retention_invariant_seeded_splitmix64_loop() {
+        let mut state: u64 = 0x1234_5678_9abc_def0;
+        for _ in 0..2000u64 {
+            let cap = 1 + (splitmix64_next(&mut state) % 64) as usize;
+            let mut sim = Simulator::with_event_capacity(0, cap);
+            let mut emitted: Vec<ExecutionEvent> = Vec::new();
+            let n = 1 + (splitmix64_next(&mut state) % 50) as usize;
+            for _ in 0..n {
+                match splitmix64_next(&mut state) % 3 {
+                    0 => {
+                        let mut fx = fx_full();
+                        fx.order_id = splitmix64_next(&mut state) % 8 + 1;
+                        fx.fill_ratio = 0.3;
+                        emitted.extend(sim.process_fixtures(&[fx]));
+                    }
+                    1 => {
+                        let mut fx = fx_full();
+                        fx.order_id = splitmix64_next(&mut state) % 8 + 1;
+                        fx.should_reject = true;
+                        fx.should_fill = false;
+                        emitted.extend(sim.process_fixtures(&[fx]));
+                    }
+                    _ => {
+                        emitted.push(sim.cancel_order(
+                            splitmix64_next(&mut state) % 8 + 1,
+                            "X".to_string(),
+                        ));
+                    }
+                }
+                assert!(sim.events().len() <= cap, "history must never exceed cap");
+                for ev in sim.events() {
+                    assert_eq!(ev.classification(), EventClassification::SIMULATION_ONLY);
+                }
+                let retained = sim.events();
+                assert!(
+                    emitted.ends_with(retained),
+                    "retained history must be a contiguous suffix of emitted events"
+                );
+            }
+        }
     }
 }
