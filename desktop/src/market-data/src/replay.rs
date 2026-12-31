@@ -122,6 +122,7 @@ pub struct CsvReplay<R: BufRead> {
     last_source: Option<u64>,
     ordinal: u64,
     bytes_read: usize,
+    line_buf: Vec<u8>,
     lookahead: Option<ReplayFrame>,
     ended: bool,
     faulted: bool,
@@ -150,24 +151,24 @@ impl<R: BufRead> CsvReplay<R> {
             last_source: None,
             ordinal: 0,
             bytes_read: 0,
+            line_buf: Vec::with_capacity(MAX_LINE_BYTES + 1),
             lookahead: None,
             ended: false,
             faulted: false,
         };
-        let header = tape.read_line()?.ok_or(ReplayError::Header)?;
-        if header != HEADER {
+        if !tape.read_line()? || tape.line_buf.as_slice() != HEADER {
             return Err(ReplayError::Header);
         }
         Ok(tape)
     }
 
-    fn read_line(&mut self) -> Result<Option<Vec<u8>>, ReplayError> {
-        let mut line = Vec::with_capacity(MAX_LINE_BYTES);
+    fn read_line(&mut self) -> Result<bool, ReplayError> {
+        self.line_buf.clear();
         let size = self
             .reader
             .by_ref()
             .take((MAX_LINE_BYTES + 1) as u64)
-            .read_until(b'\n', &mut line)
+            .read_until(b'\n', &mut self.line_buf)
             .map_err(|_| ReplayError::Io)?;
         self.bytes_read = self
             .bytes_read
@@ -177,35 +178,36 @@ impl<R: BufRead> CsvReplay<R> {
             return Err(ReplayError::Bound);
         }
         if size == 0 {
-            return Ok(None);
+            return Ok(false);
         }
-        if line.last() == Some(&b'\n') {
-            line.pop();
+        if self.line_buf.last() == Some(&b'\n') {
+            self.line_buf.pop();
         }
-        if line.last() == Some(&b'\r') {
-            line.pop();
+        if self.line_buf.last() == Some(&b'\r') {
+            self.line_buf.pop();
         }
-        Ok(Some(line))
+        Ok(true)
     }
 
     fn next_frame(&mut self) -> Result<Option<ReplayFrame>, ReplayError> {
         if self.ended {
             return Ok(None);
         }
-        let Some(line) = self.read_line()? else {
+        if !self.read_line()? {
             self.ended = true;
             return if self.ordinal == 0 {
                 Err(ReplayError::Empty)
             } else {
                 Ok(None)
             };
-        };
+        }
         self.ordinal = self.ordinal.checked_add(1).ok_or(ReplayError::Bound)?;
         if self.ordinal > MAX_TAPE_ROWS {
             return Err(ReplayError::Bound);
         }
-        let invalid = || ReplayError::Record(self.ordinal);
-        let text = std::str::from_utf8(&line).map_err(|_| invalid())?;
+        let ordinal = self.ordinal;
+        let invalid = || ReplayError::Record(ordinal);
+        let text = std::str::from_utf8(&self.line_buf).map_err(|_| invalid())?;
         let mut fields = text.split(',');
         let mut number = || {
             fields
