@@ -1327,7 +1327,7 @@ impl EventJournal {
     }
 
     pub fn load_audit_events(&self, limit: usize) -> Result<Vec<AuditEventRecord>> {
-        let bounded = limit.max(1);
+        let bounded = (limit.max(1) as i64).min(i64::MAX / 2).max(1);
         let mut stmt = self.conn.prepare("SELECT id, event_type, payload, classification FROM audit_events ORDER BY id DESC LIMIT ?1")?;
         let rows = stmt.query_map(params![bounded as i64], |r| {
             Ok(AuditEventRecord {
@@ -1383,6 +1383,77 @@ impl EventJournal {
         }
         Ok(out)
     }
+    pub const ORDER_SELECT_COLUMNS: &'static str =
+        "id, session_id, symbol, qty, price, status, side, idempotency_key, filled_qty, reserved_amount, created_at_ns, updated_at_ns, reduce_only, fee_policy, bound_fee_model_json";
+
+    pub fn load_orders_page(&self, before_id: Option<u64>, limit: usize) -> Result<Vec<OrderRecord>> {
+        const MAX_ORDERS_PAGE_LIMIT: usize = 200;
+        let bounded = limit.clamp(1, MAX_ORDERS_PAGE_LIMIT);
+        let sql = match before_id {
+            None => format!("SELECT {} FROM orders ORDER BY id DESC LIMIT ?1", Self::ORDER_SELECT_COLUMNS),
+            Some(id) => {
+                let _ = sql_id(id)?;
+                format!("SELECT {} FROM orders WHERE id < ?2 ORDER BY id DESC LIMIT ?1", Self::ORDER_SELECT_COLUMNS)
+            }
+        };
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = match before_id {
+            None => stmt.query_map(params![bounded as i64], decode_order_row)?,
+            Some(id) => stmt.query_map(params![bounded as i64, sql_id(id)?], decode_order_row)?,
+        }?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+fn decode_order_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<OrderRecord> {
+    let bound_json: Option<String> = r.get::<_, Option<String>>(14)?;
+    let bound_fee_model = match bound_json {
+        Some(json) => Some(
+            BoundFeeModel::from_bounded_json(&json).ok_or_else(|| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    14,
+                    rusqlite::types::Type::Text,
+                    Box::new(JournalError::Constraint(
+                        "bound fee model JSON checksum/validate failure".into(),
+                    )),
+                )
+            })?,
+        ),
+        None => None,
+    };
+    let fee_policy = match r.get::<_, i64>(13)? {
+        0 => FeePolicyVersion::LegacyShare20V1,
+        1 => FeePolicyVersion::NseCashIntradayEstimate2026V1,
+        2 => FeePolicyVersion::BoundRulesV1,
+        version => return Err(rusqlite::Error::IntegralValueOutOfRange(13, version)),
+    };
+    if (fee_policy == FeePolicyVersion::BoundRulesV1 && bound_fee_model.is_none())
+        || (fee_policy != FeePolicyVersion::BoundRulesV1 && bound_fee_model.is_some())
+    {
+        return Err(rusqlite::Error::IntegralValueOutOfRange(14, 0));
+    }
+    Ok(OrderRecord {
+        id: sql_id_from(r, 0)?,
+        session_id: sql_id_from(r, 1)?,
+        symbol: r.get(2)?,
+        qty: r.get(3)?,
+        price: r.get(4)?,
+        status: r.get(5)?,
+        side: r.get(6)?,
+        idempotency_key: r.get(7)?,
+        filled_qty: r.get::<_, Option<i64>>(8)?.unwrap_or(0),
+        reserved_amount: r.get::<_, Option<i64>>(9)?.unwrap_or(0),
+        created_at_ns: r.get::<_, Option<i64>>(10)?.unwrap_or(0),
+        updated_at_ns: r.get::<_, Option<i64>>(11)?.unwrap_or(0),
+        reduce_only: r.get::<_, Option<i64>>(12)?.map(|v| v != 0),
+        fee_policy,
+        bound_fee_model,
+    })
+}
+
     pub fn load_orders(&self) -> Result<Vec<OrderRecord>> {
         let mut stmt = self.conn.prepare("SELECT id, session_id, symbol, qty, price, status, side, idempotency_key, filled_qty, reserved_amount, created_at_ns, updated_at_ns, reduce_only, fee_policy, bound_fee_model_json FROM orders ORDER BY id")?;
         let rows = stmt.query_map([], |r| {
