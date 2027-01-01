@@ -52,7 +52,7 @@ enum View {
 
 /// Bounded UI memory/display budget (`V6-30`). Caps only presentation caches;
 /// accepted financial events and authoritative OMS state are never dropped.
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 struct UiPressureBudget {
     max_activity_items: usize,
     max_strategy_history: usize,
@@ -84,8 +84,30 @@ impl UiPressureBudget {
     }
 }
 
+fn history_request_limit(settings: &UiSettingsState) -> usize {
+    UiPressureBudget::for_settings(settings).max_history_display_rows
+}
+
+fn trim_recent<T>(items: &mut Vec<T>, max_rows: usize) {
+    if items.len() > max_rows {
+        let drop = items.len() - max_rows;
+        items.drain(..drop);
+    }
+}
+
+const STYLE_ZOOM_MILLI: f32 = 1000.0;
+
+fn style_cache_key(mode: ThemeMode, text_zoom: f32) -> (ThemeMode, u32) {
+    (mode, (text_zoom * STYLE_ZOOM_MILLI).round() as u32)
+}
+
+fn style_needs_apply(last: Option<(ThemeMode, u32)>, key: (ThemeMode, u32)) -> bool {
+    last != Some(key)
+}
+
 struct DemoApp {
     mode: ThemeMode,
+    last_applied_style: Option<(ThemeMode, u32)>,
     shell: ShellState,
     /// Nonblocking bridge: owns the blocking `ControlServiceHandle` on a worker
     /// thread; the render thread never blocks on a control call.
@@ -101,6 +123,7 @@ struct DemoApp {
     operator_activity_pending: bool,
     emergency_confirmed: bool,
     snapshot: Option<hft_app::AccountSnapshot>,
+    expired_snapshot: Option<(u64, hft_app::AccountSnapshot)>,
     risk: Option<hft_app::RiskStateView>,
     history: Option<hft_app::FinancialHistory>,
     audit: Option<hft_app::ActivityAndAuditEvents>,
@@ -137,6 +160,7 @@ struct DemoApp {
     audit_export_result: Option<String>,
     audit_order_filter: String,
     ui_settings: UiSettingsState,
+    active_budget: UiPressureBudget,
     setup_state: SetupChecklistState,
     experiment_dir: String,
     experiment_cache: ExperimentRegistryCache,
@@ -721,7 +745,7 @@ impl DemoApp {
         };
         if history_due {
             if let Some(id) = self.bridge.send_request(BridgeRequest::ReadFinancialHistory {
-                limit: hft_app::MAX_HISTORY_ENTRIES,
+                limit: history_request_limit(&self.ui_settings),
             }) {
                 self.awaiting_history = Some((id, now));
             }
@@ -907,6 +931,26 @@ impl DemoApp {
         self.market.as_ref().and_then(|market| market.freshness_deadline_ms)
             .is_some_and(|deadline| self.replay.market_now_ms().unwrap_or_else(hft_app::current_timestamp_ms) > deadline)
     }
+
+    fn sync_pressure_budget(&mut self) {
+        let budget = UiPressureBudget::for_settings(&self.ui_settings);
+        if self.active_budget == budget {
+            return;
+        }
+        trim_recent(&mut self.activity, budget.max_activity_items);
+        trim_recent(&mut self.strategy_history, budget.max_strategy_history);
+        if let Some(history) = self.history.as_mut() {
+            trim_recent(&mut history.entries, budget.max_history_display_rows);
+        }
+        if let Some(audit) = self.audit.as_mut() {
+            trim_recent(&mut audit.audit_events, budget.max_audit_display_rows);
+        }
+        self.history_generation = None;
+        self.awaiting_history = None;
+        self.audit_generation = None;
+        self.awaiting_audit = None;
+        self.active_budget = budget;
+    }
 }
 
 impl DemoApp {
@@ -916,8 +960,11 @@ impl DemoApp {
         // coherent snapshot arrives.
         let owner_enrolled = bridge.owner_enrolled();
         let workstation_session = bridge.workstation_session();
+        let ui_settings = UiSettingsState::default();
+        let active_budget = UiPressureBudget::for_settings(&ui_settings);
         Self {
             mode: ThemeMode::Dark,
+            last_applied_style: None,
             shell: ShellState::default(),
             bridge,
             owner_enrolled,
@@ -931,6 +978,7 @@ impl DemoApp {
             operator_activity_pending: false,
             emergency_confirmed: false,
             snapshot: None,
+            expired_snapshot: None,
             risk: None,
             history: None,
             audit: None,
@@ -952,7 +1000,8 @@ impl DemoApp {
             audit_export_overwrite: false,
             audit_export_result: None,
             audit_order_filter: String::new(),
-            ui_settings: UiSettingsState::default(),
+            ui_settings,
+            active_budget,
             setup_state: SetupChecklistState::default(),
             experiment_dir: format!("{}\\experiments", data_dir),
             experiment_cache: ExperimentRegistryCache::default(),
@@ -1002,14 +1051,20 @@ impl DemoApp {
 
 impl eframe::App for DemoApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.sync_pressure_budget();
         self.refresh();
         self.observe_workstation_session(self.bridge.workstation_session());
         ui.ctx().request_repaint_after(Duration::from_millis(
             hft_app::MIN_UI_REFRESH_INTERVAL_MS,
         ));
         self.mode = self.ui_settings.mode;
+        let style_key = style_cache_key(self.mode, self.ui_settings.text_zoom);
+        if style_needs_apply(self.last_applied_style, style_key) {
+            let tokens = DesignTokens::for_mode(self.mode);
+            tokens.apply_with_zoom(ui.ctx(), self.mode, self.ui_settings.text_zoom);
+            self.last_applied_style = Some(style_key);
+        }
         let tokens = DesignTokens::for_mode(self.mode);
-        tokens.apply_with_zoom(ui.ctx(), self.mode, self.ui_settings.text_zoom);
 
         if !self.signed_in {
             self.render_sign_in(ui, tokens);
@@ -1086,19 +1141,29 @@ impl eframe::App for DemoApp {
                     );
                     return;
                 }
-                let snapshot = self.snapshot.as_ref().unwrap();
+                let snapshot_ref = self.snapshot.as_ref().unwrap();
                 let market = self.market.as_ref().filter(|_| !market_expired);
-                let snapshot = if market_expired && !snapshot.positions.is_empty() {
-                    let mut snapshot = snapshot.clone();
-                    snapshot.account_equity = None;
-                    snapshot.market_value = None;
-                    snapshot.unrealized_pnl = None;
-                    snapshot.net_pnl = None;
-                    snapshot.data_freshness = hft_app::DataFreshness::Stale;
-                    std::borrow::Cow::Owned(snapshot)
-                } else {
-                    std::borrow::Cow::Borrowed(snapshot)
-                };
+                let snapshot: std::borrow::Cow<hft_app::AccountSnapshot> =
+                    if market_expired && !snapshot_ref.positions.is_empty() {
+                        let generation = self.market.as_ref().map_or(0, |b| b.generation);
+                        let cached_generation = self.expired_snapshot.as_ref().map(|(gen, _)| *gen);
+                        if cached_generation != Some(generation) {
+                            let mut zeroed = snapshot_ref.clone();
+                            zeroed.account_equity = None;
+                            zeroed.market_value = None;
+                            zeroed.unrealized_pnl = None;
+                            zeroed.net_pnl = None;
+                            zeroed.data_freshness = hft_app::DataFreshness::Stale;
+                            self.expired_snapshot = Some((generation, zeroed));
+                        }
+                        match self.expired_snapshot.as_ref() {
+                            Some((_, zeroed)) => std::borrow::Cow::Borrowed(zeroed),
+                            None => unreachable!("expired snapshot cache was populated"),
+                        }
+                    } else {
+                        self.expired_snapshot = None;
+                        std::borrow::Cow::Borrowed(snapshot_ref)
+                    };
                 let risk = self.risk.as_ref().unwrap();
 
                 let mut run_offline_demo = false;
