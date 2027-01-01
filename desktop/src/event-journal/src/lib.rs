@@ -3282,6 +3282,16 @@ mod tests {
         assert_eq!(version, SCHEMA_VERSION);
         assert_eq!(j.load_orders().unwrap().len(), 1);
         assert_eq!(j.load_fills().unwrap().len(), 1);
+        j.record_account(&AccountRecord {
+            id: 1,
+            name: "paper".into(),
+            starting_capital: 1_000_000,
+            cash_balance: 0,
+            realized_pnl: 0,
+            cumulative_fees: 0,
+            reserved_funds: 0,
+        })
+        .unwrap();
 
         j.record_audit("migration.smoke", "post-migration").unwrap();
         j.record_order_and_idempotency(
