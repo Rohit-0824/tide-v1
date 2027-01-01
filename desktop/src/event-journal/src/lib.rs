@@ -2023,6 +2023,14 @@ mod tests {
         backups.sort();
         backups
     }
+    fn assert_delete_uses_index(plan_text: &str) {
+        let upper = plan_text.to_uppercase();
+        assert!(
+            upper.contains("USING COVERING INDEX IDX_POSITION_LOTS_SYMBOL_ACCOUNT")
+                || upper.contains("USING INDEX IDX_POSITION_LOTS_SYMBOL_ACCOUNT"),
+            "DELETE did not use the new index: {plan_text}"
+        );
+    }
     fn assert_backup_version_and_integrity(path: &Path, expected: i64) {
         let conn = rusqlite::Connection::open(path).unwrap();
         let version: i64 = conn
@@ -3294,12 +3302,7 @@ mod tests {
             .map(|r| r.unwrap())
             .collect();
         let plan_text = plan.join(" | ");
-        assert!(
-            plan_text
-                .to_lowercase()
-                .contains("using index idx_position_lots_symbol_account"),
-            "DELETE did not use the new index: {plan_text}"
-        );
+        assert_delete_uses_index(&plan_text);
         drop(plan_stmt);
         drop(j);
 
@@ -3458,12 +3461,7 @@ mod tests {
             .map(|r| r.unwrap())
             .collect();
         let plan_text = plan.join(" | ");
-        assert!(
-            plan_text
-                .to_lowercase()
-                .contains("using index idx_position_lots_symbol_account"),
-            "fresh DELETE did not use the new index: {plan_text}"
-        );
+        assert_delete_uses_index(&plan_text);
         drop(plan_stmt);
         drop(j);
         cleanup(&p);
