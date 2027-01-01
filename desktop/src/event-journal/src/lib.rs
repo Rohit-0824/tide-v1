@@ -965,9 +965,6 @@ impl EventJournal {
         if bound_model.is_some() && fill.fee_components.is_none() {
             return Err(JournalError::Constraint("missing provenance".into()));
         }
-        } else if policy != 0 {
-            return Err(JournalError::Constraint("versioned fill is missing fee components".into()));
-        }
         let components = fill.fee_components.as_ref().map(serde_json::to_string).transpose()?;
         tx.execute("INSERT INTO fills (id, order_id, qty, price, classification, side, fee_amount, cumulative_qty, fee_components) VALUES (?1,?2,?3,?4,'SIMULATION_ONLY',?5,?6,?7,?8)",
             params![sql_id(fill.id.0)?, sql_id(fill.order_id)?, fill.qty, fill.price, fill.side, fill.fee_amount, fill.cumulative_qty, components])?;
