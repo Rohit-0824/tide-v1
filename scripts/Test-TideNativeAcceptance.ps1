@@ -25,6 +25,10 @@
 .PARAMETER WorkRoot
     Scratch root for isolated install/test copies. Default: $env:TEMP\tide-v6-33.
 
+.PARAMETER ConfigPath
+    Explicit synthetic CLI configuration for the N7 smoke check. Never point
+    this at a real account. If omitted, N7 remains pending.
+
 .PARAMETER ReportPath
     Optional explicit report JSON path. Default: reports/master/evidence/v6-33-native-acceptance.json
 
@@ -38,7 +42,8 @@
 param(
     [Parameter(Mandatory)][string]$PackageRoot,
     [string]$WorkRoot = (Join-Path $env:TEMP 'tide-v6-33'),
-    [string]$ReportPath = 'reports/master/evidence/v6-33-native-acceptance.json'
+    [string]$ReportPath = 'reports/master/evidence/v6-33-native-acceptance.json',
+    [string]$ConfigPath
 )
 
 $ErrorActionPreference = 'Stop'
@@ -157,11 +162,16 @@ try {
     if (-not (Test-Path -LiteralPath $cliExe -PathType Leaf)) {
         Add-Result 'N7_NO_LIVE_TRADING_ROUTE' 'BLOCKED' "hft-app.exe not found at $cliExe"
     }
+    elseif (-not $ConfigPath) {
+        Add-Result 'N7_NO_LIVE_TRADING_ROUTE' 'PENDING' 'No synthetic CLI configuration supplied.' 'Run with -ConfigPath pointing to an isolated synthetic configuration and confirm no broker/order-route binary is bundled.'
+    }
     else {
+        Assert-PlainPath $ConfigPath
+        $configFile = (Resolve-Path -LiteralPath $ConfigPath).Path
         $liveTradingEnabled = $null
         $configOut = $null
         try {
-            $configOut = & $cliExe validate-config --json 2>&1
+            $configOut = & $cliExe --config $configFile validate-config --json 2>&1
             if ($LASTEXITCODE -eq 0) {
                 $cfg = $configOut | ConvertFrom-Json
                 $liveTradingEnabled = $cfg.risk.live_trading_enabled
