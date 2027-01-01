@@ -268,13 +268,17 @@ jobs:
           New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
 
           $perfRaw = Get-Content -LiteralPath 'perf-bench.json' -Raw
+          $perf = $perfRaw | ConvertFrom-Json -ErrorAction Stop
+          $p99Status = if ($perf.meets_10ms_p99_target_all_workloads) { 'MET' } else { 'MISSED' }
           $testLogLines = @(
             "Tide V6 Unsigned Release Candidate Test Log",
             "Version: $ver",
             "Classification: SIMULATION_ONLY",
             "Signing: UNSIGNED_PENDING_OWNER_AUTHENTICODE",
             "Git SHA: $($env:GIT_SHA)",
-            "CI baseline: cloud-verified p99<=10ms target, RSS<=400 MB gate",
+            "Synthetic latency target: ${p99Status} (worst p99=$($perf.worst_workload_p99_us) us, target=$($perf.p99_target_us) us)",
+            "W2 measures the durable control scenario. W2A measures the in-memory OMS scenario.",
+            "Native desktop RSS: $($perf.memory.rss_status) (target=$($perf.memory.rss_gate_target_mb) MB)",
             "PE header check: PASS (desktop-ui.exe=$($guiBytes.Length) bytes, hft-app.exe=$($cliBytes.Length) bytes)",
             "test-barrier marker absent: PASS",
             "hft-app --help exit: $helpExit",
@@ -386,7 +390,7 @@ jobs:
               passed = $fixture.passed
               total = $fixture.total
             }
-            perf_bench = ($perfRaw | ConvertFrom-Json)
+            perf_bench = $perf
             recorded_at_utc = (Get-Date).ToUniversalTime().ToString('o')
           }
           [IO.File]::WriteAllText((Join-Path $PWD 'package-receipt.json'), ($receipt | ConvertTo-Json -Depth 6), $utf8)

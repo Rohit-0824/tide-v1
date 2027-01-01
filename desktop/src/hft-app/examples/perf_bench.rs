@@ -1,25 +1,28 @@
 #![forbid(unsafe_code)]
 
 //! Synthetic W1–W8 smoke benchmark for the serial ControlService command handler.
-//! Each workload uses a dedicated temporary journal. W8 reports total elapsed time
-//! and leaves RSS unavailable for an external process or native desktop measurement.
+//! W2A measures the journal-free OMS separately. W8 reports elapsed time and
+//! records RSS as unavailable pending native desktop measurement.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use core_types::Money;
+use core_types::{Money, Price, Qty, Side};
 use hft_app::ai_provider::{GroundedContext, GroundedValue, AI_PROVIDER_SCHEMA_VERSION};
 use hft_app::{
     generate_session_id, AppConfig, ControlCommand, ControlResponse, ControlService, DemoResult,
     TRADING_CLASSIFICATION_SIMULATION_ONLY,
 };
 use market_data::{
-    InstrumentId, PriceLevelInput, RawInstrumentMetadata, RawSnapshot, SourceClass, SourceEvent,
-    StreamId,
+    InstrumentId, InstrumentMetadata, MarketDataConfig, Normalizer, PriceLevelInput,
+    RawInstrumentMetadata, RawSnapshot, SourceClass, SourceEvent, StreamId,
 };
+use oms::{OmsError, OrderManager, OrderState};
+use risk_engine::SessionStatus;
 use serde::Serialize;
 use serde_json::{json, Value};
+use simulator::FillFixture;
 
 const SAMPLES: usize = 1_000;
 const ORDERS_PER_JOURNAL: usize = 10;
@@ -212,9 +215,9 @@ fn market_ingestion(dir: &Path) -> WorkloadReceipt {
 fn order_processing(dir: &Path) -> WorkloadReceipt {
     let mut samples = Vec::with_capacity(SAMPLES);
     // Keep position size and rate inside the normal admission limits. The measured
-    // command submits and fills a real paper order and rejects an oversized order.
-    // Each batch opens a fresh journal (SQLite synchronous=FULL fsync on creation),
-    // so this measurement includes durable journal creation cost per batch.
+    // command submits and fills a synthetic paper order and rejects an oversized order.
+    // Service startup is outside the timer. Work performed by the command,
+    // including writes to the durable journal, is measured.
     for batch in (0..SAMPLES).step_by(ORDERS_PER_JOURNAL) {
         let mut service = open(config(dir, &format!("orders-{batch}")));
         start_simulation(&mut service);
@@ -230,42 +233,132 @@ fn order_processing(dir: &Path) -> WorkloadReceipt {
     summarize("W2_ORDER_PROCESSING", samples)
 }
 
-/// W2A: Pure CPU/risk/OMS-memory order processing latency, measured on a single
-/// long-lived service to amortize journal creation cost. No per-call fsync for
-/// journal recreation. This isolates command-processing latency from SQLite
-/// durable-journal creation cost measured by W2_ORDER_PROCESSING.
-fn order_processing_cpu(dir: &Path) -> WorkloadReceipt {
-    // The demo scenario accumulates position and reserved funds on a long-lived
-    // service, exhausting available funds by ~sample 79. Rotate a fresh journal
-    // per batch (unique fixture per batch) so all 1000 samples run; the measured
-    // latency is per handle_command (open/start are outside the measured closure).
+/// W2A times risk admission, fill processing and oversized-order rejection in
+/// the OMS without a journal. Synthetic market setup and checks are untimed.
+fn order_processing_cpu() -> WorkloadReceipt {
+    let config = AppConfig::default();
+    assert!(!config.risk.live_trading_enabled);
+    let session_id =
+        u64::try_from(config.risk.session_id).expect("benchmark session ID fits in u64");
+
+    let stream = StreamId::new("perf-bench-orders").expect("valid stream");
+    let instrument = InstrumentId::new("RELIANCE").expect("valid instrument");
+    let symbol = instrument.as_str();
+    let bindings = [(stream.as_str().to_string(), symbol.to_string())];
+    let metadata = InstrumentMetadata::new(RawInstrumentMetadata {
+        instrument_id: instrument.clone(),
+        source_class: SourceClass::Synthetic,
+        tick_size_paise: 1,
+        lot_size_shares: 1,
+        lower_circuit_paise: None,
+        upper_circuit_paise: None,
+        valid_from_ms: 0,
+        valid_until_ms: None,
+    })
+    .expect("valid synthetic instrument");
+
     let mut samples = Vec::with_capacity(SAMPLES);
     for batch in (0..SAMPLES).step_by(ORDERS_PER_JOURNAL) {
-        let mut service = open(config(dir, &format!("orders-cpu-{batch}")));
-        start_simulation(&mut service);
+        let batch_start_ms = BASE_MS + batch as u64 * 1_000;
+        let mut oms = OrderManager::new(
+            config.risk.clone(),
+            None,
+            session_id,
+            batch_start_ms * 1_000_000,
+        )
+        .expect("open journal-free benchmark OMS");
+        oms.set_session_status(SessionStatus::Open);
+        oms.set_validated_fee_policy(config.paper_fee_policy);
+
+        let mut normalizer = Normalizer::new(MarketDataConfig::default());
+        normalizer
+            .register_instrument(metadata.clone())
+            .expect("register synthetic benchmark instrument");
         for i in batch..(batch + ORDERS_PER_JOURNAL).min(SAMPLES) {
+            let now_ms = BASE_MS + i as u64 * 1_000;
+            normalizer
+                .normalize(
+                    SourceEvent::Snapshot(RawSnapshot {
+                        stream_id: stream.clone(),
+                        instrument_id: instrument.clone(),
+                        source_class: SourceClass::Synthetic,
+                        sequence: None,
+                        source_time_ms: now_ms,
+                        bids: vec![PriceLevelInput {
+                            price_paise: 2499_99,
+                            qty_shares: 100,
+                        }],
+                        asks: vec![PriceLevelInput {
+                            price_paise: 2500_01,
+                            qty_shares: 100,
+                        }],
+                        last_trade: None,
+                    }),
+                    now_ms,
+                )
+                .expect("apply synthetic benchmark quote");
+
+            let valid_key = format!("perf-bench-valid-{i}");
+            let invalid_key = format!("perf-bench-invalid-{i}");
+            let mut fill = FillFixture {
+                order_id: 0,
+                symbol: symbol.to_string(),
+                side: Side::Buy,
+                price: Price(2500_00),
+                qty: Qty(100),
+                fill_ratio: 1.0,
+                should_fill: true,
+                should_reject: false,
+            };
+            let valid_symbol = symbol.to_string();
+            let invalid_symbol = symbol.to_string();
             let start = Instant::now();
-            let response = service
-                .handle_command(ControlCommand::RunDemoScenario, BASE_MS + i as u64 * 1_000)
-                .expect("run synthetic order scenario");
-            samples_push_check(&response);
+            let order_id = oms
+                .submit_order_validated(
+                    &valid_key,
+                    valid_symbol,
+                    fill.side,
+                    fill.price,
+                    fill.qty,
+                    oms.simulator_clock(),
+                    &normalizer,
+                    &bindings,
+                    now_ms,
+                )
+                .expect("admit benchmark paper order");
+            fill.order_id = order_id;
+            oms.tick_simulator(100_000_000, &[fill])
+                .expect("fill benchmark paper order");
+            let rejected = oms.submit_order_validated(
+                &invalid_key,
+                invalid_symbol,
+                Side::Buy,
+                Price(2500_00),
+                Qty(10_000),
+                oms.simulator_clock(),
+                &normalizer,
+                &bindings,
+                now_ms,
+            );
             samples.push(elapsed_us(start));
+
+            assert_eq!(
+                oms.get_order(order_id).expect("paper order exists").state,
+                OrderState::Filled
+            );
+            let Err(OmsError::RiskRejected(rejected_id, _)) = rejected else {
+                panic!("expected oversized benchmark order to be rejected by risk");
+            };
+            assert_eq!(
+                oms.get_order(rejected_id)
+                    .expect("rejected paper order exists")
+                    .state,
+                OrderState::Rejected
+            );
+            assert_eq!(oms.total_reserved(), Money::ZERO);
         }
     }
     summarize("W2A_ORDER_PROCESSING_CPU", samples)
-}
-
-fn samples_push_check(response: &ControlResponse) {
-    let ControlResponse::DemoScenario(result) = response else {
-        panic!("expected demo scenario result");
-    };
-    assert_eq!(
-        result.classification,
-        TRADING_CLASSIFICATION_SIMULATION_ONLY
-    );
-    assert!(result.valid_order_id.is_some() && result.valid_order_filled);
-    assert!(result.invalid_order_rejected);
-    assert_eq!(result.reserved_funds, Money::ZERO);
 }
 
 fn risk_read(dir: &Path) -> WorkloadReceipt {
@@ -393,7 +486,7 @@ fn main() {
     let workloads = [
         market_ingestion(dir),
         order_processing(dir),
-        order_processing_cpu(dir),
+        order_processing_cpu(),
         risk_read(dir),
         valuation_read(dir),
         audit_read(dir),
