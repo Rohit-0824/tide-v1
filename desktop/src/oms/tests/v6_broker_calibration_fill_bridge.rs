@@ -378,7 +378,9 @@ fn mock_broker_partial_fill_feeds_oms_order_and_ledger_oracle() {
     assert_eq!(fill.client_order_id, "bridge-partial");
     assert_eq!(fill.price, Price(100_00));
     assert_eq!(fill.qty, Qty(40));
-    assert_eq!(fill.timestamp_ms, 1_200);
+    // Broker fills carry the execution timestamp of the submit that produced
+    // them (1_100); reconcile(1_200) reports them without rewriting it.
+    assert_eq!(fill.timestamp_ms, 1_100);
     assert_eq!(fill.classification, EventClassification::SIMULATION_ONLY);
 
     let events = broker_fill_events(
@@ -400,7 +402,7 @@ fn mock_broker_partial_fill_feeds_oms_order_and_ledger_oracle() {
             price: Price(100_00),
             qty: Qty(40),
             cumulative_qty: Qty(40),
-            timestamp_ns: 1_200_000_000,
+            timestamp_ns: 1_100_000_000,
         }]
     );
 
