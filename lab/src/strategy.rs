@@ -443,7 +443,14 @@ impl StrategyDescriptor {
         raw: &BTreeMap<String, ParamValue>,
     ) -> Result<ValidatedParams, StrategyError> {
         self.validate()?;
+        self.validate_params_after_descriptor(raw)
+    }
 
+    /// Parameter validation body for callers that already ran [`Self::validate`].
+    fn validate_params_after_descriptor(
+        &self,
+        raw: &BTreeMap<String, ParamValue>,
+    ) -> Result<ValidatedParams, StrategyError> {
         let spec_map: BTreeMap<&str, &ParamSpec> = self
             .parameters
             .iter()
@@ -861,18 +868,13 @@ pub trait StrategyPort {
     ) -> StrategyDecision;
 }
 
-/// Canonical evaluation gate enforcing descriptor, parameter, look-ahead,
-/// quality, session, fidelity, freshness, warm-up, feature, and output-metadata
-/// invariants before returning a [`StrategyDecision`].
-pub fn evaluate_strategy(
-    strategy: &dyn StrategyPort,
+/// Shared observation gates: look-ahead, quality, session, fidelity, staleness,
+/// warm-up, and required-feature checks. Returns `Ok(Some(abstain))` when the
+/// observation must be rejected without evaluating the strategy.
+fn check_observation_gates(
+    desc: &StrategyDescriptor,
     observation: &StrategyObservation,
-    raw_params: &BTreeMap<String, ParamValue>,
-) -> Result<StrategyDecision, StrategyError> {
-    let desc = strategy.descriptor();
-    desc.validate()?;
-    let validated = desc.validate_params(raw_params)?;
-
+) -> Result<Option<StrategyDecision>, StrategyError> {
     // Defense-in-depth look-ahead guard.
     if observation.source_event_ms() > observation.observed_at_ms() {
         return Err(StrategyError::FutureObservationLeakage {
@@ -890,35 +892,44 @@ pub fn evaluate_strategy(
 
     match observation.quality() {
         DataQuality::Clean => {}
-        DataQuality::Stale => return Ok(abstain(AbstainReason::StaleObservation)),
+        DataQuality::Stale => return Ok(Some(abstain(AbstainReason::StaleObservation))),
         DataQuality::GapDetected | DataQuality::DuplicateDetected | DataQuality::Malformed => {
-            return Ok(abstain(AbstainReason::UnavailableObservation));
+            return Ok(Some(abstain(AbstainReason::UnavailableObservation)));
         }
     }
 
     if observation.session_state() != SessionState::Continuous {
-        return Ok(abstain(AbstainReason::SessionClosed));
+        return Ok(Some(abstain(AbstainReason::SessionClosed)));
     }
 
     if !desc.supported_fidelities.contains(&observation.fidelity()) {
-        return Ok(abstain(AbstainReason::UnsupportedFidelity));
+        return Ok(Some(abstain(AbstainReason::UnsupportedFidelity)));
     }
 
     if observation.staleness_ms() > desc.max_staleness_ms {
-        return Ok(abstain(AbstainReason::StaleObservation));
+        return Ok(Some(abstain(AbstainReason::StaleObservation)));
     }
 
     if observation.history().len() < desc.warmup_bars {
-        return Ok(abstain(AbstainReason::InsufficientWarmup));
+        return Ok(Some(abstain(AbstainReason::InsufficientWarmup)));
     }
 
     for feat in &desc.required_features {
         if !observation.is_feature_available(feat) {
-            return Ok(abstain(AbstainReason::MissingRequiredFeature));
+            return Ok(Some(abstain(AbstainReason::MissingRequiredFeature)));
         }
     }
 
-    let decision = strategy.evaluate(EvalGuard(()), observation, &validated);
+    Ok(None)
+}
+
+/// Shared decision envelope checks: `SIMULATION_ONLY` classification, identity
+/// binding to the descriptor, and intent instrument/timestamp alignment.
+fn validate_decision_envelope(
+    desc: &StrategyDescriptor,
+    observation: &StrategyObservation,
+    decision: StrategyDecision,
+) -> Result<StrategyDecision, StrategyError> {
     if decision.classification() != SIMULATION_ONLY_TAG {
         return Err(StrategyError::SimulationOnlyRequired);
     }
@@ -941,6 +952,47 @@ pub fn evaluate_strategy(
         }
     }
     Ok(decision)
+}
+
+/// Canonical evaluation gate enforcing descriptor, parameter, look-ahead,
+/// quality, session, fidelity, freshness, warm-up, feature, and output-metadata
+/// invariants before returning a [`StrategyDecision`].
+pub fn evaluate_strategy(
+    strategy: &dyn StrategyPort,
+    observation: &StrategyObservation,
+    raw_params: &BTreeMap<String, ParamValue>,
+) -> Result<StrategyDecision, StrategyError> {
+    let desc = strategy.descriptor();
+    desc.validate()?;
+    let validated = desc.validate_params_after_descriptor(raw_params)?;
+    if let Some(abstain) = check_observation_gates(desc, observation)? {
+        return Ok(abstain);
+    }
+    let decision = strategy.evaluate(EvalGuard(()), observation, &validated);
+    validate_decision_envelope(desc, observation, decision)
+}
+
+/// Pre-bound evaluation path for [`ThreeBidBaselineStrategy`]. Shares the exact
+/// same look-ahead, quality, session, fidelity, staleness, warm-up, feature, and
+/// `SIMULATION_ONLY` checks as [`evaluate_strategy`] (single source of truth).
+pub fn evaluate_three_bid_bound(
+    strategy: &ThreeBidBaselineStrategy,
+    observation: &StrategyObservation,
+    params: BoundThreeBidParams,
+) -> Result<StrategyDecision, StrategyError> {
+    let desc = strategy.descriptor();
+    desc.validate()?;
+    if params.strategy_version != desc.version {
+        return Err(StrategyError::InvalidDescriptor(format!(
+            "bound params version mismatch: expected {}@{}, got version {}",
+            desc.id, desc.version, params.strategy_version
+        )));
+    }
+    if let Some(abstain) = check_observation_gates(desc, observation)? {
+        return Ok(abstain);
+    }
+    let decision = strategy.evaluate_bound(EvalGuard(()), observation, params);
+    validate_decision_envelope(desc, observation, decision)
 }
 
 /// Built-in reference strategy #1: always abstains under the certainty policy.
@@ -1000,6 +1052,84 @@ impl StrategyPort for CertaintyAbstainStrategy {
             strategy_version: self.descriptor.version,
             reason: AbstainReason::PolicyCertaintyAbstention,
         }
+    }
+}
+
+/// Policy branch resolved once when parameters are bound.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ThreeBidPolicyMode {
+    Paper,
+    Certainty,
+}
+
+/// `Copy` immutable token holding validated hot-path parameters bound to a
+/// specific [`ThreeBidBaselineStrategy`] `(id, version)`. It cannot be built
+/// without passing validation ([`BoundThreeBidParams::bind`] rejects forged or
+/// mismatched [`ValidatedParams`]) and cannot bypass [`EvalGuard`] gates.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct BoundThreeBidParams {
+    strategy_version: SemVer,
+    policy_mode: ThreeBidPolicyMode,
+    min_rising_steps: usize,
+}
+
+impl BoundThreeBidParams {
+    pub fn bind(
+        strategy: &ThreeBidBaselineStrategy,
+        params: &ValidatedParams,
+    ) -> Result<Self, StrategyError> {
+        let desc = strategy.descriptor();
+        desc.validate()?;
+        if params.strategy_id() != desc.id || params.strategy_version() != desc.version {
+            return Err(StrategyError::InvalidDescriptor(format!(
+                "validated params identity mismatch: expected {}@{}, got {}@{}",
+                desc.id,
+                desc.version,
+                params.strategy_id(),
+                params.strategy_version()
+            )));
+        }
+        let policy_mode = match params.get_enum("policy_mode") {
+            Some("paper") => ThreeBidPolicyMode::Paper,
+            Some("certainty") => ThreeBidPolicyMode::Certainty,
+            Some(other) => {
+                return Err(StrategyError::InvalidEnumValue {
+                    name: "policy_mode".to_string(),
+                    value: other.to_string(),
+                });
+            }
+            None => {
+                return Err(StrategyError::MissingRequiredParameter(
+                    "policy_mode".to_string(),
+                ));
+            }
+        };
+        let min_steps = params.get_int("min_rising_steps").ok_or_else(|| {
+            StrategyError::MissingRequiredParameter("min_rising_steps".to_string())
+        })?;
+        let min_rising_steps = usize::try_from(min_steps).map_err(|_| {
+            StrategyError::ParameterOutOfRange {
+                name: "min_rising_steps".to_string(),
+            }
+        })?;
+        if min_rising_steps < 1 {
+            return Err(StrategyError::ParameterOutOfRange {
+                name: "min_rising_steps".to_string(),
+            });
+        }
+        Ok(Self {
+            strategy_version: desc.version,
+            policy_mode,
+            min_rising_steps,
+        })
+    }
+
+    pub const fn policy_mode(self) -> ThreeBidPolicyMode {
+        self.policy_mode
+    }
+
+    pub const fn min_rising_steps(self) -> usize {
+        self.min_rising_steps
     }
 }
 
@@ -1092,73 +1222,47 @@ impl ThreeBidBaselineStrategy {
     }
 }
 
-impl Default for ThreeBidBaselineStrategy {
-    fn default() -> Self {
-        Self::new()
+impl ThreeBidBaselineStrategy {
+    /// Validates raw params against this strategy's descriptor and freezes the
+    /// hot-path policy fields into a pre-bound, copyable token.
+    pub fn bind_params(
+        &self,
+        raw: &BTreeMap<String, ParamValue>,
+    ) -> Result<BoundThreeBidParams, StrategyError> {
+        self.descriptor.validate()?;
+        let validated = self.descriptor.validate_params_after_descriptor(raw)?;
+        BoundThreeBidParams::bind(self, &validated)
     }
-}
 
-impl StrategyPort for ThreeBidBaselineStrategy {
-    fn descriptor(&self) -> &StrategyDescriptor {
-        &self.descriptor
-    }
-
-    fn evaluate(
+    /// Evaluates using pre-bound validated parameters instead of re-scanning
+    /// parameter strings and maps per bar. The sealed [`EvalGuard`] keeps the
+    /// gate ordering identical to [`evaluate_strategy`].
+    pub fn evaluate_bound(
         &self,
         _guard: EvalGuard,
         observation: &StrategyObservation,
-        params: &ValidatedParams,
+        params: BoundThreeBidParams,
     ) -> StrategyDecision {
-        if params.strategy_id() != self.descriptor.id
-            || params.strategy_version() != self.descriptor.version
-        {
-            return StrategyDecision::Abstain {
-                classification: SIMULATION_ONLY_TAG,
-                strategy_id: self.descriptor.id.clone(),
-                strategy_version: self.descriptor.version,
-                reason: AbstainReason::InvalidConfiguration,
-            };
+        match params.policy_mode() {
+            ThreeBidPolicyMode::Certainty => self.abstain(AbstainReason::PolicyCertaintyAbstention),
+            ThreeBidPolicyMode::Paper => self.evaluate_paper(observation, params.min_rising_steps()),
         }
-        let Some(mode) = params.get_enum("policy_mode") else {
-            return StrategyDecision::Abstain {
-                classification: SIMULATION_ONLY_TAG,
-                strategy_id: self.descriptor.id.clone(),
-                strategy_version: self.descriptor.version,
-                reason: AbstainReason::InvalidConfiguration,
-            };
-        };
-        if mode == "certainty" {
-            return StrategyDecision::Abstain {
-                classification: SIMULATION_ONLY_TAG,
-                strategy_id: self.descriptor.id.clone(),
-                strategy_version: self.descriptor.version,
-                reason: AbstainReason::PolicyCertaintyAbstention,
-            };
+    }
+
+    fn abstain(&self, reason: AbstainReason) -> StrategyDecision {
+        StrategyDecision::Abstain {
+            classification: SIMULATION_ONLY_TAG,
+            strategy_id: self.descriptor.id.clone(),
+            strategy_version: self.descriptor.version,
+            reason,
         }
-        let Some(min_steps) = params.get_int("min_rising_steps") else {
-            return StrategyDecision::Abstain {
-                classification: SIMULATION_ONLY_TAG,
-                strategy_id: self.descriptor.id.clone(),
-                strategy_version: self.descriptor.version,
-                reason: AbstainReason::InvalidConfiguration,
-            };
-        };
-        let Ok(min_steps_usize) = usize::try_from(min_steps) else {
-            return StrategyDecision::Abstain {
-                classification: SIMULATION_ONLY_TAG,
-                strategy_id: self.descriptor.id.clone(),
-                strategy_version: self.descriptor.version,
-                reason: AbstainReason::InvalidConfiguration,
-            };
-        };
-        if min_steps_usize < 1 {
-            return StrategyDecision::Abstain {
-                classification: SIMULATION_ONLY_TAG,
-                strategy_id: self.descriptor.id.clone(),
-                strategy_version: self.descriptor.version,
-                reason: AbstainReason::InvalidConfiguration,
-            };
-        }
+    }
+
+    fn evaluate_paper(
+        &self,
+        observation: &StrategyObservation,
+        min_steps_usize: usize,
+    ) -> StrategyDecision {
         let hist_all = observation.history();
         let hist = if hist_all.len() > self.descriptor.max_lookback {
             &hist_all[hist_all.len() - self.descriptor.max_lookback..]
@@ -1167,12 +1271,7 @@ impl StrategyPort for ThreeBidBaselineStrategy {
         };
         let needed = min_steps_usize.saturating_add(1);
         if hist.len() < needed {
-            return StrategyDecision::Abstain {
-                classification: SIMULATION_ONLY_TAG,
-                strategy_id: self.descriptor.id.clone(),
-                strategy_version: self.descriptor.version,
-                reason: AbstainReason::InsufficientWarmup,
-            };
+            return self.abstain(AbstainReason::InsufficientWarmup);
         }
         let tail = &hist[hist.len() - needed..];
         let rising = tail
@@ -1201,6 +1300,47 @@ impl StrategyPort for ThreeBidBaselineStrategy {
                 "conditions_not_met_stay_flat"
             },
         ))
+    }
+}
+
+impl Default for ThreeBidBaselineStrategy {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl StrategyPort for ThreeBidBaselineStrategy {
+    fn descriptor(&self) -> &StrategyDescriptor {
+        &self.descriptor
+    }
+
+    fn evaluate(
+        &self,
+        _guard: EvalGuard,
+        observation: &StrategyObservation,
+        params: &ValidatedParams,
+    ) -> StrategyDecision {
+        if params.strategy_id() != self.descriptor.id
+            || params.strategy_version() != self.descriptor.version
+        {
+            return self.abstain(AbstainReason::InvalidConfiguration);
+        }
+        let Some(mode) = params.get_enum("policy_mode") else {
+            return self.abstain(AbstainReason::InvalidConfiguration);
+        };
+        if mode == "certainty" {
+            return self.abstain(AbstainReason::PolicyCertaintyAbstention);
+        }
+        let Some(min_steps) = params.get_int("min_rising_steps") else {
+            return self.abstain(AbstainReason::InvalidConfiguration);
+        };
+        let Ok(min_steps_usize) = usize::try_from(min_steps) else {
+            return self.abstain(AbstainReason::InvalidConfiguration);
+        };
+        if min_steps_usize < 1 {
+            return self.abstain(AbstainReason::InvalidConfiguration);
+        }
+        self.evaluate_paper(observation, min_steps_usize)
     }
 }
 
@@ -1288,5 +1428,357 @@ impl StrategyCatalog {
 impl Default for StrategyCatalog {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn baseline_raw_params(policy_mode: &str) -> BTreeMap<String, ParamValue> {
+        let mut m = BTreeMap::new();
+        m.insert("tick_paise".to_string(), ParamValue::Int(5));
+        m.insert("min_rising_steps".to_string(), ParamValue::Int(2));
+        m.insert("fast_window".to_string(), ParamValue::Int(3));
+        m.insert("slow_window".to_string(), ParamValue::Int(10));
+        m.insert(
+            "policy_mode".to_string(),
+            ParamValue::Enum(policy_mode.to_string()),
+        );
+        m.insert("confidence_weight".to_string(), ParamValue::Float(0.5));
+        m
+    }
+
+    fn rising_quotes() -> Vec<Quote> {
+        vec![
+            Quote::new_validated(1_000, 950, 10_000, 10_010, 1_000, 100).expect("quote"),
+            Quote::new_validated(2_000, 1_950, 10_010, 10_020, 1_000, 100).expect("quote"),
+            Quote::new_validated(3_000, 2_950, 10_020, 10_030, 1_000, 100).expect("quote"),
+        ]
+    }
+
+    fn features(with_depth: bool) -> BTreeSet<String> {
+        let mut f = BTreeSet::new();
+        if with_depth {
+            f.insert("bid_ask_depth".to_string());
+        }
+        f
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn observation(
+        history: Vec<Quote>,
+        observed_at_ms: i64,
+        source_event_ms: i64,
+        fidelity: DataFidelity,
+        session_state: SessionState,
+        quality: DataQuality,
+        available: BTreeSet<String>,
+    ) -> StrategyObservation {
+        StrategyObservation::try_new(
+            "INFY",
+            source_event_ms,
+            observed_at_ms,
+            fidelity,
+            session_state,
+            quality,
+            history,
+            available,
+        )
+        .expect("valid observation")
+    }
+
+    fn clean_obs(history: Vec<Quote>) -> StrategyObservation {
+        observation(
+            history,
+            3_100,
+            3_000,
+            DataFidelity::L1,
+            SessionState::Continuous,
+            DataQuality::Clean,
+            features(true),
+        )
+    }
+
+    /// Oracle parity: the gated path and the pre-bound path must agree exactly,
+    /// including identical error variants.
+    fn parity(
+        strategy: &ThreeBidBaselineStrategy,
+        raw: &BTreeMap<String, ParamValue>,
+        obs: &StrategyObservation,
+    ) -> Result<StrategyDecision, StrategyError> {
+        let direct = evaluate_strategy(strategy, obs, raw);
+        let bound = strategy
+            .bind_params(raw)
+            .and_then(|params| evaluate_three_bid_bound(strategy, obs, params));
+        assert_eq!(
+            direct, bound,
+            "evaluate_strategy and evaluate_three_bid_bound diverged"
+        );
+        direct
+    }
+
+    fn forged_params(
+        id: &str,
+        version: SemVer,
+        policy_mode: Option<&str>,
+        min_rising_steps: Option<i64>,
+    ) -> ValidatedParams {
+        let mut values = BTreeMap::new();
+        values.insert("tick_paise".to_string(), ParamValue::Int(5));
+        values.insert("fast_window".to_string(), ParamValue::Int(3));
+        values.insert("slow_window".to_string(), ParamValue::Int(10));
+        if let Some(mode) = policy_mode {
+            values.insert(
+                "policy_mode".to_string(),
+                ParamValue::Enum(mode.to_string()),
+            );
+        }
+        if let Some(steps) = min_rising_steps {
+            values.insert("min_rising_steps".to_string(), ParamValue::Int(steps));
+        }
+        ValidatedParams {
+            strategy_id: id.to_string(),
+            strategy_version: version,
+            values,
+        }
+    }
+
+    #[test]
+    fn bound_params_are_copy_and_small() {
+        fn assert_copy<T: Copy>() {}
+        assert_copy::<BoundThreeBidParams>();
+        assert_copy::<ThreeBidPolicyMode>();
+        assert!(std::mem::size_of::<BoundThreeBidParams>() <= 32);
+    }
+
+    #[test]
+    fn bounded_evaluation_matches_evaluate_strategy_paper_long_and_flat() {
+        let strategy = ThreeBidBaselineStrategy::new();
+        let raw = baseline_raw_params("paper");
+
+        let long = parity(&strategy, &raw, &clean_obs(rising_quotes())).expect("evaluated");
+        let StrategyDecision::Intent(intent) = long else {
+            panic!("expected Long intent");
+        };
+        assert_eq!(intent.direction(), SignalDirection::Long);
+
+        let mut flat_quotes = rising_quotes();
+        flat_quotes[2] =
+            Quote::new_validated(3_000, 2_950, 10_020, 10_030, 100, 1_000).expect("quote");
+        let flat = parity(&strategy, &raw, &clean_obs(flat_quotes)).expect("evaluated");
+        let StrategyDecision::Intent(intent) = flat else {
+            panic!("expected Flat intent");
+        };
+        assert_eq!(intent.direction(), SignalDirection::Flat);
+    }
+
+    #[test]
+    fn bounded_evaluation_matches_evaluate_strategy_certainty() {
+        let strategy = ThreeBidBaselineStrategy::new();
+        let raw = baseline_raw_params("certainty");
+        let decision = parity(&strategy, &raw, &clean_obs(rising_quotes())).expect("evaluated");
+        assert_eq!(
+            decision.abstain_reason(),
+            Some(AbstainReason::PolicyCertaintyAbstention)
+        );
+        let bound = strategy.bind_params(&raw).expect("binds");
+        assert_eq!(bound.policy_mode(), ThreeBidPolicyMode::Certainty);
+        assert_eq!(bound.min_rising_steps(), 2);
+        assert_eq!(bound.strategy_version, strategy.descriptor().version);
+    }
+
+    #[test]
+    fn bounded_evaluation_matches_evaluate_strategy_stale_closed_warmup_feature() {
+        let strategy = ThreeBidBaselineStrategy::new();
+        let raw = baseline_raw_params("paper");
+
+        let stale = observation(
+            rising_quotes(),
+            3_100,
+            3_000,
+            DataFidelity::L1,
+            SessionState::Continuous,
+            DataQuality::Stale,
+            features(true),
+        );
+        assert_eq!(
+            parity(&strategy, &raw, &stale)
+                .expect("evaluated")
+                .abstain_reason(),
+            Some(AbstainReason::StaleObservation)
+        );
+
+        let closed = observation(
+            rising_quotes(),
+            3_100,
+            3_000,
+            DataFidelity::L1,
+            SessionState::Closed,
+            DataQuality::Clean,
+            features(true),
+        );
+        assert_eq!(
+            parity(&strategy, &raw, &closed)
+                .expect("evaluated")
+                .abstain_reason(),
+            Some(AbstainReason::SessionClosed)
+        );
+
+        let warmup = clean_obs(vec![
+            Quote::new_validated(1_000, 950, 10_000, 10_010, 1_000, 100).expect("quote"),
+            Quote::new_validated(2_000, 1_950, 10_010, 10_020, 1_000, 100).expect("quote"),
+        ]);
+        assert_eq!(
+            parity(&strategy, &raw, &warmup)
+                .expect("evaluated")
+                .abstain_reason(),
+            Some(AbstainReason::InsufficientWarmup)
+        );
+
+        let missing_feature = observation(
+            rising_quotes(),
+            3_100,
+            3_000,
+            DataFidelity::L1,
+            SessionState::Continuous,
+            DataQuality::Clean,
+            features(false),
+        );
+        assert_eq!(
+            parity(&strategy, &raw, &missing_feature)
+                .expect("evaluated")
+                .abstain_reason(),
+            Some(AbstainReason::MissingRequiredFeature)
+        );
+    }
+
+    #[test]
+    fn bounded_evaluation_matches_evaluate_strategy_future_leakage() {
+        let strategy = ThreeBidBaselineStrategy::new();
+        let raw = baseline_raw_params("paper");
+        let leaked = StrategyObservation {
+            instrument: "INFY".to_string(),
+            source_event_ms: 4_000,
+            observed_at_ms: 3_000,
+            fidelity: DataFidelity::L1,
+            session_state: SessionState::Continuous,
+            quality: DataQuality::Clean,
+            history: rising_quotes(),
+            available_features: features(true),
+        };
+        let expected = Err(StrategyError::FutureObservationLeakage {
+            event_ms: 4_000,
+            observed_at_ms: 3_000,
+        });
+        assert_eq!(evaluate_strategy(&strategy, &leaked, &raw), expected);
+        let bound = strategy.bind_params(&raw).expect("binds");
+        assert_eq!(
+            evaluate_three_bid_bound(&strategy, &leaked, bound),
+            expected
+        );
+    }
+
+    #[test]
+    fn invalid_raw_params_error_parity() {
+        let strategy = ThreeBidBaselineStrategy::new();
+        let obs = clean_obs(rising_quotes());
+
+        let mut missing_mode = baseline_raw_params("paper");
+        missing_mode.remove("policy_mode");
+        let direct = parity(&strategy, &missing_mode, &obs);
+        assert_eq!(
+            direct,
+            Err(StrategyError::MissingRequiredParameter(
+                "policy_mode".to_string()
+            ))
+        );
+
+        let mut out_of_range = baseline_raw_params("paper");
+        out_of_range.insert("tick_paise".to_string(), ParamValue::Int(99_999));
+        let direct = parity(&strategy, &out_of_range, &obs);
+        assert_eq!(
+            direct,
+            Err(StrategyError::ParameterOutOfRange {
+                name: "tick_paise".to_string()
+            })
+        );
+    }
+
+    #[test]
+    fn bound_params_reject_forged_or_mismatched_validated_params() {
+        let strategy = ThreeBidBaselineStrategy::new();
+        let desc = strategy.descriptor();
+
+        // Forged strategy id / version must be rejected, never silently re-bound.
+        let wrong_id = forged_params("tide.fake.strategy", desc.version, Some("paper"), Some(2));
+        assert!(matches!(
+            BoundThreeBidParams::bind(&strategy, &wrong_id),
+            Err(StrategyError::InvalidDescriptor(_))
+        ));
+        let wrong_version =
+            forged_params(&desc.id, SemVer::new(9, 9, 9), Some("paper"), Some(2));
+        assert!(matches!(
+            BoundThreeBidParams::bind(&strategy, &wrong_version),
+            Err(StrategyError::InvalidDescriptor(_))
+        ));
+
+        // Forged values that validate_params would never emit.
+        let bad_enum = forged_params(&desc.id, desc.version, Some("leveraged"), Some(2));
+        assert_eq!(
+            BoundThreeBidParams::bind(&strategy, &bad_enum),
+            Err(StrategyError::InvalidEnumValue {
+                name: "policy_mode".to_string(),
+                value: "leveraged".to_string(),
+            })
+        );
+        let missing_mode = forged_params(&desc.id, desc.version, None, Some(2));
+        assert_eq!(
+            BoundThreeBidParams::bind(&strategy, &missing_mode),
+            Err(StrategyError::MissingRequiredParameter(
+                "policy_mode".to_string()
+            ))
+        );
+        let missing_steps = forged_params(&desc.id, desc.version, Some("paper"), None);
+        assert_eq!(
+            BoundThreeBidParams::bind(&strategy, &missing_steps),
+            Err(StrategyError::MissingRequiredParameter(
+                "min_rising_steps".to_string()
+            ))
+        );
+        let zero_steps = forged_params(&desc.id, desc.version, Some("paper"), Some(0));
+        assert_eq!(
+            BoundThreeBidParams::bind(&strategy, &zero_steps),
+            Err(StrategyError::ParameterOutOfRange {
+                name: "min_rising_steps".to_string()
+            })
+        );
+        let negative_steps = forged_params(&desc.id, desc.version, Some("paper"), Some(-3));
+        assert_eq!(
+            BoundThreeBidParams::bind(&strategy, &negative_steps),
+            Err(StrategyError::ParameterOutOfRange {
+                name: "min_rising_steps".to_string()
+            })
+        );
+
+        // Genuine validated params bind and freeze the hot-path fields.
+        let valid = desc
+            .validate_params(&baseline_raw_params("paper"))
+            .expect("valid params");
+        let bound = BoundThreeBidParams::bind(&strategy, &valid).expect("binds");
+        assert_eq!(bound.policy_mode(), ThreeBidPolicyMode::Paper);
+        assert_eq!(bound.min_rising_steps(), 2);
+        assert_eq!(bound.strategy_version, desc.version);
+    }
+
+    #[test]
+    fn validate_params_still_validates_descriptor_first() {
+        let mut desc = CertaintyAbstainStrategy::new().descriptor().clone();
+        desc.simulation_only = false;
+        let raw: BTreeMap<String, ParamValue> = BTreeMap::new();
+        assert_eq!(
+            desc.validate_params(&raw),
+            Err(StrategyError::SimulationOnlyRequired)
+        );
     }
 }

@@ -43,7 +43,7 @@ fn run() -> Result<(), String> {
             continue;
         }
         let msg = Quote::parse(line)
-            .and_then(|q| lab.step(q))
+            .and_then(|q| lab.step_outcome(q))
             .map_err(|e| format!("row {rows}: {e}"))?;
         println!("{} {msg}", rows - 1);
     }
