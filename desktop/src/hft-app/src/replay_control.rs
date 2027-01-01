@@ -217,7 +217,7 @@ impl ControlService {
         registration: ReplayRegistration,
         still_authorized: &dyn Fn() -> bool,
     ) -> Result<(), AppError> {
-        self.check_not_blocked()?;
+        self.check_recovery_and_emergency()?;
         if self.session.status != SessionStatus::Idle
             || self.oms.orders_sorted().iter().any(|order| {
                 order.state.is_active() || order.state == OrderState::Unknown

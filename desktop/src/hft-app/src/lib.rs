@@ -1658,7 +1658,7 @@ impl ControlService {
         }
     }
 
-    fn check_not_blocked(&self) -> Result<(), AppError> {
+    fn check_recovery_and_emergency(&self) -> Result<(), AppError> {
         if self.oms.is_recovery_blocked() {
             return Err(AppError::Oms(oms::OmsError::RecoveryBlocked(
                 self.oms
@@ -1672,6 +1672,11 @@ impl ControlService {
         if self.oms.risk_engine().is_emergency_locked() {
             return Err(AppError::EmergencyLock);
         }
+        Ok(())
+    }
+
+    fn check_not_blocked(&self) -> Result<(), AppError> {
+        self.check_recovery_and_emergency()?;
         // RiskEngine compliance guard: risk-increasing operations are rejected
         // unless the simulation session is genuinely Running.
         if self.session.status != SessionStatus::Running {
@@ -4279,7 +4284,7 @@ mod tests {
         let dir = test_dir("qualification-status");
         let config = test_config(&dir);
         let now = current_timestamp_ms();
-        let svc = ControlService::open(config.clone()).unwrap();
+        let mut svc = ControlService::open(config.clone()).unwrap();
         let v = match svc
             .handle_command(ControlCommand::ReadQualificationStatus, now)
             .unwrap()
