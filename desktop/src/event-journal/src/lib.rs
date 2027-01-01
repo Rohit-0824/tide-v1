@@ -375,6 +375,7 @@ impl EventJournal {
             Some(SCHEMA_VERSION) => {}
             Some(v) => return Err(JournalError::BadSchema(v)),
         }
+        let migrated = current != Some(SCHEMA_VERSION);
         if current != Some(SCHEMA_VERSION) {
             conn.pragma_update(None, "foreign_keys", "OFF")?;
             let res: Result<()> = (|| {
@@ -486,9 +487,8 @@ impl EventJournal {
                 params![SCHEMA_VERSION],
             )?;
             tx.commit()?;
-            self.write_dirty = true;
-                Ok(())
-            })();
+            Ok(())
+        })();
             let restore = conn.pragma_update(None, "foreign_keys", "ON");
             res?;
             restore?;
@@ -504,7 +504,7 @@ impl EventJournal {
         if max_fill > 0 {
             CTR.fetch_max((max_fill as u64).saturating_add(1), Ordering::Relaxed);
         }
-        Ok(Self { conn, _owner: owner, write_dirty: false, last_checkpoint_at: None })
+        Ok(Self { conn, _owner: owner, write_dirty: migrated, last_checkpoint_at: None })
     }
 
     fn table_columns(conn: &Connection, table: &str) -> Result<HashSet<String>> {
@@ -1326,7 +1326,6 @@ impl EventJournal {
             return Err(JournalError::NotFound);
         }
         tx.commit()?;
-        self.write_dirty = true;
         Ok(())
     }
 
@@ -1807,7 +1806,7 @@ pub mod test_barrier {
             }
         }
         tx.commit()?;
-        self.write_dirty = true;
+        journal.write_dirty = true;
         // Optional post-commit barrier: the transaction is already durable, so
         // the parent can terminate this process before derived state is
         // synchronized and verify exactly-once recovery from the journal.
@@ -3578,7 +3577,6 @@ mod tests {
                 )?;
             }
             tx.commit()?;
-            self.write_dirty = true;
             Ok(())
         })();
         assert!(err.is_err(), "expected SQLITE_FULL under max_page_count cap");
