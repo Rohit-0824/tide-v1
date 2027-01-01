@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    V6-33 Native Windows acceptance procedure for Tide 0.1.0-rc1 (owner-executable).
+    V6-33 Native Windows acceptance preflight for Tide 0.1.0-rc1 (owner-executable).
 
 .DESCRIPTION
     Guides the owner through every native Windows acceptance gate on an
@@ -73,10 +73,16 @@ function Assert-PlainPath([string]$Path) {
 }
 
 try {
-    Write-Host "=== V6-33 Native Windows Acceptance (Tide 0.1.0-rc1) ===" -ForegroundColor Cyan
+    Write-Host "=== V6-33 Native Windows Acceptance Preflight ===" -ForegroundColor Cyan
     Write-Host "PackageRoot : $PackageRoot"
     Write-Host "WorkRoot    : $WorkRoot"
     Write-Host ""
+
+    Assert-PlainPath $PackageRoot
+    $payloadVersion = $null
+    $payloadRevision = $null
+    $payloadManifestSha256 = $null
+    $installerSha256 = $null
 
     # ---- N1: Authenticode signature -------------------------------------
     $installer = Join-Path $PackageRoot 'Install-Tide.ps1'
@@ -85,17 +91,26 @@ try {
     }
     else {
         Assert-PlainPath $installer
+        $installerSha256 = Get-Sha256 $installer
         $sig = Get-AuthenticodeSignature -LiteralPath $installer
+        $companion = foreach ($name in @('desktop-ui.exe', 'hft-app.exe')) {
+            $path = Join-Path $PackageRoot $name
+            $status = if (Test-Path -LiteralPath $path -PathType Leaf) {
+                [string](Get-AuthenticodeSignature -LiteralPath $path).Status
+            } else { 'Missing' }
+            "$name=$status"
+        }
         if ($sig.Status -eq 'Valid') {
-            Add-Result 'N1_AUTHENTICODE_SIGNATURE' 'PASSED' "Valid signature on Install-Tide.ps1 (subject=$($sig.SignerCertificate.Subject))"
+            Add-Result 'N1_AUTHENTICODE_SIGNATURE' 'PASSED' "Valid signature on Install-Tide.ps1 (subject=$($sig.SignerCertificate.Subject), sha256=$installerSha256; companions $($companion -join ', '))" 'Owner must confirm the companion binaries are covered by the approved signing plan.'
         }
         else {
-            Add-Result 'N1_AUTHENTICODE_SIGNATURE' 'BLOCKED' "Signature status=$($sig.Status)" 'Owner Authenticode signing is a mandatory pre-condition; unsigned candidates cannot be accepted.'
+            Add-Result 'N1_AUTHENTICODE_SIGNATURE' 'BLOCKED' "Signature status=$($sig.Status); companions $($companion -join ', ')" 'Owner Authenticode signing is a mandatory pre-condition; unsigned candidates cannot be accepted.'
         }
     }
 
     # ---- N2: Clean-machine install --------------------------------------
-    # Owner-attested gate: script verifies payload manifest hashes only; the
+    # Owner-attested gate: script verifies payload manifest hashes and that the
+    # manifest is bound to the installer's $ExpectedManifestSha256 literal; the
     # actual clean-machine install is performed manually by the owner and
     # attested separately. N2 stays PENDING until owner attestation.
     $manifest = Join-Path $PackageRoot 'payload-manifest.json'
@@ -106,7 +121,16 @@ try {
     else {
         $m = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
         $expected = @('desktop-ui.exe', 'hft-app.exe', 'Cargo.lock', 'operator-guide.md', 'test-log.txt')
-        $ok = $true
+        $ok = @($m.files).Count -eq $expected.Count
+        $manifestDigest = Get-Sha256 $manifest
+        if ($installerSha256) {
+            $installerSource = Get-Content -LiteralPath $installer -Raw
+            $binding = [regex]::Match($installerSource, '(?m)^\s*\$ExpectedManifestSha256\s*=\s*''([0-9a-fA-F]{64})''\s*$')
+            $ok = $ok -and $binding.Success -and $binding.Groups[1].Value.ToLowerInvariant() -ceq $manifestDigest
+        }
+        else {
+            $ok = $false
+        }
         foreach ($name in $expected) {
             $entry = @($m.files | Where-Object { $_.name -ceq $name })
             if ($entry.Count -ne 1) { $ok = $false; break }
@@ -116,11 +140,16 @@ try {
                 $ok = $false; break
             }
         }
-        if ($ok -and $m.schema -eq 1 -and $m.classification -ceq 'SIMULATION_ONLY') {
-            Add-Result 'N2_CLEAN_MACHINE_INSTALL' 'PENDING' "Manifest verified: $($m.files.Count) files, SHA-256 OK, classification=SIMULATION_ONLY, version=$($m.version)" 'Owner must still perform the actual clean-machine install per operator-guide.md §1 and attest N2.'
+        if ($ok -and $m.schema -eq 1 -and $m.classification -ceq 'SIMULATION_ONLY' -and
+            $m.version -is [string] -and $m.version -cmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$' -and
+            $m.revision -is [string] -and $m.revision -cmatch '^[0-9a-f]{7,40}$') {
+            $payloadVersion = $m.version
+            $payloadRevision = $m.revision
+            $payloadManifestSha256 = $manifestDigest
+            Add-Result 'N2_CLEAN_MACHINE_INSTALL' 'PENDING' "Manifest verified: $($m.files.Count) files, SHA-256 OK, installer-bound, classification=SIMULATION_ONLY, version=$($m.version)" 'Owner must still perform the actual clean-machine install per operator-guide.md §1 and attest N2.'
         }
         else {
-            Add-Result 'N2_CLEAN_MACHINE_INSTALL' 'BLOCKED' 'Manifest verification failed' 'Payload is incomplete or tampered; do not install.'
+            Add-Result 'N2_CLEAN_MACHINE_INSTALL' 'BLOCKED' 'Manifest verification failed' 'Payload is incomplete or tampered, or the manifest is not bound to the installer; do not install.'
         }
     }
 
@@ -152,10 +181,15 @@ try {
     Add-Result 'N6_UPGRADE_ROLLBACK' 'PENDING' 'Owner: -StageOnly upgrade with verified backup; rollback restores previous version.' 'Attest in report.'
 
     # ---- N7: No live trading / broker route --------------------------------
+    # The candidate CLI is only exercised after payload integrity (N2 binding)
+    # has been verified, so an unverified payload is never executed.
     $cliExe = Join-Path $PackageRoot 'hft-app.exe'
     Assert-PlainPath $cliExe
     if (-not (Test-Path -LiteralPath $cliExe -PathType Leaf)) {
         Add-Result 'N7_NO_LIVE_TRADING_ROUTE' 'BLOCKED' "hft-app.exe not found at $cliExe"
+    }
+    elseif ($null -eq $payloadManifestSha256) {
+        Add-Result 'N7_NO_LIVE_TRADING_ROUTE' 'BLOCKED' 'Payload integrity must be verified before exercising the CLI for the live-trading route check.'
     }
     else {
         $liveTradingEnabled = $null
@@ -168,7 +202,7 @@ try {
             }
         } catch { $liveTradingEnabled = $null }
         if ($liveTradingEnabled -eq $false) {
-            Add-Result 'N7_NO_LIVE_TRADING_ROUTE' 'PASSED' "hft-app.exe validate-config --json reports live_trading_enabled=false; source invariant confirmed (live_trading_enabled=true only in negative rejection tests)." 'Owner must confirm no broker/order-route binary is bundled.'
+            Add-Result 'N7_NO_LIVE_TRADING_ROUTE' 'PASSED' "hft-app.exe validate-config --json reports live_trading_enabled=false; payload manifest SHA-256 verified." 'Owner must confirm no broker/order-route binary is bundled.'
         }
         elseif ($liveTradingEnabled -eq $true) {
             Add-Result 'N7_NO_LIVE_TRADING_ROUTE' 'BLOCKED' 'hft-app.exe validate-config --json reports live_trading_enabled=true' 'Candidate must not enable live trading; reject and rebuild.'
@@ -179,28 +213,39 @@ try {
     }
 
     # ---- Write report ----------------------------------------------------
-    $reportDir = Split-Path -Parent $ReportPath
-    if ($reportDir -and -not (Test-Path -LiteralPath $reportDir)) {
-        New-Item -ItemType Directory -Path $reportDir -Force | Out-Null
-    }
     # Resolve relative ReportPath against $PWD (script location), not process CWD.
     $resolvedReportPath = if ([System.IO.Path]::IsPathRooted($ReportPath)) {
-        $ReportPath
+        [System.IO.Path]::GetFullPath($ReportPath)
     } else {
-        Join-Path (Get-Location).Path $ReportPath
+        [System.IO.Path]::GetFullPath((Join-Path (Get-Location).Path $ReportPath))
     }
     Assert-PlainPath $resolvedReportPath
+    $reportDir = Split-Path -Parent $resolvedReportPath
+    if (-not (Test-Path -LiteralPath $reportDir -PathType Container)) {
+        New-Item -ItemType Directory -Path $reportDir -Force | Out-Null
+    }
+    $releaseVersion = if ($payloadVersion) { $payloadVersion } else { '0.1.0-rc1' }
     $report = [pscustomobject]@{
         mission = 'V6-33'
-        release_version = '0.1.0-rc1'
+        release_version = $releaseVersion
+        revision = $payloadRevision
+        payload_manifest_sha256 = $payloadManifestSha256
+        installer_sha256 = $installerSha256
         package_root = (Resolve-Path -LiteralPath $PackageRoot).Path
         work_root = $WorkRoot
         classification = 'SIMULATION_ONLY'
         blocked = $script:Blocked
-        results = @($script:Results)
+        results = $script:Results.ToArray()
     }
+    # CreateNew: acceptance evidence must never silently overwrite a prior report.
     $utf8 = [Text.UTF8Encoding]::new($false)
-    [IO.File]::WriteAllText($resolvedReportPath, ($report | ConvertTo-Json -Depth 5), $utf8)
+    $reportFile = [IO.File]::Open($resolvedReportPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+    try {
+        $reportBytes = $utf8.GetBytes(($report | ConvertTo-Json -Depth 5))
+        $reportFile.Write($reportBytes, 0, $reportBytes.Length)
+    } finally {
+        $reportFile.Dispose()
+    }
 
     Write-Host ""
     Write-Host "=== Summary ===" -ForegroundColor Cyan
@@ -211,13 +256,13 @@ try {
     }
     $pending = @($script:Results | Where-Object { $_.status -eq 'PENDING' })
     if ($pending.Count -gt 0) {
-        Write-Host "RESULT: PARTIAL - $pending.Count owner-attested gate(s) still PENDING; issue VERIFIED only after all PASSED." -ForegroundColor Yellow
+        Write-Host "RESULT: PARTIAL - $($pending.Count) owner-attested gate(s) still PENDING; issue VERIFIED only after all PASSED." -ForegroundColor Yellow
         exit 2
     }
     Write-Host "RESULT: ALL GATES PASSED (owner-attested)." -ForegroundColor Green
     exit 0
 }
 catch {
-    Write-Error "V6-33 acceptance failed: $($_.Exception.Message)"
+    Write-Error "V6-33 acceptance failed: $($_.Exception.Message)" -ErrorAction Continue
     exit 3
 }
