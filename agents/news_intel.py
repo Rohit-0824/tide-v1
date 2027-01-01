@@ -257,12 +257,14 @@ class BiTemporalNewsStore:
             # Malformed-line IDs are for auditing only. Allocate their display
             # IDs after known filing IDs so markers never claim a filing ID.
             used_ids = set(self._records)
+            next_suffix: dict[str, int] = {}
             for marker in self._jsonl_quarantine:
                 record_id = marker.record_id
-                collision = 0
+                suffix = next_suffix.get(marker.record_id, 1)
                 while record_id in used_ids:
-                    collision += 1
-                    record_id = f"{marker.record_id}-{collision}"
+                    record_id = f"{marker.record_id}-{suffix}"
+                    suffix += 1
+                next_suffix[marker.record_id] = suffix
                 used_ids.add(record_id)
                 yield marker if record_id == marker.record_id else replace(marker, record_id=record_id)
 
