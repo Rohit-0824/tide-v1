@@ -4279,7 +4279,7 @@ mod tests {
         let dir = test_dir("qualification-status");
         let config = test_config(&dir);
         let now = current_timestamp_ms();
-        let svc = ControlService::open(config.clone()).unwrap();
+        let mut svc = ControlService::open(config.clone()).unwrap();
         let v = match svc
             .handle_command(ControlCommand::ReadQualificationStatus, now)
             .unwrap()

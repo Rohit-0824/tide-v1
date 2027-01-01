@@ -164,13 +164,13 @@ try {
             $configOut = & $cliExe validate-config --json 2>&1
             if ($LASTEXITCODE -eq 0) {
                 $cfg = $configOut | ConvertFrom-Json
-                $liveTradingEnabled = $cfg.live_trading_enabled
+                $liveTradingEnabled = $cfg.risk.live_trading_enabled
             }
         } catch { $liveTradingEnabled = $null }
-        if ($liveTradingEnabled -eq $false) {
+        if ($liveTradingEnabled -is [bool] -and -not $liveTradingEnabled) {
             Add-Result 'N7_NO_LIVE_TRADING_ROUTE' 'PASSED' "hft-app.exe validate-config --json reports live_trading_enabled=false; source invariant confirmed (live_trading_enabled=true only in negative rejection tests)." 'Owner must confirm no broker/order-route binary is bundled.'
         }
-        elseif ($liveTradingEnabled -eq $true) {
+        elseif ($liveTradingEnabled -is [bool] -and $liveTradingEnabled) {
             Add-Result 'N7_NO_LIVE_TRADING_ROUTE' 'BLOCKED' 'hft-app.exe validate-config --json reports live_trading_enabled=true' 'Candidate must not enable live trading; reject and rebuild.'
         }
         else {
@@ -197,7 +197,7 @@ try {
         work_root = $WorkRoot
         classification = 'SIMULATION_ONLY'
         blocked = $script:Blocked
-        results = @($script:Results)
+        results = $script:Results.ToArray()
     }
     $utf8 = [Text.UTF8Encoding]::new($false)
     [IO.File]::WriteAllText($resolvedReportPath, ($report | ConvertTo-Json -Depth 5), $utf8)
@@ -218,6 +218,6 @@ try {
     exit 0
 }
 catch {
-    Write-Error "V6-33 acceptance failed: $($_.Exception.Message)"
+    Write-Error "V6-33 acceptance failed: $($_.Exception.Message)" -ErrorAction Continue
     exit 3
 }
