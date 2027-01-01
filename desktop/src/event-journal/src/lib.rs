@@ -4275,6 +4275,49 @@ mod tests {
     }
 
     #[test]
+    fn keyset_cursor_bounds_and_non_contiguous_resume_prevent_duplicates() {
+        let p = tmpdb();
+        let mut j = EventJournal::open(&p).unwrap();
+        seed_paged_orders(&mut j, 5);
+
+        // A cursor equal to the newest id resumes strictly below it (`id <`).
+        assert_eq!(
+            page_ids(&j.load_orders_page(Some(5), 2).unwrap()),
+            vec![4, 3],
+            "a cursor at the newest id resumes strictly below it"
+        );
+        // A stale cursor above the maximum id is a valid bound that yields the
+        // newest page, matching an unbounded first page.
+        assert_eq!(
+            page_ids(&j.load_orders_page(Some(100), 2).unwrap()),
+            vec![5, 4],
+            "a cursor above the maximum id returns the newest page"
+        );
+
+        // Non-contiguous keyset resumes must not gap or re-emit a seen row.
+        let first = page_ids(&j.load_orders_page(None, 2).unwrap());
+        let second = page_ids(&j.load_orders_page(Some(4), 2).unwrap());
+        let third = page_ids(&j.load_orders_page(Some(2), 2).unwrap());
+        let mut all = first.clone();
+        all.extend(second.iter());
+        all.extend(third.iter());
+        assert_eq!(
+            all,
+            vec![5, 4, 3, 2, 1],
+            "resumed keyset pages cover the full order without gaps"
+        );
+        let mut deduped = all.clone();
+        deduped.sort_unstable();
+        deduped.dedup();
+        assert_eq!(
+            deduped.len(),
+            all.len(),
+            "no duplicate ids may appear across resumed pages"
+        );
+        cleanup(&p);
+    }
+
+    #[test]
     fn keyset_decode_fails_closed_on_tampered_fee_metadata() {
         let p = tmpdb();
         let mut j = EventJournal::open(&p).unwrap();
@@ -4290,8 +4333,21 @@ mod tests {
             .query_row("PRAGMA ignore_check_constraints", [], |r| r.get(0))
             .unwrap_or(0);
         if relaxed != 1 {
-            // The engine will not relax the CHECK, so the corrupt state is
-            // unreachable and the invariant is already enforced at write time.
+            // This SQLite build will not relax the CHECK, so the corrupt state
+            // is unreachable via writes. Prove the write-time CHECK rejects the
+            // same row rather than passing vacuously.
+            let rejected = j
+                .conn
+                .execute(
+                    "INSERT INTO orders (id, session_id, symbol, qty, price, status, classification, side, idempotency_key, filled_qty, reserved_amount, created_at_ns, updated_at_ns, reduce_only, fee_policy, bound_fee_model_json) \
+                     VALUES (1, 1, 'TCS', 10, 100, 'New', 'SIMULATION_ONLY', 'Buy', NULL, 0, 0, 0, 0, 0, 2, NULL)",
+                    [],
+                )
+                .is_err();
+            assert!(
+                rejected,
+                "write-time fee CHECK must reject a code-2 policy without a bound model"
+            );
             cleanup(&p);
             return;
         }
