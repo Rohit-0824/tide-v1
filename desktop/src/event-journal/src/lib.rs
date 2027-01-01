@@ -3307,7 +3307,6 @@ mod tests {
         assert_eq!(backups.len(), 1, "expected exactly one pre-v8-to-v9 backup");
         assert_backup_version_and_integrity(&backups[0], 8);
 
-        drop(j);
         let j = EventJournal::open(&p).unwrap();
         assert_eq!(
             j.conn
