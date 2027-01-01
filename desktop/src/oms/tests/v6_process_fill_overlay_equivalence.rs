@@ -307,9 +307,8 @@ impl RefLedger {
     }
 
     fn cost_basis(&self, symbol: &str) -> Option<i64> {
-        if !self.lots.contains_key(symbol) {
-            return None;
-        }
+        // Mirrors production `cost_basis_in`: an absent or flat symbol sums to 0
+        // and yields `Some(0)`, not `None`.
         let total: i128 = self
             .lots
             .get(symbol)
@@ -2636,7 +2635,8 @@ fn legacy_desktop_oracle_through_fill_overlay_path() {
     assert_eq!(oms.ledger().cumulative_fees, Money(400));
     assert_eq!(oms.ledger().realized_pnl, Money(600));
     assert_eq!(oms.ledger().held_quantity("RELIANCE"), Qty(0));
-    assert_eq!(oms.ledger().cost_basis("RELIANCE"), None);
+    // Production `cost_basis` returns `Some(Money(0))` for a flat symbol.
+    assert_eq!(oms.ledger().cost_basis("RELIANCE"), Some(Money(0)));
     assert!(oms.ledger().position("RELIANCE").is_none());
     assert!(oms.ledger().lots_for("RELIANCE").is_empty());
     assert_eq!(oms.ledger().next_lot_sequence(), 3);
