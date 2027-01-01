@@ -4312,8 +4312,8 @@ mod tests {
             "code-2 policy without a bound model must fail closed"
         );
         assert!(
-            j.load_orders_page(Some(1), 10).is_err(),
-            "cursor pages must fail closed on the same tampered row"
+            j.load_orders_page(Some(2), 10).is_err(),
+            "cursor pages that include the tampered row must also fail closed"
         );
         cleanup(&p);
     }
