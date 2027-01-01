@@ -114,7 +114,7 @@ source verification. `V6-33` remains `NOT_RUN`.
 6. **N6 — Upgrade & rollback:** `.\Install-Tide.ps1 -StageOnly`, verify SQLite backup/restore integrity, then roll back to the previous version directory; never point an older binary at a newer incompatible schema.
 7. **N7 — No live trading / broker route:** Confirm no broker/order-route binary is bundled and `live_trading_enabled` is `false` in every exercised path.
 
-Run `scripts/Test-TideNativeAcceptance.ps1 -PackageRoot <candidate>` to record N1/N2/N3/N7 automatically; N4/N5/N6 remain owner-attested.
+Run `scripts/Test-TideNativeAcceptance.ps1 -PackageRoot <candidate> -ConfigPath <synthetic-config.json>` to record the automated preflight. N2–N6 and the N7 package inventory still require owner verification.
 
 ---
 
@@ -150,7 +150,7 @@ Run `scripts/Test-TideNativeAcceptance.ps1 -PackageRoot <candidate>` to record N
 ## 8. Handoff Checklist (owner)
 
 - [ ] Sign installer and binaries with trusted Authenticode certificate (N1).
-- [ ] Run `scripts/Test-TideNativeAcceptance.ps1 -PackageRoot <candidate>` (N1/N2/N3/N7 auto).
+- [ ] Run `scripts/Test-TideNativeAcceptance.ps1 -PackageRoot <candidate> -ConfigPath <synthetic-config.json>` to record the preflight.
 - [ ] Attest N4 (replay determinism), N5 (`Win+L`), N6 (upgrade/rollback) on a clean machine.
 - [ ] Update `EXECUTION_STATE.json` and `reports/master/EXECUTION_STATE.json` together with new HEAD SHA and evidence paths.
 - [ ] Only then set this report verdict to `VERIFIED` with zero blockers.
