@@ -2906,4 +2906,40 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn pt15_pnl_parity_from_control_service_ledger() {
+        use hft_app::{AppConfig, ControlCommand, ControlResponse, ControlService};
+        let dir = std::env::temp_dir().join(format!("tide-pt15-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let _ = std::fs::create_dir_all(&dir);
+        let cfg = AppConfig {
+            data_dir: dir.display().to_string(),
+            journal_path: dir.join("pt15.sqlite").display().to_string(),
+            emergency_lock_path: dir.join("pt15.lock").display().to_string(),
+            demo_capital: core_types::Money(100_000_000),
+            ..AppConfig::default()
+        };
+        let mut svc = ControlService::open(cfg).expect("open");
+        svc.handle_command(ControlCommand::StartSimulation, 1_000).expect("start");
+        let resp = svc.handle_command(ControlCommand::RunDemoScenario, 2_000).expect("demo");
+        assert!(matches!(resp, ControlResponse::DemoScenario(_)));
+        let snap = svc.account_snapshot(2_000);
+        let text = collect_last_frame_ui_text(|ui| {
+            render_pnl_waterfall(ui, &crate::theme::DARK_TOKENS, &snap, None);
+        });
+        let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        for (label, expected) in [
+            ("Starting Capital", crate::format::format_money_inr(core_types::Money(100_000_000))),
+            ("Gross P&L (hypothetical)", crate::format::format_pnl_inr(core_types::Money(0))),
+            ("Realized P&L (hypothetical)", crate::format::format_pnl_inr(core_types::Money(0))),
+            ("Unrealized P&L (hypothetical)", crate::format::format_pnl_inr(core_types::Money(-2_000))),
+            ("Cumulative Fees", crate::format::format_money_inr(core_types::Money(2_000))),
+            ("Net P&L (hypothetical)", crate::format::format_pnl_inr(core_types::Money(-2_000))),
+        ] {
+            let pos = lines.iter().position(|&l| l == label).unwrap_or_else(|| panic!("missing {label}"));
+            assert_eq!(lines.get(pos + 1).copied(), Some(expected.as_str()), "mismatch {label}");
+        }
+        drop(svc);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
