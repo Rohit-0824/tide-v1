@@ -7,7 +7,7 @@ on:
       packages:
         description: 'Allowlisted packages (space separated): core-types event-journal risk-engine oms simulator market-data hft-app desktop-ui session-lock lab'
         required: true
-        default: 'oms'
+        default: 'oms desktop-ui hft-app'
         type: string
       target_kind:
         description: 'Cargo test target kind'
