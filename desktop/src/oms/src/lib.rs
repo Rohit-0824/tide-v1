@@ -10,7 +10,10 @@ use event_journal::{
     LedgerEntry, LotRecord, MatcherCohortRecord, OrderRecord, OrderStateUpdate,
     PersistentEventIdentity, RiskStateRecord, SessionRecord,
 };
-use ledger::{LedgerAccount, LedgerError, PositionSnapshot, PositionValuationState, ValuedFinancialSummary};
+use ledger::{
+    LedgerAccount, LedgerBalanceView, LedgerError, LedgerOverlay, PositionSnapshot,
+    PositionValuationState, ValuedFinancialSummary,
+};
 #[cfg(test)]
 use ledger::{FinancialSummary, MarkSnapshot};
 use risk_engine::{
@@ -1326,12 +1329,16 @@ impl OrderManager {
         Ok(())
     }
 
-    fn account_snapshot(&self, reserved_total: Money, ledger: &LedgerAccount) -> AccountSnapshot {
+    fn account_snapshot<V: LedgerBalanceView>(
+        &self,
+        reserved_total: Money,
+        ledger: &V,
+    ) -> AccountSnapshot {
         AccountSnapshot {
             account_id: self.account_id,
-            cash_balance: ledger.cash_balance.0,
-            realized_pnl: ledger.realized_pnl.0,
-            cumulative_fees: ledger.cumulative_fees.0,
+            cash_balance: ledger.cash_balance().0,
+            realized_pnl: ledger.realized_pnl().0,
+            cumulative_fees: ledger.cumulative_fees().0,
             reserved_funds: reserved_total.0,
         }
     }
@@ -1520,7 +1527,7 @@ impl OrderManager {
             risk: RiskStateRecord,
         }
 
-        let mut preview_ledger = self.ledger.clone();
+        let mut overlay = LedgerOverlay::new(&self.ledger);
         let mut preview_reserved = self.total_reserved;
         let mut preview_orders = self.orders.clone();
         let st = self.risk_engine.get_session_state();
@@ -1561,8 +1568,16 @@ impl OrderManager {
             };
             let (fee_progress, components) = ord.preview_fee(prior, prop.price, delta)?;
             let fee = components.total().ok_or(OmsError::Overflow)?;
-            let effects = preview_ledger
-                .apply_charged_fill(fill_id.0, input.symbol, side, delta, prop.price, fee)
+            let effects = overlay
+                .stage_charged_fill(
+                    &self.ledger,
+                    fill_id.0,
+                    input.symbol,
+                    side,
+                    delta,
+                    prop.price,
+                    fee,
+                )
                 .map_err(|e| match e {
                     LedgerError::InsufficientHoldings {
                         symbol: s,
@@ -1581,15 +1596,15 @@ impl OrderManager {
             preview_reserved = preview_reserved
                 .checked_sub(release)
                 .ok_or(OmsError::Overflow)?;
-            if preview_ledger.cash_balance < preview_reserved {
+            if overlay.cash_balance() < preview_reserved {
                 return Err(OmsError::InsufficientAvailableFunds(
                     prop.order_id,
                     preview_reserved,
-                    preview_ledger.cash_balance,
+                    overlay.cash_balance(),
                 ));
             }
 
-            let snap = self.account_snapshot(preview_reserved, &preview_ledger);
+            let snap = self.account_snapshot(preview_reserved, &overlay);
             let upd = OrderStateUpdate {
                 order_id: prop.order_id,
                 status: new_state.as_str().to_string(),
@@ -1622,8 +1637,8 @@ impl OrderManager {
                     "SellFill".to_string()
                 },
             };
-            let lots: Vec<LotRecord> = preview_ledger
-                .lots_for(input.symbol)
+            let lots: Vec<LotRecord> = overlay
+                .lots_for(&self.ledger, input.symbol)
                 .iter()
                 .map(|l| LotRecord {
                     fill_id: l.fill_id,
@@ -1649,7 +1664,11 @@ impl OrderManager {
             running_fees = running_fees
                 .checked_add(effects.fee)
                 .ok_or(OmsError::Overflow)?;
-            let next_cost_peak = Self::projected_cost_peak(&preview_ledger, running_cost_peak)?;
+            let next_cost_peak = Self::projected_cost_peak_from(
+                overlay.cash_balance(),
+                overlay.positions(&self.ledger),
+                running_cost_peak,
+            )?;
             running_cost_peak = Money(next_cost_peak);
 
             let risk_rec = RiskStateRecord {
@@ -1678,8 +1697,8 @@ impl OrderManager {
                 fee: effects.fee,
                 cash_delta: effects.cash_delta,
                 realized_pnl_delta: effects.realized_pnl_delta,
-                risk_position: preview_ledger
-                    .position(input.symbol)
+                risk_position: overlay
+                    .position(&self.ledger, input.symbol)
                     .map(|position| risk_position_from_snapshot(&position)),
                 fill: fill_rec,
                 ledger: ledger_rec,
@@ -1728,7 +1747,7 @@ impl OrderManager {
             });
         }
 
-        self.ledger = preview_ledger;
+        overlay.commit_overlay(&mut self.ledger);
         self.total_reserved = preview_reserved;
         self.orders = preview_orders;
         self.max_matcher_run_id = self.max_matcher_run_id.max(input.run_id);
@@ -2979,9 +2998,21 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
     }
 
     fn projected_cost_peak(ledger: &LedgerAccount, previous_peak: Money) -> Result<i64, OmsError> {
-        let equity = ledger.positions().iter().try_fold(i128::from(ledger.cash_balance.0), |total, pos| {
-            total.checked_add(i128::from(pos.cost_basis.0))
-        }).and_then(money_from_i128).ok_or(OmsError::Overflow)?;
+        Self::projected_cost_peak_from(ledger.cash_balance, ledger.positions(), previous_peak)
+    }
+
+    fn projected_cost_peak_from(
+        cash_balance: Money,
+        positions: Vec<PositionSnapshot>,
+        previous_peak: Money,
+    ) -> Result<i64, OmsError> {
+        let equity = positions
+            .iter()
+            .try_fold(i128::from(cash_balance.0), |total, pos| {
+                total.checked_add(i128::from(pos.cost_basis.0))
+            })
+            .and_then(money_from_i128)
+            .ok_or(OmsError::Overflow)?;
         Ok(previous_peak.max(equity).0)
     }
 

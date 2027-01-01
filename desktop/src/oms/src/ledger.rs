@@ -147,6 +147,33 @@ pub struct ValuedFinancialSummary {
     pub complete: bool,
 }
 
+/// Read-only balance view shared by `LedgerAccount` and `LedgerOverlay` so
+/// staged account snapshots report identical integer-paise fields.
+pub(crate) trait LedgerBalanceView {
+    fn cash_balance(&self) -> Money;
+    fn realized_pnl(&self) -> Money;
+    fn cumulative_fees(&self) -> Money;
+}
+
+impl LedgerBalanceView for LedgerAccount {
+    fn cash_balance(&self) -> Money {
+        self.cash_balance
+    }
+
+    fn realized_pnl(&self) -> Money {
+        self.realized_pnl
+    }
+
+    fn cumulative_fees(&self) -> Money {
+        self.cumulative_fees
+    }
+}
+
+/// Copy-on-touch overlay over an immutable base `LedgerAccount`. Staged
+/// charged fills mutate only this overlay (a symbol's lot queue is cloned from
+/// the base on first touch) using the same shared arithmetic as
+/// `LedgerAccount::apply_fill`. `commit_overlay` applies the staged delta to
+/// the base ledger exactly once.
 #[derive(Clone, Debug)]
 pub(crate) struct LedgerOverlay {
     pub lots: HashMap<String, VecDeque<Lot>>,
@@ -170,45 +197,130 @@ impl LedgerOverlay {
             touched: HashSet::new(),
         }
     }
-    pub fn touched_lots(&mut self, account: &LedgerAccount, symbol: &str) {
-        if !self.lots.contains_key(symbol) {
-            self.lots.insert(symbol.to_string(), account.lots.get(symbol).cloned().unwrap_or_default());
-            self.touched.insert(symbol.to_string());
+
+    fn touch(&mut self, account: &LedgerAccount, symbol: &str) {
+        if self.touched.insert(symbol.to_string()) {
+            let queue = account.lots.get(symbol).cloned().unwrap_or_default();
+            self.lots.insert(symbol.to_string(), queue);
         }
     }
-    pub fn stage_charged_fill(&mut self, account: &mut LedgerAccount, fill_id: u64, symbol: &str, qty: Qty, price: Price, fee: Money) -> LedgerResult<FillEffects> {
-        self.touched_lots(account, symbol);
-        // share core arithmetic by delegating to a cloned account? Use direct
-        // For simplicity, apply to overlay lots and scalars via same math as apply_buy/apply_sell is side-aware.
-        // We'll implement buy path only here as charged fill assumes buy side in staging context.
-        let gross = money_from_i128(price.0 as i128 * qty.0 as i128).ok_or(LedgerError::Overflow)?;
-        let total_cost = gross.checked_add(fee).ok_or(LedgerError::Overflow)?;
-        if qty.0 == 0 {
-            self.staged_fill_ids.insert(fill_id);
-            return Ok(FillEffects { side: Side::Buy, qty, price, gross, fee, cash_delta: Money::ZERO, realized_pnl_delta: Money::ZERO, cost_basis_removed: Money::ZERO });
+
+    /// Stage one charged fill with exactly the validation, fee, lot, cash,
+    /// realized P&L and overflow semantics of
+    /// `LedgerAccount::apply_charged_fill` for both buys and sells. The base
+    /// account is never mutated.
+    pub fn stage_charged_fill(
+        &mut self,
+        account: &LedgerAccount,
+        fill_id: u64,
+        symbol: &str,
+        side: Side,
+        qty: Qty,
+        price: Price,
+        fee: Money,
+    ) -> LedgerResult<FillEffects> {
+        if qty.0 <= 0
+            || price.0 <= 0
+            || fee.0 < 0
+            || account.applied_fill_ids.contains(&fill_id)
+            || self.staged_fill_ids.contains(&fill_id)
+        {
+            return Err(LedgerError::Overflow);
         }
-        // cash
-        self.cash_balance = self.cash_balance.checked_sub(total_cost).ok_or(LedgerError::InsufficientAvailableFunds { required: total_cost, available: self.cash_balance })?;
-        self.realized_pnl = self.realized_pnl; // no change on buy
-        self.cumulative_fees = self.cumulative_fees.checked_add(fee).ok_or(LedgerError::Overflow)?;
-        let q = self.lots.get_mut(symbol).unwrap();
-        let seq = self.next_lot_sequence;
-        self.next_lot_sequence = self.next_lot_sequence.checked_add(1).ok_or(LedgerError::Overflow)?;
-        q.push_back(Lot { fill_id, sequence: seq, quantity: qty, unit_cost: price, extra_cost_qty: Qty(fee.0) });
+        self.touch(account, symbol);
+        let effects = match side {
+            Side::Buy => apply_buy_state(
+                &mut self.lots,
+                &mut self.next_lot_sequence,
+                &mut self.cash_balance,
+                &mut self.cumulative_fees,
+                fill_id,
+                symbol,
+                qty,
+                price,
+                fee,
+            )?,
+            Side::Sell => apply_sell_state(
+                &mut self.lots,
+                &mut self.cash_balance,
+                &mut self.realized_pnl,
+                &mut self.cumulative_fees,
+                symbol,
+                qty,
+                price,
+                fee,
+            )?,
+        };
         self.staged_fill_ids.insert(fill_id);
-        Ok(FillEffects { side: Side::Buy, qty, price, gross, fee, cash_delta: total_cost, realized_pnl_delta: Money::ZERO, cost_basis_removed: Money::ZERO })
+        Ok(effects)
     }
+
+    pub fn lots_for(&self, account: &LedgerAccount, symbol: &str) -> Vec<Lot> {
+        if self.touched.contains(symbol) {
+            self.lots
+                .get(symbol)
+                .map(|queue| queue.iter().cloned().collect())
+                .unwrap_or_default()
+        } else {
+            account.lots_for(symbol)
+        }
+    }
+
+    pub fn position(&self, account: &LedgerAccount, symbol: &str) -> Option<PositionSnapshot> {
+        if self.touched.contains(symbol) {
+            position_in(symbol, self.lots.get(symbol))
+        } else {
+            account.position(symbol)
+        }
+    }
+
+    pub fn positions(&self, account: &LedgerAccount) -> Vec<PositionSnapshot> {
+        let mut symbols: Vec<&str> = account.lots.keys().map(String::as_str).collect();
+        for symbol in &self.touched {
+            if !account.lots.contains_key(symbol) {
+                symbols.push(symbol.as_str());
+            }
+        }
+        symbols.sort_unstable();
+        symbols.dedup();
+        symbols
+            .into_iter()
+            .filter_map(|symbol| self.position(account, symbol))
+            .collect()
+    }
+
     pub fn commit_overlay(self, account: &mut LedgerAccount) {
-        for (sym, q) in self.lots {
-            account.lots.insert(sym, q);
+        for symbol in &self.touched {
+            match self.lots.get(symbol) {
+                Some(queue) if !queue.is_empty() => {
+                    account.lots.insert(symbol.clone(), queue.clone());
+                }
+                _ => {
+                    account.lots.remove(symbol);
+                }
+            }
         }
         account.next_lot_sequence = self.next_lot_sequence;
         account.cash_balance = self.cash_balance;
         account.realized_pnl = self.realized_pnl;
         account.cumulative_fees = self.cumulative_fees;
-        for fid in self.staged_fill_ids {
-            account.applied_fill_ids.insert(fid);
+        for fill_id in self.staged_fill_ids {
+            account.applied_fill_ids.insert(fill_id);
         }
+    }
+}
+
+impl LedgerBalanceView for LedgerOverlay {
+    fn cash_balance(&self) -> Money {
+        self.cash_balance
+    }
+
+    fn realized_pnl(&self) -> Money {
+        self.realized_pnl
+    }
+
+    fn cumulative_fees(&self) -> Money {
+        self.cumulative_fees
     }
 }
 
@@ -230,6 +342,185 @@ fn money_from_i128(v: i128) -> Option<Money> {
     } else {
         Some(Money(v as i64))
     }
+}
+
+fn held_quantity_in(queue: Option<&VecDeque<Lot>>) -> Option<i64> {
+    queue.into_iter().flatten().try_fold(0i64, |held, lot| {
+        if lot.quantity.0 <= 0 {
+            return None;
+        }
+        held.checked_add(lot.quantity.0)
+    })
+}
+
+fn cost_basis_in(queue: Option<&VecDeque<Lot>>) -> Option<Money> {
+    let total: i128 = queue
+        .map(|q| {
+            q.iter()
+                .map(|l| l.quantity.0 as i128 * l.unit_cost.0 as i128 + l.extra_cost_qty.0 as i128)
+                .sum()
+        })
+        .unwrap_or(0);
+    money_from_i128(total)
+}
+
+fn position_in(symbol: &str, queue: Option<&VecDeque<Lot>>) -> Option<PositionSnapshot> {
+    let qty = Qty(held_quantity_in(queue)?);
+    if qty.0 == 0 {
+        return None;
+    }
+    let cost = cost_basis_in(queue)?;
+    let avg = average_price(cost, qty)?;
+    Some(PositionSnapshot {
+        instrument_id: symbol.to_string(),
+        quantity: qty,
+        cost_basis: cost,
+        avg_cost_price: avg,
+    })
+}
+
+/// Shared buy mutation core used by `LedgerAccount::apply_buy` and
+/// `LedgerOverlay::stage_charged_fill`. The fill id is recorded by the caller
+/// only after this returns `Ok` (mirroring `apply_buy`'s zero-qty behaviour).
+fn apply_buy_state(
+    lots: &mut HashMap<String, VecDeque<Lot>>,
+    next_lot_sequence: &mut u64,
+    cash_balance: &mut Money,
+    cumulative_fees: &mut Money,
+    fill_id: u64,
+    symbol: &str,
+    qty: Qty,
+    price: Price,
+    fee: Money,
+) -> LedgerResult<FillEffects> {
+    let gross = money_from_i128(price.0 as i128 * qty.0 as i128).ok_or(LedgerError::Overflow)?;
+    let total_cost = gross.checked_add(fee).ok_or(LedgerError::Overflow)?;
+    if qty.0 == 0 {
+        return Ok(FillEffects {
+            side: Side::Buy,
+            qty,
+            price,
+            gross,
+            fee,
+            cash_delta: Money::ZERO,
+            realized_pnl_delta: Money::ZERO,
+            cost_basis_removed: Money::ZERO,
+        });
+    }
+    let unit_cost = Price(total_cost.0 / qty.0);
+    let extra_cost_qty = Qty(total_cost.0 % qty.0);
+    held_quantity_in(lots.get(symbol))
+        .and_then(|held| held.checked_add(qty.0))
+        .ok_or(LedgerError::Overflow)?;
+    let seq = *next_lot_sequence;
+    if seq == 0 || i64::try_from(seq).is_err() {
+        return Err(LedgerError::Overflow);
+    }
+    let cash = cash_balance
+        .checked_sub(total_cost)
+        .ok_or(LedgerError::Overflow)?;
+    let fees = cumulative_fees
+        .checked_add(fee)
+        .ok_or(LedgerError::Overflow)?;
+    *cash_balance = cash;
+    *cumulative_fees = fees;
+    *next_lot_sequence = seq + 1;
+    lots.entry(symbol.to_string()).or_default().push_back(Lot {
+        fill_id,
+        sequence: seq,
+        quantity: qty,
+        unit_cost,
+        extra_cost_qty,
+    });
+    Ok(FillEffects {
+        side: Side::Buy,
+        qty,
+        price,
+        gross,
+        fee,
+        cash_delta: Money(-total_cost.0),
+        realized_pnl_delta: Money::ZERO,
+        cost_basis_removed: Money::ZERO,
+    })
+}
+
+/// Shared sell mutation core used by `LedgerAccount::apply_sell` and
+/// `LedgerOverlay::stage_charged_fill`. The fill id is recorded by the caller
+/// only after this returns `Ok`.
+fn apply_sell_state(
+    lots: &mut HashMap<String, VecDeque<Lot>>,
+    cash_balance: &mut Money,
+    realized_pnl: &mut Money,
+    cumulative_fees: &mut Money,
+    symbol: &str,
+    qty: Qty,
+    price: Price,
+    fee: Money,
+) -> LedgerResult<FillEffects> {
+    let held = Qty(held_quantity_in(lots.get(symbol)).ok_or(LedgerError::Overflow)?);
+    if qty.0 > held.0 {
+        return Err(LedgerError::InsufficientHoldings {
+            symbol: symbol.to_string(),
+            required: qty,
+            available: held,
+        });
+    }
+    let gross = money_from_i128(price.0 as i128 * qty.0 as i128).ok_or(LedgerError::Overflow)?;
+    let cash_in = gross.checked_sub(fee).ok_or(LedgerError::Overflow)?;
+    let mut remaining = qty.0;
+    let mut cost_removed: i128 = 0;
+    {
+        let queue = lots
+            .get_mut(symbol)
+            .ok_or(LedgerError::InsufficientHoldings {
+                symbol: symbol.to_string(),
+                required: qty,
+                available: held,
+            })?;
+        while remaining > 0 {
+            let lot = queue.front_mut().ok_or(LedgerError::InsufficientHoldings {
+                symbol: symbol.to_string(),
+                required: qty,
+                available: held,
+            })?;
+            let take = remaining.min(lot.quantity.0);
+            let extra = take.min(lot.extra_cost_qty.0);
+            cost_removed += take as i128 * lot.unit_cost.0 as i128 + extra as i128;
+            lot.extra_cost_qty.0 -= extra;
+            lot.quantity.0 -= take;
+            remaining -= take;
+            if lot.quantity.0 == 0 {
+                queue.pop_front();
+            }
+        }
+    }
+    if lots.get(symbol).map(|q| q.is_empty()).unwrap_or(false) {
+        lots.remove(symbol);
+    }
+    let cost_removed_money = money_from_i128(cost_removed).ok_or(LedgerError::Overflow)?;
+    let realized = gross
+        .checked_sub(fee)
+        .and_then(|v| v.checked_sub(cost_removed_money))
+        .ok_or(LedgerError::Overflow)?;
+    *cash_balance = cash_balance
+        .checked_add(cash_in)
+        .ok_or(LedgerError::Overflow)?;
+    *cumulative_fees = cumulative_fees
+        .checked_add(fee)
+        .ok_or(LedgerError::Overflow)?;
+    *realized_pnl = realized_pnl
+        .checked_add(realized)
+        .ok_or(LedgerError::Overflow)?;
+    Ok(FillEffects {
+        side: Side::Sell,
+        qty,
+        price,
+        gross,
+        fee,
+        cash_delta: cash_in,
+        realized_pnl_delta: realized,
+        cost_basis_removed: cost_removed_money,
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -338,40 +629,15 @@ impl LedgerAccount {
     }
 
     pub(crate) fn checked_held_quantity(&self, symbol: &str) -> Option<i64> {
-        self.lots.get(symbol).into_iter().flatten().try_fold(0i64, |held, lot| {
-            if lot.quantity.0 <= 0 {
-                return None;
-            }
-            held.checked_add(lot.quantity.0)
-        })
+        held_quantity_in(self.lots.get(symbol))
     }
 
     pub fn cost_basis(&self, symbol: &str) -> Option<Money> {
-        let total: i128 = self
-            .lots
-            .get(symbol)
-            .map(|q| {
-                q.iter()
-                    .map(|l| l.quantity.0 as i128 * l.unit_cost.0 as i128 + l.extra_cost_qty.0 as i128)
-                    .sum()
-            })
-            .unwrap_or(0);
-        money_from_i128(total)
+        cost_basis_in(self.lots.get(symbol))
     }
 
     pub fn position(&self, symbol: &str) -> Option<PositionSnapshot> {
-        let qty = Qty(self.checked_held_quantity(symbol)?);
-        if qty.0 == 0 {
-            return None;
-        }
-        let cost = self.cost_basis(symbol)?;
-        let avg = average_price(cost, qty)?;
-        Some(PositionSnapshot {
-            instrument_id: symbol.to_string(),
-            quantity: qty,
-            cost_basis: cost,
-            avg_cost_price: avg,
-        })
+        position_in(symbol, self.lots.get(symbol))
     }
 
     pub fn positions(&self) -> Vec<PositionSnapshot> {
@@ -388,62 +654,21 @@ impl LedgerAccount {
         price: Price,
         fee: Money,
     ) -> LedgerResult<FillEffects> {
-        let gross =
-            money_from_i128(price.0 as i128 * qty.0 as i128).ok_or(LedgerError::Overflow)?;
-        let total_cost = gross.checked_add(fee).ok_or(LedgerError::Overflow)?;
-        if qty.0 == 0 {
-            return Ok(FillEffects {
-                side: Side::Buy,
-                qty,
-                price,
-                gross,
-                fee,
-                cash_delta: Money::ZERO,
-                realized_pnl_delta: Money::ZERO,
-                cost_basis_removed: Money::ZERO,
-            });
-        }
-        let unit_cost = Price(total_cost.0 / qty.0);
-        let extra_cost_qty = Qty(total_cost.0 % qty.0);
-        self.checked_held_quantity(symbol)
-            .and_then(|held| held.checked_add(qty.0))
-            .ok_or(LedgerError::Overflow)?;
-        let seq = self.next_lot_sequence;
-        if seq == 0 || i64::try_from(seq).is_err() {
-            return Err(LedgerError::Overflow);
-        }
-        let cash = self
-            .cash_balance
-            .checked_sub(total_cost)
-            .ok_or(LedgerError::Overflow)?;
-        let fees = self
-            .cumulative_fees
-            .checked_add(fee)
-            .ok_or(LedgerError::Overflow)?;
-        self.cash_balance = cash;
-        self.cumulative_fees = fees;
-        self.next_lot_sequence = seq + 1;
-        self.lots
-            .entry(symbol.to_string())
-            .or_default()
-            .push_back(Lot {
-                fill_id,
-                sequence: seq,
-                quantity: qty,
-                unit_cost,
-                extra_cost_qty,
-            });
-        self.applied_fill_ids.insert(fill_id);
-        Ok(FillEffects {
-            side: Side::Buy,
+        let effects = apply_buy_state(
+            &mut self.lots,
+            &mut self.next_lot_sequence,
+            &mut self.cash_balance,
+            &mut self.cumulative_fees,
+            fill_id,
+            symbol,
             qty,
             price,
-            gross,
             fee,
-            cash_delta: Money(-total_cost.0),
-            realized_pnl_delta: Money::ZERO,
-            cost_basis_removed: Money::ZERO,
-        })
+        )?;
+        if qty.0 != 0 {
+            self.applied_fill_ids.insert(fill_id);
+        }
+        Ok(effects)
     }
 
     fn apply_sell(
@@ -454,77 +679,18 @@ impl LedgerAccount {
         price: Price,
         fee: Money,
     ) -> LedgerResult<FillEffects> {
-        let held = Qty(self.checked_held_quantity(symbol).ok_or(LedgerError::Overflow)?);
-        if qty.0 > held.0 {
-            return Err(LedgerError::InsufficientHoldings {
-                symbol: symbol.to_string(),
-                required: qty,
-                available: held,
-            });
-        }
-        let gross =
-            money_from_i128(price.0 as i128 * qty.0 as i128).ok_or(LedgerError::Overflow)?;
-        let cash_in = gross.checked_sub(fee).ok_or(LedgerError::Overflow)?;
-        let mut remaining = qty.0;
-        let mut cost_removed: i128 = 0;
-        {
-            let queue = self
-                .lots
-                .get_mut(symbol)
-                .ok_or(LedgerError::InsufficientHoldings {
-                    symbol: symbol.to_string(),
-                    required: qty,
-                    available: held,
-                })?;
-            while remaining > 0 {
-                let lot = queue.front_mut().ok_or(LedgerError::InsufficientHoldings {
-                    symbol: symbol.to_string(),
-                    required: qty,
-                    available: held,
-                })?;
-                let take = remaining.min(lot.quantity.0);
-                let extra = take.min(lot.extra_cost_qty.0);
-                cost_removed += take as i128 * lot.unit_cost.0 as i128 + extra as i128;
-                lot.extra_cost_qty.0 -= extra;
-                lot.quantity.0 -= take;
-                remaining -= take;
-                if lot.quantity.0 == 0 {
-                    queue.pop_front();
-                }
-            }
-            if queue.is_empty() {}
-        }
-        if self.lots.get(symbol).map(|q| q.is_empty()).unwrap_or(false) {
-            self.lots.remove(symbol);
-        }
-        let cost_removed_money = money_from_i128(cost_removed).ok_or(LedgerError::Overflow)?;
-        let realized = gross
-            .checked_sub(fee)
-            .and_then(|v| v.checked_sub(cost_removed_money))
-            .ok_or(LedgerError::Overflow)?;
-        self.cash_balance = self
-            .cash_balance
-            .checked_add(cash_in)
-            .ok_or(LedgerError::Overflow)?;
-        self.cumulative_fees = self
-            .cumulative_fees
-            .checked_add(fee)
-            .ok_or(LedgerError::Overflow)?;
-        self.realized_pnl = self
-            .realized_pnl
-            .checked_add(realized)
-            .ok_or(LedgerError::Overflow)?;
-        self.applied_fill_ids.insert(fill_id);
-        Ok(FillEffects {
-            side: Side::Sell,
+        let effects = apply_sell_state(
+            &mut self.lots,
+            &mut self.cash_balance,
+            &mut self.realized_pnl,
+            &mut self.cumulative_fees,
+            symbol,
             qty,
             price,
-            gross,
             fee,
-            cash_delta: cash_in,
-            realized_pnl_delta: realized,
-            cost_basis_removed: cost_removed_money,
-        })
+        )?;
+        self.applied_fill_ids.insert(fill_id);
+        Ok(effects)
     }
 
     pub fn apply_fill(
