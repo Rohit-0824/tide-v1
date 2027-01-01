@@ -485,7 +485,8 @@ impl EventJournal {
                 "INSERT OR IGNORE INTO schema_meta (version, applied_at) VALUES (?1, datetime('now'))",
                 params![SCHEMA_VERSION],
             )?;
-            tx.commit()?;\n            self.write_dirty = true;
+            tx.commit()?;
+            self.write_dirty = true;
                 Ok(())
             })();
             let restore = conn.pragma_update(None, "foreign_keys", "ON");
@@ -830,7 +831,8 @@ impl EventJournal {
     pub fn save_account_snapshot(&mut self, snap: &AccountSnapshot) -> Result<()> {
         let tx = self.conn.transaction()?;
         Self::apply_account_snapshot_tx(&tx, snap)?;
-        tx.commit()?;\n        self.write_dirty = true;
+        tx.commit()?;
+        self.write_dirty = true;
         Ok(())
     }
 
@@ -894,7 +896,8 @@ impl EventJournal {
             Self::apply_account_snapshot_tx(&tx, s)?;
             Self::apply_risk_reservation_tx(&tx, o.id, s.reserved_funds)?;
         }
-        tx.commit()?;\n        self.write_dirty = true;
+        tx.commit()?;
+        self.write_dirty = true;
         Ok(())
     }
 
@@ -962,7 +965,8 @@ impl EventJournal {
     pub fn update_order_state(&mut self, u: &OrderStateUpdate) -> Result<()> {
         let tx = self.conn.transaction()?;
         Self::apply_order_update_tx(&tx, u)?;
-        tx.commit()?;\n        self.write_dirty = true;
+        tx.commit()?;
+        self.write_dirty = true;
         Ok(())
     }
 
@@ -975,7 +979,8 @@ impl EventJournal {
         Self::apply_order_update_tx(&tx, u)?;
         Self::apply_account_snapshot_tx(&tx, snap)?;
         Self::apply_risk_reservation_tx(&tx, u.order_id, snap.reserved_funds)?;
-        tx.commit()?;\n        self.write_dirty = true;
+        tx.commit()?;
+        self.write_dirty = true;
         Ok(())
     }
 
@@ -1046,7 +1051,8 @@ impl EventJournal {
     pub fn record_fill_and_ledger(&mut self, fill: FillRecord, ledger: LedgerEntry) -> Result<()> {
         let tx = self.conn.transaction()?;
         Self::apply_fill_tx(&tx, &fill, &ledger)?;
-        tx.commit()?;\n        self.write_dirty = true;
+        tx.commit()?;
+        self.write_dirty = true;
         Ok(())
     }
 
@@ -1062,7 +1068,8 @@ impl EventJournal {
     ) -> Result<()> {
         let tx = self.conn.transaction()?;
         Self::apply_fill_txn_body(&tx, fill, ledger, upd, snap, lots_symbol, lots_for_symbol, risk)?;
-        tx.commit()?;\n        self.write_dirty = true;
+        tx.commit()?;
+        self.write_dirty = true;
         Ok(())
     }
 
@@ -1250,14 +1257,16 @@ impl EventJournal {
              VALUES (?1,?2,?3,?4,?5,?6,'SIMULATION_ONLY')",
         )?
         .execute(params![run_id_sql, seq_sql, digest, receive_ms_sql, cohort.symbol, fills_sql])?;
-        tx.commit()?;\n        self.write_dirty = true;
+        tx.commit()?;
+        self.write_dirty = true;
         Ok(true)
     }
 
     pub fn save_risk_state(&mut self, s: &RiskStateRecord) -> Result<()> {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         Self::apply_risk_state_tx(&tx, s)?;
-        tx.commit()?;\n        self.write_dirty = true;
+        tx.commit()?;
+        self.write_dirty = true;
         Ok(())
     }
 
@@ -1316,7 +1325,8 @@ impl EventJournal {
         if updated != 1 {
             return Err(JournalError::NotFound);
         }
-        tx.commit()?;\n        self.write_dirty = true;
+        tx.commit()?;
+        self.write_dirty = true;
         Ok(())
     }
 
@@ -1349,7 +1359,8 @@ impl EventJournal {
         if !still_authorized() {
             return Err(JournalError::Constraint("unlock authorization expired".into()));
         }
-        tx.commit()?;\n        self.write_dirty = true;
+        tx.commit()?;
+        self.write_dirty = true;
         Ok(())
     }
 
@@ -1795,7 +1806,8 @@ pub mod test_barrier {
                 _ => return Err(JournalError::BarrierEof),
             }
         }
-        tx.commit()?;\n        self.write_dirty = true;
+        tx.commit()?;
+        self.write_dirty = true;
         // Optional post-commit barrier: the transaction is already durable, so
         // the parent can terminate this process before derived state is
         // synchronized and verify exactly-once recovery from the journal.
@@ -3565,7 +3577,8 @@ mod tests {
                     params![format!("{i}-{big}")],
                 )?;
             }
-            tx.commit()?;\n            self.write_dirty = true;
+            tx.commit()?;
+            self.write_dirty = true;
             Ok(())
         })();
         assert!(err.is_err(), "expected SQLITE_FULL under max_page_count cap");
