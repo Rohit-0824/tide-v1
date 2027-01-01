@@ -432,6 +432,7 @@ impl EventJournal {
             res?;
             restore?;
         }
+        conn.set_prepared_statement_cache_capacity(64);
         conn.execute(
             "INSERT OR IGNORE INTO emergency_lock (id, locked, reason, classification)
              SELECT 1, COALESCE(MAX(emergency_locked), 0), 'initialized from risk state', 'SIMULATION_ONLY' FROM risk_state",
@@ -755,9 +756,11 @@ impl EventJournal {
     }
 
     fn apply_account_snapshot_tx(tx: &rusqlite::Transaction, snap: &AccountSnapshot) -> Result<()> {
-        let n = tx.execute(
-            "UPDATE simulation_accounts SET cash_balance=?2, realized_pnl=?3, cumulative_fees=?4, reserved_funds=?5 WHERE id=?1",
-            params![sql_id(snap.account_id)?, snap.cash_balance, snap.realized_pnl, snap.cumulative_fees, snap.reserved_funds])?;
+        let n = tx
+            .prepare_cached(
+                "UPDATE simulation_accounts SET cash_balance=?2, realized_pnl=?3, cumulative_fees=?4, reserved_funds=?5 WHERE id=?1",
+            )?
+            .execute(params![sql_id(snap.account_id)?, snap.cash_balance, snap.realized_pnl, snap.cumulative_fees, snap.reserved_funds])?;
         if n == 0 {
             return Err(JournalError::NotFound);
         }
@@ -817,14 +820,15 @@ impl EventJournal {
                 (2, Some(json))
             }
         };
-        tx.execute(
+        tx.prepare_cached(
             "INSERT INTO orders (id, session_id, symbol, qty, price, status, classification, side, idempotency_key, filled_qty, reserved_amount, created_at_ns, updated_at_ns, reduce_only, fee_policy, bound_fee_model_json) VALUES (?1,?2,?3,?4,?5,?6,'SIMULATION_ONLY',?7,?8,?9,?10,?11,?12,?13,?14,?15)",
-            params![sql_id(o.id)?, sql_id(o.session_id)?, o.symbol, o.qty, o.price, o.status, o.side, o.idempotency_key, o.filled_qty, o.reserved_amount, o.created_at_ns, o.updated_at_ns, i64::from(o.reduce_only.unwrap_or(false)), fee_policy, bound_fee_model_json],
-        )?;
+        )?
+        .execute(params![sql_id(o.id)?, sql_id(o.session_id)?, o.symbol, o.qty, o.price, o.status, o.side, o.idempotency_key, o.filled_qty, o.reserved_amount, o.created_at_ns, o.updated_at_ns, i64::from(o.reduce_only.unwrap_or(false)), fee_policy, bound_fee_model_json])?;
         if let Some(rec) = idem {
-            tx.execute(
+            tx.prepare_cached(
                 "INSERT INTO idempotency_keys (scope, key, order_id, decision) VALUES (?1,?2,?3,?4)",
-                params![rec.scope, rec.key, rec.order_id.map(sql_id).transpose()?, rec.decision])?;
+            )?
+            .execute(params![rec.scope, rec.key, rec.order_id.map(sql_id).transpose()?, rec.decision])?;
         }
         if let Some(s) = snap {
             Self::apply_account_snapshot_tx(&tx, s)?;
@@ -884,8 +888,11 @@ impl EventJournal {
     }
 
     fn apply_order_update_tx(tx: &rusqlite::Transaction, u: &OrderStateUpdate) -> Result<()> {
-        let n = tx.execute("UPDATE orders SET status=?2, filled_qty=?3, reserved_amount=?4, updated_at_ns=?5 WHERE id=?1",
-            params![sql_id(u.order_id)?, u.status, u.filled_qty, u.reserved_amount, u.updated_at_ns])?;
+        let n = tx
+            .prepare_cached(
+                "UPDATE orders SET status=?2, filled_qty=?3, reserved_amount=?4, updated_at_ns=?5 WHERE id=?1",
+            )?
+            .execute(params![sql_id(u.order_id)?, u.status, u.filled_qty, u.reserved_amount, u.updated_at_ns])?;
         if n == 0 {
             return Err(JournalError::NotFound);
         }
@@ -913,11 +920,11 @@ impl EventJournal {
     }
 
     fn apply_risk_reservation_tx(tx: &rusqlite::Transaction, order_id: u64, reserved: i64) -> Result<()> {
-        tx.execute(
+        tx.prepare_cached(
             "UPDATE risk_state SET reserved_funds=?2
              WHERE session_id=(SELECT session_id FROM orders WHERE id=?1)",
-            params![sql_id(order_id)?, reserved],
-        )?;
+        )?
+        .execute(params![sql_id(order_id)?, reserved])?;
         Ok(())
     }
 
@@ -926,18 +933,17 @@ impl EventJournal {
         fill: &FillRecord,
         ledger: &LedgerEntry,
     ) -> Result<()> {
-        let exists: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM fills WHERE id=?1",
-            params![sql_id(fill.id.0)?],
-            |r| r.get(0),
-        )?;
+        let exists: i64 = tx
+            .prepare_cached("SELECT COUNT(*) FROM fills WHERE id=?1")?
+            .query_row(params![sql_id(fill.id.0)?], |r| r.get(0))?;
         if exists > 0 {
             return Err(JournalError::Duplicate(fill.id.0));
         }
-        let (policy, bound_json): (i64, Option<String>) = tx.query_row(
-            "SELECT fee_policy, bound_fee_model_json FROM orders WHERE id=?1", params![sql_id(fill.order_id)?],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
+        let (policy, bound_json): (i64, Option<String>) = tx
+            .prepare_cached(
+                "SELECT fee_policy, bound_fee_model_json FROM orders WHERE id=?1",
+            )?
+            .query_row(params![sql_id(fill.order_id)?], |row| Ok((row.get(0)?, row.get(1)?)))?;
         let bound_model: Option<BoundFeeModel> = match bound_json {
             Some(json) => Some(BoundFeeModel::from_bounded_json(&json).ok_or_else(|| {
                 JournalError::Constraint("invalid bound fee model".into())
@@ -966,10 +972,14 @@ impl EventJournal {
             return Err(JournalError::Constraint("missing provenance".into()));
         }
         let components = fill.fee_components.as_ref().map(serde_json::to_string).transpose()?;
-        tx.execute("INSERT INTO fills (id, order_id, qty, price, classification, side, fee_amount, cumulative_qty, fee_components) VALUES (?1,?2,?3,?4,'SIMULATION_ONLY',?5,?6,?7,?8)",
-            params![sql_id(fill.id.0)?, sql_id(fill.order_id)?, fill.qty, fill.price, fill.side, fill.fee_amount, fill.cumulative_qty, components])?;
-        tx.execute("INSERT INTO ledger_entries (id, fill_id, amount, classification, fee_amount, cash_delta, realized_pnl_delta, entry_kind) VALUES (?1,?2,?3,'SIMULATION_ONLY',?4,?5,?6,?7)",
-            params![sql_id(ledger.id)?, sql_id(fill.id.0)?, ledger.amount, ledger.fee_amount, ledger.cash_delta, ledger.realized_pnl_delta, ledger.entry_kind])?;
+        tx.prepare_cached(
+            "INSERT INTO fills (id, order_id, qty, price, classification, side, fee_amount, cumulative_qty, fee_components) VALUES (?1,?2,?3,?4,'SIMULATION_ONLY',?5,?6,?7,?8)",
+        )?
+        .execute(params![sql_id(fill.id.0)?, sql_id(fill.order_id)?, fill.qty, fill.price, fill.side, fill.fee_amount, fill.cumulative_qty, components])?;
+        tx.prepare_cached(
+            "INSERT INTO ledger_entries (id, fill_id, amount, classification, fee_amount, cash_delta, realized_pnl_delta, entry_kind) VALUES (?1,?2,?3,'SIMULATION_ONLY',?4,?5,?6,?7)",
+        )?
+        .execute(params![sql_id(ledger.id)?, sql_id(fill.id.0)?, ledger.amount, ledger.fee_amount, ledger.cash_delta, ledger.realized_pnl_delta, ledger.entry_kind])?;
         Ok(())
     }
 
@@ -1011,14 +1021,16 @@ impl EventJournal {
         Self::apply_fill_tx(tx, fill, ledger)?;
         Self::apply_order_update_tx(tx, upd)?;
         Self::apply_account_snapshot_tx(tx, snap)?;
-        tx.execute(
+        tx.prepare_cached(
             "DELETE FROM position_lots WHERE symbol=?1 AND account_id=?2",
-            params![lots_symbol, sql_id(snap.account_id)?],
+        )?
+        .execute(params![lots_symbol, sql_id(snap.account_id)?])?;
+        let mut insert_lot = tx.prepare_cached(
+            "INSERT INTO position_lots (fill_id, session_id, account_id, symbol, qty_remaining, unit_cost, sequence, extra_cost_qty, classification) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'SIMULATION_ONLY')",
         )?;
         for lot in lots_for_symbol {
             if lot.qty_remaining > 0 {
-                tx.execute("INSERT INTO position_lots (fill_id, session_id, account_id, symbol, qty_remaining, unit_cost, sequence, extra_cost_qty, classification) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'SIMULATION_ONLY')",
-                    params![sql_id(lot.fill_id)?, sql_id(lot.session_id)?, sql_id(lot.account_id)?, lot.symbol, lot.qty_remaining, lot.unit_cost, lot.sequence, lot.extra_cost_qty])?;
+                insert_lot.execute(params![sql_id(lot.fill_id)?, sql_id(lot.session_id)?, sql_id(lot.account_id)?, lot.symbol, lot.qty_remaining, lot.unit_cost, lot.sequence, lot.extra_cost_qty])?;
             }
         }
         if let Some(r) = risk {
@@ -1102,11 +1114,10 @@ impl EventJournal {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let existing: Option<(String, i64, String)> = tx
-            .query_row(
+            .prepare_cached(
                 "SELECT dataset_sha256, receive_ms, symbol FROM matcher_cohorts WHERE run_id=?1 AND cohort_seq=?2",
-                params![run_id_sql, seq_sql],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
+            )?
+            .query_row(params![run_id_sql, seq_sql], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .optional()?;
         if let Some((ex_sha, ex_receive_ms, ex_symbol)) = existing {
             if ex_sha.eq_ignore_ascii_case(&digest)
@@ -1119,11 +1130,11 @@ impl EventJournal {
                 "matcher cohort identity mismatch".into(),
             ));
         }
-        let max_seq: i64 = tx.query_row(
-            "SELECT COALESCE(MAX(cohort_seq), 0) FROM matcher_cohorts WHERE run_id=?1",
-            params![run_id_sql],
-            |r| r.get(0),
-        )?;
+        let max_seq: i64 = tx
+            .prepare_cached(
+                "SELECT COALESCE(MAX(cohort_seq), 0) FROM matcher_cohorts WHERE run_id=?1",
+            )?
+            .query_row(params![run_id_sql], |r| r.get(0))?;
         if seq_sql <= max_seq {
             return Err(JournalError::Constraint(
                 "non-monotonic matcher cohort_seq".into(),
@@ -1174,11 +1185,11 @@ impl EventJournal {
                 b.risk,
             )?;
         }
-        tx.execute(
+        tx.prepare_cached(
             "INSERT INTO matcher_cohorts (run_id, cohort_seq, dataset_sha256, receive_ms, symbol, fills_committed, classification)
              VALUES (?1,?2,?3,?4,?5,?6,'SIMULATION_ONLY')",
-            params![run_id_sql, seq_sql, digest, receive_ms_sql, cohort.symbol, fills_sql],
-        )?;
+        )?
+        .execute(params![run_id_sql, seq_sql, digest, receive_ms_sql, cohort.symbol, fills_sql])?;
         tx.commit()?;
         Ok(true)
     }
@@ -1192,13 +1203,13 @@ impl EventJournal {
 
     fn apply_risk_state_tx(tx: &rusqlite::Transaction, s: &RiskStateRecord) -> Result<()> {
         if s.emergency_locked {
-            tx.execute(
+            tx.prepare_cached(
                 "UPDATE emergency_lock SET locked=1, reason='account protection' WHERE id=1 AND locked=0",
-                [],
-            )?;
+            )?
+            .execute([])?;
         }
         let locked = s.emergency_locked || Self::read_emergency_lock(tx)?;
-        tx.execute(
+        tx.prepare_cached(
             "INSERT INTO risk_state (session_id, emergency_locked, daily_realized_pnl, realized_pnl, max_peak_equity, cash_balance, reserved_funds, cumulative_fees, max_cost_basis_equity, classification)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,'SIMULATION_ONLY')
              ON CONFLICT(session_id) DO UPDATE SET
@@ -1208,7 +1219,8 @@ impl EventJournal {
                  max_cost_basis_equity=MAX(risk_state.max_cost_basis_equity, excluded.max_cost_basis_equity),
                  cash_balance=excluded.cash_balance, reserved_funds=excluded.reserved_funds,
                  cumulative_fees=excluded.cumulative_fees",
-            params![sql_id(s.session_id)?, i64::from(locked), s.daily_realized_pnl, s.realized_pnl, s.max_peak_equity, s.cash_balance, s.reserved_funds, s.cumulative_fees, s.max_cost_basis_equity])?;
+        )?
+        .execute(params![sql_id(s.session_id)?, i64::from(locked), s.daily_realized_pnl, s.realized_pnl, s.max_peak_equity, s.cash_balance, s.reserved_funds, s.cumulative_fees, s.max_cost_basis_equity])?;
         Ok(())
     }
 
@@ -1217,9 +1229,9 @@ impl EventJournal {
     }
 
     fn read_emergency_lock(conn: &Connection) -> Result<bool> {
-        let locked: i64 = conn.query_row(
-            "SELECT locked FROM emergency_lock WHERE id=1",
-            [], |r| r.get(0))?;
+        let locked: i64 = conn
+            .prepare_cached("SELECT locked FROM emergency_lock WHERE id=1")?
+            .query_row([], |r| r.get(0))?;
         Ok(locked != 0)
     }
 
@@ -1303,7 +1315,11 @@ impl EventJournal {
     }
 
     pub fn record_audit(&mut self, event_type: &str, payload: &str) -> Result<()> {
-        self.conn.execute("INSERT INTO audit_events (event_type, payload, classification) VALUES (?1,?2,'SIMULATION_ONLY')", params![event_type, payload])?;
+        self.conn
+            .prepare_cached(
+                "INSERT INTO audit_events (event_type, payload, classification) VALUES (?1,?2,'SIMULATION_ONLY')",
+            )?
+            .execute(params![event_type, payload])?;
         Ok(())
     }
 
@@ -2992,6 +3008,506 @@ mod tests {
             "expected AlreadyHeld, got {err:?}"
         );
         drop(j1);
+        cleanup(&p);
+    }
+
+    fn journal_snapshot(j: &EventJournal) -> Vec<String> {
+        let mut out = Vec::new();
+        out.push(format!("orders={:?}", j.load_orders().unwrap()));
+        out.push(format!("fills={:?}", j.load_fills().unwrap()));
+        out.push(format!("lots={:?}", j.load_lots().unwrap()));
+        out.push(format!("ledger={:?}", j.load_ledger().unwrap()));
+        out.push(format!("idem={:?}", j.load_idempotency().unwrap()));
+        out.push(format!("risk={:?}", j.load_risk_state(1).unwrap()));
+        out.push(format!("audit={:?}", j.load_audit_events(100).unwrap()));
+        out
+    }
+
+    fn cached_fill_batch(j: &mut EventJournal, base: u64, lots: &mut Vec<LotRecord>) {
+        j.record_audit("cache.batch.start", &format!("base-{base}")).unwrap();
+        j.record_order_and_idempotency(
+            &OrderRecord {
+                id: base,
+                session_id: 1,
+                symbol: "TCS".into(),
+                qty: 3,
+                price: 100,
+                status: "Accepted".into(),
+                side: Some("Buy".into()),
+                idempotency_key: Some(format!("k{base}")),
+                filled_qty: 0,
+                reserved_amount: 300,
+                created_at_ns: base as i64,
+                updated_at_ns: base as i64,
+                reduce_only: None,
+                fee_policy: FeePolicyVersion::LegacyShare20V1,
+                bound_fee_model: None,
+            },
+            Some(&IdempotencyRecord {
+                scope: "paper".into(),
+                key: format!("k{base}"),
+                order_id: Some(base),
+                decision: "Accepted".into(),
+            }),
+            Some(&AccountSnapshot {
+                account_id: 1,
+                cash_balance: 1_000_000,
+                realized_pnl: 0,
+                cumulative_fees: 0,
+                reserved_funds: 300,
+            }),
+        )
+        .unwrap();
+        let mut cash = 1_000_000i64;
+        let mut fees = 0i64;
+        for step in 0..3u64 {
+            let fid = base * 1000 + step;
+            let qty = 1 + step as i64;
+            let fee = 10 * step as i64;
+            let gross = qty * 100;
+            cash -= gross + fee;
+            fees += fee;
+            let fill = FillRecord {
+                id: PersistentEventIdentity(fid),
+                order_id: base,
+                qty,
+                price: 100,
+                classification: "SIMULATION_ONLY".into(),
+                side: Some("Buy".into()),
+                fee_amount: Some(fee),
+                cumulative_qty: Some(qty),
+                fee_components: None,
+            };
+            let ledger = LedgerEntry {
+                id: fid,
+                fill_id: fid,
+                amount: gross,
+                classification: "SIMULATION_ONLY".into(),
+                fee_amount: Some(fee),
+                cash_delta: Some(-(gross + fee)),
+                realized_pnl_delta: Some(0),
+                entry_kind: "BuyFill".into(),
+            };
+            let update = OrderStateUpdate {
+                order_id: base,
+                status: if step == 2 {
+                    "Filled".into()
+                } else {
+                    "PartiallyFilled".into()
+                },
+                filled_qty: qty,
+                reserved_amount: 0,
+                updated_at_ns: base as i64 + step as i64,
+            };
+            let lot = LotRecord {
+                fill_id: fid,
+                session_id: 1,
+                account_id: 1,
+                symbol: "TCS".into(),
+                qty_remaining: qty,
+                unit_cost: 100,
+                sequence: (base * 10 + step) as i64,
+                extra_cost_qty: 0,
+            };
+            lots.push(lot);
+            j.record_fill_and_ledger_and_update_order(
+                &fill,
+                &ledger,
+                &update,
+                &AccountSnapshot {
+                    account_id: 1,
+                    cash_balance: cash,
+                    realized_pnl: 0,
+                    cumulative_fees: fees,
+                    reserved_funds: 0,
+                },
+                "TCS",
+                lots.as_slice(),
+                Some(&RiskStateRecord {
+                    session_id: 1,
+                    emergency_locked: false,
+                    daily_realized_pnl: 0,
+                    realized_pnl: 0,
+                    max_peak_equity: 1_000_000,
+                    max_cost_basis_equity: 1_000_000,
+                    cash_balance: cash,
+                    reserved_funds: 0,
+                    cumulative_fees: fees,
+                }),
+            )
+            .unwrap();
+        }
+        j.record_audit("cache.batch.end", &format!("base-{base}")).unwrap();
+    }
+
+    #[test]
+    fn prepared_statement_cache_round_trip_parity_and_settings() {
+        let p = tmpdb();
+        let mut j = EventJournal::open(&p).unwrap();
+        let synchronous: i64 = j.conn.query_row("PRAGMA synchronous", [], |r| r.get(0)).unwrap();
+        assert_eq!(synchronous, 2, "synchronous must be FULL");
+        let journal_mode: String = j.conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
+        assert_eq!(journal_mode.to_lowercase(), "wal");
+        let foreign_keys: i64 = j.conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
+        assert_eq!(foreign_keys, 1);
+
+        j.record_account(&AccountRecord {
+            id: 1,
+            name: "paper".into(),
+            starting_capital: 1_000_000,
+            cash_balance: 1_000_000,
+            realized_pnl: 0,
+            cumulative_fees: 0,
+            reserved_funds: 0,
+        })
+        .unwrap();
+        j.record_session(SessionRecord {
+            id: 1,
+            name: "cache-test".into(),
+            account_id: Some(1),
+        })
+        .unwrap();
+
+        let mut lots = Vec::new();
+        cached_fill_batch(&mut j, 1, &mut lots);
+        cached_fill_batch(&mut j, 2, &mut lots);
+        let after_writes = journal_snapshot(&j);
+
+        drop(j);
+        let mut j = EventJournal::open(&p).unwrap();
+        assert_eq!(
+            after_writes,
+            journal_snapshot(&j),
+            "cached writes must survive reopen unchanged"
+        );
+        assert_eq!(j.load_orders().unwrap().len(), 2);
+        assert_eq!(j.load_fills().unwrap().len(), 6);
+        assert_eq!(j.load_lots().unwrap().len(), 6);
+        assert_eq!(j.load_ledger().unwrap().len(), 6);
+        assert_eq!(j.load_idempotency().unwrap().len(), 2);
+        assert_eq!(j.load_audit_events(100).unwrap().len(), 4);
+
+        cached_fill_batch(&mut j, 3, &mut lots);
+        assert_eq!(j.load_orders().unwrap().len(), 3);
+        assert_eq!(j.load_fills().unwrap().len(), 9);
+        assert_eq!(j.load_lots().unwrap().len(), 9);
+        assert_eq!(j.load_ledger().unwrap().len(), 9);
+        assert_eq!(j.load_audit_events(100).unwrap().len(), 6);
+        cleanup(&p);
+    }
+
+    #[test]
+    fn cached_writes_after_schema_migration_are_clean() {
+        let p = tmpdb();
+        let db_path = p.with_extension("sqlite");
+        {
+            let mut j = EventJournal::open(&p).unwrap();
+            j.record_session(SessionRecord {
+                id: 1,
+                name: "migration".into(),
+                account_id: None,
+            })
+            .unwrap();
+            j.record_order(OrderRecord {
+                id: 1,
+                session_id: 1,
+                symbol: "TCS".into(),
+                qty: 10,
+                price: 100,
+                status: "PartiallyFilled".into(),
+                side: Some("Buy".into()),
+                idempotency_key: Some("k1".into()),
+                filled_qty: 5,
+                reserved_amount: 600,
+                created_at_ns: 1,
+                updated_at_ns: 2,
+                reduce_only: None,
+                fee_policy: FeePolicyVersion::LegacyShare20V1,
+                bound_fee_model: None,
+            })
+            .unwrap();
+            j.record_fill_and_ledger(
+                FillRecord {
+                    id: PersistentEventIdentity(1),
+                    order_id: 1,
+                    qty: 5,
+                    price: 100,
+                    classification: "SIMULATION_ONLY".into(),
+                    side: Some("Buy".into()),
+                    fee_amount: Some(100),
+                    cumulative_qty: Some(5),
+                    fee_components: None,
+                },
+                LedgerEntry {
+                    id: 1,
+                    fill_id: 1,
+                    amount: 500,
+                    classification: "SIMULATION_ONLY".into(),
+                    fee_amount: Some(100),
+                    cash_delta: Some(-600),
+                    realized_pnl_delta: Some(0),
+                    entry_kind: "BuyFill".into(),
+                },
+            )
+            .unwrap();
+            j.save_risk_state(&RiskStateRecord {
+                session_id: 1,
+                emergency_locked: false,
+                daily_realized_pnl: 0,
+                realized_pnl: 0,
+                max_peak_equity: 1000,
+                max_cost_basis_equity: 1000,
+                cash_balance: 999_400,
+                reserved_funds: 600,
+                cumulative_fees: 100,
+            })
+            .unwrap();
+        }
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "ALTER TABLE orders DROP COLUMN reduce_only;
+                 ALTER TABLE position_lots DROP COLUMN extra_cost_qty;
+                 ALTER TABLE fills DROP COLUMN fee_components;
+                 DELETE FROM schema_meta WHERE version > 3;
+                 INSERT INTO schema_meta (version, applied_at) VALUES (3, 'v3');",
+            )
+            .unwrap();
+        }
+        let mut j = EventJournal::open(&p).unwrap();
+        let version: i64 = j
+            .conn
+            .query_row("SELECT MAX(version) FROM schema_meta", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        assert_eq!(j.load_orders().unwrap().len(), 1);
+        assert_eq!(j.load_fills().unwrap().len(), 1);
+        j.record_account(&AccountRecord {
+            id: 1,
+            name: "paper".into(),
+            starting_capital: 1_000_000,
+            cash_balance: 0,
+            realized_pnl: 0,
+            cumulative_fees: 0,
+            reserved_funds: 0,
+        })
+        .unwrap();
+
+        j.record_audit("migration.smoke", "post-migration").unwrap();
+        j.record_order_and_idempotency(
+            &OrderRecord {
+                id: 2,
+                session_id: 1,
+                symbol: "TCS".into(),
+                qty: 3,
+                price: 200,
+                status: "Accepted".into(),
+                side: Some("Buy".into()),
+                idempotency_key: Some("k2".into()),
+                filled_qty: 0,
+                reserved_amount: 600,
+                created_at_ns: 3,
+                updated_at_ns: 3,
+                reduce_only: None,
+                fee_policy: FeePolicyVersion::LegacyShare20V1,
+                bound_fee_model: None,
+            },
+            Some(&IdempotencyRecord {
+                scope: "paper".into(),
+                key: "k2".into(),
+                order_id: Some(2),
+                decision: "Accepted".into(),
+            }),
+            Some(&AccountSnapshot {
+                account_id: 1,
+                cash_balance: 999_400,
+                realized_pnl: 0,
+                cumulative_fees: 100,
+                reserved_funds: 600,
+            }),
+        )
+        .unwrap();
+
+        let fid = PersistentEventIdentity(2);
+        j.record_fill_and_ledger_and_update_order(
+            &FillRecord {
+                id: fid,
+                order_id: 2,
+                qty: 3,
+                price: 200,
+                classification: "SIMULATION_ONLY".into(),
+                side: Some("Buy".into()),
+                fee_amount: Some(60),
+                cumulative_qty: Some(3),
+                fee_components: None,
+            },
+            &LedgerEntry {
+                id: 2,
+                fill_id: 2,
+                amount: 600,
+                classification: "SIMULATION_ONLY".into(),
+                fee_amount: Some(60),
+                cash_delta: Some(-660),
+                realized_pnl_delta: Some(0),
+                entry_kind: "BuyFill".into(),
+            },
+            &OrderStateUpdate {
+                order_id: 2,
+                status: "Filled".into(),
+                filled_qty: 3,
+                reserved_amount: 0,
+                updated_at_ns: 4,
+            },
+            &AccountSnapshot {
+                account_id: 1,
+                cash_balance: 998_740,
+                realized_pnl: 0,
+                cumulative_fees: 160,
+                reserved_funds: 0,
+            },
+            "TCS",
+            &[LotRecord {
+                fill_id: fid.0,
+                session_id: 1,
+                account_id: 1,
+                symbol: "TCS".into(),
+                qty_remaining: 3,
+                unit_cost: 220,
+                sequence: 2,
+                extra_cost_qty: 0,
+            }],
+            Some(&RiskStateRecord {
+                session_id: 1,
+                emergency_locked: false,
+                daily_realized_pnl: 0,
+                realized_pnl: 0,
+                max_peak_equity: 1000,
+                max_cost_basis_equity: 1000,
+                cash_balance: 998_740,
+                reserved_funds: 0,
+                cumulative_fees: 160,
+            }),
+        )
+        .unwrap();
+
+        j.record_order_and_idempotency(
+            &OrderRecord {
+                id: 3,
+                session_id: 1,
+                symbol: "INFY".into(),
+                qty: 2,
+                price: 300,
+                status: "Accepted".into(),
+                side: Some("Buy".into()),
+                idempotency_key: Some("k3".into()),
+                filled_qty: 0,
+                reserved_amount: 600,
+                created_at_ns: 5,
+                updated_at_ns: 5,
+                reduce_only: None,
+                fee_policy: FeePolicyVersion::LegacyShare20V1,
+                bound_fee_model: None,
+            },
+            Some(&IdempotencyRecord {
+                scope: "paper".into(),
+                key: "k3".into(),
+                order_id: Some(3),
+                decision: "Accepted".into(),
+            }),
+            Some(&AccountSnapshot {
+                account_id: 1,
+                cash_balance: 998_740,
+                realized_pnl: 0,
+                cumulative_fees: 160,
+                reserved_funds: 600,
+            }),
+        )
+        .unwrap();
+
+        let cohort = MatcherCohortRecord {
+            run_id: 1,
+            cohort_seq: 1,
+            dataset_sha256: "c".repeat(64),
+            receive_ms: 7,
+            symbol: "INFY".into(),
+            fills_committed: 1,
+        };
+        let cohort_fill = FillRecord {
+            id: PersistentEventIdentity(4),
+            order_id: 3,
+            qty: 2,
+            price: 300,
+            classification: "SIMULATION_ONLY".into(),
+            side: Some("Buy".into()),
+            fee_amount: Some(40),
+            cumulative_qty: Some(2),
+            fee_components: None,
+        };
+        let cohort_ledger = LedgerEntry {
+            id: 4,
+            fill_id: 4,
+            amount: 600,
+            classification: "SIMULATION_ONLY".into(),
+            fee_amount: Some(40),
+            cash_delta: Some(-640),
+            realized_pnl_delta: Some(0),
+            entry_kind: "BuyFill".into(),
+        };
+        let cohort_update = OrderStateUpdate {
+            order_id: 3,
+            status: "Filled".into(),
+            filled_qty: 2,
+            reserved_amount: 0,
+            updated_at_ns: 6,
+        };
+        j.record_matcher_cohort_and_fills(
+            &cohort,
+            &[CohortFillBundle {
+                fill: &cohort_fill,
+                ledger: &cohort_ledger,
+                order_update: &cohort_update,
+                account: &AccountSnapshot {
+                    account_id: 1,
+                    cash_balance: 998_100,
+                    realized_pnl: 0,
+                    cumulative_fees: 200,
+                    reserved_funds: 0,
+                },
+                lots_symbol: "INFY",
+                lots_for_symbol: &[],
+                risk: Some(&RiskStateRecord {
+                    session_id: 1,
+                    emergency_locked: false,
+                    daily_realized_pnl: 0,
+                    realized_pnl: 0,
+                    max_peak_equity: 1000,
+                    max_cost_basis_equity: 1000,
+                    cash_balance: 998_100,
+                    reserved_funds: 0,
+                    cumulative_fees: 200,
+                }),
+            }],
+        )
+        .unwrap();
+
+        assert_eq!(j.load_orders().unwrap().len(), 3);
+        assert_eq!(j.load_fills().unwrap().len(), 3);
+        assert_eq!(j.load_ledger().unwrap().len(), 3);
+        assert_eq!(j.load_idempotency().unwrap().len(), 2);
+        assert_eq!(j.load_audit_events(100).unwrap().len(), 1);
+        assert_eq!(j.load_lots().unwrap().len(), 1, "INFY cohort must not disturb TCS lots");
+        let risk = j.load_risk_state(1).unwrap().unwrap();
+        assert_eq!(
+            (risk.cash_balance, risk.reserved_funds, risk.cumulative_fees),
+            (998_100, 0, 200)
+        );
+        drop(j);
+        let j = EventJournal::open(&p).unwrap();
+        assert_eq!(j.load_orders().unwrap().len(), 3);
+        assert_eq!(j.load_fills().unwrap().len(), 3);
+        assert_eq!(j.load_ledger().unwrap().len(), 3);
+        assert_eq!(j.load_audit_events(100).unwrap().len(), 1);
+        assert_eq!(j.load_lots().unwrap().len(), 1);
         cleanup(&p);
     }
 }
