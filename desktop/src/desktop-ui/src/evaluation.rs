@@ -384,10 +384,10 @@ fn run_request(
         return Ok(Outcome::Completed(cached.clone()));
     }
     let outcome = evaluate_text(label, &text, request.policy, request.tick_paise, cancel);
-    if let Outcome::Completed(result) = &outcome {
+    if let Ok(Outcome::Completed(result)) = &outcome {
         cache.insert(key, result.clone());
     }
-    Ok(outcome)
+    outcome
 }
 
 /// Owns one bounded evaluation worker. The render thread never blocks: submit
