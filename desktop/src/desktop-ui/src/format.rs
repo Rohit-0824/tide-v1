@@ -174,4 +174,3 @@ mod tests {
         assert_eq!(format_qty(Qty(0)), "0 shares");
     }
 }
-''', filePath='E:\\Tide-Workspace\\tide-v6-impl-06b\\desktop\\src\\desktop-ui\\src\\format.rs')
