@@ -3106,7 +3106,7 @@ mod tests {
                 symbol: "TCS".into(),
                 qty_remaining: qty,
                 unit_cost: 100,
-                sequence: base * 10 + step,
+                sequence: (base * 10 + step) as i64,
                 extra_cost_qty: 0,
             };
             lots.push(lot);
