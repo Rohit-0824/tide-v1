@@ -1,0 +1,83 @@
+{
+  "receipt_id": "cloud-T09-ci-default-53142786942",
+  "mission": "T09/T10",
+  "title": "Default CI package set now compiles and tests the shipped desktop packages",
+  "platform": "TRAE",
+  "model_used": "DeepSeek-V4.1-Flash",
+  "independence": {
+    "branch": "trae/t09-ci-desktop-coverage",
+    "worktree": "E:\\Tide-Workspace\\tide-v1-trae-t09-ci",
+    "base_sha": "b2f7afd7829acd49019914261adc3bc87ee9237a",
+    "base_equals_origin_integration": false,
+    "base_note": "Stacked on Qoder's Q-06B-FIX (b2f7afd) because the shared base 62494a85 cannot compile desktop-ui. Consumed dependency, not duplicated work.",
+    "reserved_files_touched": 0,
+    "note": "Single-line change to .github/workflows/tide-rust-ci.yml (an input default). No Cargo.lock change, no dependency change, no architecture change, no mission-scope expansion."
+  },
+  "verified_head_sha": "e10a57e89edd6c505cd188ac96f94b9481f30832",
+  "changed_files": [
+    ".github/workflows/tide-rust-ci.yml"
+  ],
+  "diff_stat": "1 file changed, 1 insertion(+), 1 deletion(-)",
+  "change": {
+    "before": "inputs.packages.default: 'oms'",
+    "after": "inputs.packages.default: 'oms desktop-ui hft-app'",
+    "rationale": "The default dispatch compiled only 'oms', so the desktop-ui crate was never parsed by a default CI run. That is exactly why a hard parse error in desktop/src/desktop-ui/src/format.rs went undetected on the shared integration branch (TRAE run 53140290837 failed on it). Making the two shipped desktop binaries part of the default guarantees any desktop parse/compile break fails CI immediately."
+  },
+  "commits": [
+    "e10a57e ci(t09): compile desktop-ui and hft-app by default so a desktop parse break cannot pass CI"
+  ],
+  "push": {
+    "remote": "https://github.com/Rohit-0824/tide-v1",
+    "ref": "trae/t09-ci-desktop-coverage",
+    "range": "new branch (e10a57e)",
+    "confirmed": true
+  },
+  "ci_evidence": {
+    "workflow": "tide-rust-ci",
+    "run_id": 53142786942,
+    "run_url": "https://github.com/Rohit-0824/tide-v1/actions/runs/53142786942",
+    "dispatch_inputs": "packages omitted (defaults applied), target_kind=all-targets, run_build=false, run_audit=false",
+    "resolved_packages_log": "Validated packages=oms desktop-ui hft-app target_kind=all-targets filter=",
+    "job_conclusion": "success",
+    "head_sha": "e10a57e89edd6c505cd188ac96f94b9481f30832",
+    "command": "cargo test --locked --no-fail-fast --manifest-path desktop/Cargo.toml --target x86_64-pc-windows-gnu -j 2 -p oms -p desktop-ui -p hft-app --all-targets -- --test-threads=1",
+    "exit_code": 0,
+    "desktop_cargo_lock_sha256": "03109acacdff569111fda805fbf79fedc15c8c0e7f72a76823f7886235471319",
+    "suite_summary": "all target binaries ok, 0 failed; desktop-ui 54+5+3+9+9 lib/integration suites ok; hft-app 88 lib + integration suites ok",
+    "receipt_path": ".tmp/art/tide-rust-logs-53142786942/ci-receipt.json"
+  },
+  "defect_linkage": {
+    "defect": "desktop/src/desktop-ui/src/format.rs trailing tool-artifact line -> hard parse error (blocks all desktop-ui compilation) on shared base 62494a85.",
+    "owned_by": "Qoder Q-06B-FIX (b2f7afd), cloud run 53132478875",
+    "trae_role": "Detected via TRAE CI run 53140290837 (head b0ae530); root-caused; NOT fixed by TRAE (no duplication); this change prevents the detection gap from recurring."
+  },
+  "independent_review": {
+    "type": "diff-only adversarial review (fresh context, subagent) on exact head e10a57e",
+    "verdict": "ACCEPT_WITH_NITS",
+    "blocking_findings": 0,
+    "nits": [
+      "The default dispatch is now materially heavier (cold-compiles egui/eframe via desktop-ui plus bundled SQLite via hft-app), moving a default run closer to the 30-minute bound. Mitigated: the recorded all-targets head run succeeded within budget.",
+      "The recorded successful run set target_kind=all-targets (heavier than the input default 'lib'); the resolved-packages claim is unaffected."
+    ],
+    "verified_by_reviewer": [
+      "inputs.packages -> INPUT_PACKAGES -> allowlist -> '-p' args: adding desktop-ui/hft-app genuinely extends the compiled crate set",
+      "both crates ship src/lib.rs and format.rs is re-exported by desktop-ui/src/lib.rs, so a lib-target default compile reaches the parse error",
+      "allowlist/'lab' guard untouched; no count/length assumption broken",
+      "diff touches ONLY .github/workflows/tide-rust-ci.yml; no Cargo.lock, dependency, or architecture change; SIMULATION_ONLY intact; workflow_dispatch only"
+    ]
+  },
+  "skills_and_tools_applied": [
+    "verification-before-completion (exact-head resolved-input log + exit code before claiming genericity)",
+    "systematic-debugging (traced the desktop-ui block to its root cause before changing anything)",
+    "using-git-worktrees (isolated trae/t09-ci-desktop-coverage worktree)",
+    "automated-debugging / CI repair (closed the coverage gap that hid the defect)",
+    "release-validation (T09 CI/release infrastructure)",
+    "rtk output hygiene; cloud-first verification via workflow_dispatch"
+  ],
+  "remaining_limitations": [
+    "The new default increases per-run CI duration (~6 min for 3 packages, all-targets) on the free tier; still well inside the 30-minute timeout.",
+    "Stacked on unmerged Q-06B-FIX (b2f7afd); rebase required once that fix lands on integration/v6-paper-pipeline.",
+    "Only workflow_dispatch is offered (no push/branch trigger), so the guarantee holds for dispatched runs; the CI workflow remains manual-only by design (free-tier bounded).",
+    "Not merged; owner approval gate for integration."
+  ]
+}
