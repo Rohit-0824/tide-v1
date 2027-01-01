@@ -13,7 +13,7 @@ pub use financial::{
     AccountSummaryData, RiskSummaryData,
 };
 pub use shell::{
-    application_shell, navigation_sidebar, NavItem, ShellState, PRIMARY_NAV,
-    REFERENCE_SCREEN_LABELS,
+    application_shell, navigation_sidebar, NavItem, ShellState, ViewDisposition, ViewMatrixEntry,
+    PRIMARY_NAV, REFERENCE_SCREEN_LABELS, VIEW_DISPOSITIONS,
 };
 pub use status::{simulation_mode_indicator, status_indicator, StatusKind};

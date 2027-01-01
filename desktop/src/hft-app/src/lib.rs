@@ -49,7 +49,7 @@ use market_data::{
     compute_book_analytics, AppliedKind, BookAnalytics as MarketBookAnalytics, BoundedPriceHistory,
     BoundedUpdateRate, InstrumentId, InstrumentMetadata, InstrumentRegistry, MarkQuality, MarketDataConfig,
     Normalizer, PriceLevelInput, RawDelta, RawInstrumentMetadata, RawSnapshot, RawTrade,
-    SourceClass, SourceEvent, StreamId, StreamStateView, HARD_MAX_MARK_AGE_MS,
+    SourceEvent, StreamId, StreamStateView, HARD_MAX_MARK_AGE_MS,
     FeedAction, FeedEvent, FeedFailure, FeedStatus, FeedSupervisor, MAX_INSTRUMENTS,
 };
 use oms::ledger::{
@@ -62,9 +62,11 @@ mod replay_control;
 pub use replay_control::{ReplayCommand, ReplayRegistration, ReplayView};
 mod supervisor;
 pub use supervisor::{
-    PaperOrderIntent, SupervisorDrainReport, SupervisorReadiness, SupervisorTickOutcome,
+    PaperOrderIntent, RuntimeHealthConfig, RuntimeHealthGuard, RuntimeHealthState,
+    SupervisorDrainReport, SupervisorReadiness, SupervisorTickOutcome,
 };
 pub use market_data::replay::{ReplaySpeed, ReplayState};
+pub use market_data::SourceClass;
 use risk_engine::{MarketDataSnapshot, RiskConfig};
 use serde::{Deserialize, Serialize};
 use simulator::FillFixture;
@@ -1141,6 +1143,9 @@ pub struct ControlService {
     replay: Option<replay_control::ActiveReplay>,
     replay_run_id: u64,
     supervisor_pause_reason: Option<String>,
+    health_guard: RuntimeHealthGuard,
+    last_monotonic_ms: Option<u64>,
+    last_heartbeat_ms: Option<u64>,
 }
 
 impl ControlService {
@@ -1199,6 +1204,9 @@ impl ControlService {
             replay: None,
             replay_run_id,
             supervisor_pause_reason: None,
+            health_guard: RuntimeHealthGuard::new(RuntimeHealthConfig::default()),
+            last_monotonic_ms: None,
+            last_heartbeat_ms: None,
         };
 
         svc.reconcile_emergency(current_timestamp_ms())?;
@@ -1442,11 +1450,18 @@ impl ControlService {
             Some(s) => s
                 .positions
                 .iter()
-                .map(|p| OmsPosition {
-                    instrument_id: p.instrument_id.clone(),
-                    quantity: p.quantity,
-                    cost_basis: p.cost_basis,
-                    avg_price: p.avg_cost_price,
+                .map(|p| {
+                    let available = self.oms.sellable_quantity(&p.instrument_id);
+                    let available = Qty(available.0.clamp(0, p.quantity.0.max(0)));
+                    let reserved = Qty(p.quantity.0.checked_sub(available.0).unwrap_or(0).max(0));
+                    OmsPosition {
+                        instrument_id: p.instrument_id.clone(),
+                        quantity: p.quantity,
+                        reserved_qty: reserved,
+                        available_qty: available,
+                        cost_basis: p.cost_basis,
+                        avg_price: p.avg_cost_price,
+                    }
                 })
                 .collect(),
             None => Vec::new(),
@@ -2322,11 +2337,18 @@ impl ControlService {
             results.final_positions = summary
                 .positions
                 .iter()
-                .map(|p| OmsPosition {
-                    instrument_id: p.instrument_id.clone(),
-                    quantity: p.quantity,
-                    cost_basis: p.cost_basis,
-                    avg_price: p.avg_cost_price,
+                .map(|p| {
+                    let available = self.oms.sellable_quantity(&p.instrument_id);
+                    let available = Qty(available.0.clamp(0, p.quantity.0.max(0)));
+                    let reserved = Qty(p.quantity.0.checked_sub(available.0).unwrap_or(0).max(0));
+                    OmsPosition {
+                        instrument_id: p.instrument_id.clone(),
+                        quantity: p.quantity,
+                        reserved_qty: reserved,
+                        available_qty: available,
+                        cost_basis: p.cost_basis,
+                        avg_price: p.avg_cost_price,
+                    }
                 })
                 .collect();
             step_events.push("Demo scenario completed".to_string());
@@ -2689,6 +2711,21 @@ impl ControlService {
             if !still_authorized() {
                 return Err(auth::AuthError::Failed.into());
             }
+        }
+        if self.health_guard.reauth_required()
+            && matches!(
+                &command,
+                ControlCommand::StartSimulation
+                    | ControlCommand::StartSupervisedSimulation { .. }
+                    | ControlCommand::ResumeSimulation
+                    | ControlCommand::RunDemoScenario
+                    | ControlCommand::TickSimulation { .. }
+            )
+        {
+            return Err(AppError::InvalidTransition(
+                "suspend/wake re-authorization required before resuming risk-increasing commands"
+                    .into(),
+            ));
         }
         if self.replay.is_some() && matches!(
             &command,

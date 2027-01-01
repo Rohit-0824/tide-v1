@@ -102,6 +102,16 @@ pub fn render_home(
     clicked && !demo_disabled
 }
 
+/// Freshness badge used by both market status and market depth.
+fn freshness_badge(ui: &mut egui::Ui, tokens: &DesignTokens, freshness: hft_app::DataFreshness) {
+    let (kind, label) = match freshness {
+        hft_app::DataFreshness::Fresh => (StatusKind::Ok, "Fresh"),
+        hft_app::DataFreshness::Stale => (StatusKind::Warning, "Stale"),
+        hft_app::DataFreshness::Unknown => (StatusKind::Unknown, "Unknown"),
+    };
+    status_indicator(ui, tokens, kind, label);
+}
+
 /// Actual market status as provided by the control service's immutable
 /// generation snapshot (W16). Every value is rendered verbatim from
 /// the bundle; nothing is computed, extrapolated, or inferred here.
@@ -109,32 +119,48 @@ pub fn render_home(
 /// unavailable/unknown, never as zero or as fresh.
 pub fn render_market_status(ui: &mut egui::Ui, tokens: &DesignTokens, market: Option<&GenerationSnapshot>) {
     ui.label(RichText::new("Market data (offline snapshot evidence)").color(tokens.on_surface));
+    ui.add_space(4.0);
     match market {
         None => {
-            ui.label(
-                RichText::new("Market status: Unavailable (no generation snapshot loaded)")
-                    .color(tokens.on_surface_variant),
+            status_indicator(
+                ui,
+                tokens,
+                StatusKind::Error,
+                "Market status: Unavailable (no generation snapshot loaded)",
             );
         }
         Some(bundle) => {
-            ui.label(RichText::new(format!("Classification: {}", bundle.trading_classification)).color(tokens.on_surface));
-            ui.label(RichText::new(format!("Data freshness: {:?}", bundle.data_freshness)).color(tokens.on_surface));
-            ui.label(RichText::new(format!("Valuation coverage complete: {}", bundle.complete)).color(tokens.on_surface));
-            ui.label(
-                RichText::new(format!(
-                    "Generation: {} (market generation: {}, generated at service ms: {})",
-                    bundle.generation, bundle.market_generation, bundle.generated_at_ms
-                ))
-                .color(tokens.on_surface),
-            );
+            ui.horizontal(|ui| {
+                status_indicator(ui, tokens, StatusKind::Info, &format!("Classification: {}", bundle.trading_classification));
+                ui.add_space(12.0);
+                freshness_badge(ui, tokens, bundle.data_freshness);
+                ui.label(
+                    RichText::new(format!("Data freshness: {:?}", bundle.data_freshness))
+                        .color(tokens.on_surface_variant),
+                );
+                ui.add_space(12.0);
+                ui.label(
+                    RichText::new(format!("Valuation coverage complete: {}", bundle.complete))
+                        .color(tokens.on_surface_variant),
+                );
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("Generation: {}", bundle.generation)).monospace().color(tokens.on_surface));
+                ui.add_space(8.0);
+                ui.label(RichText::new(format!("Market gen: {}", bundle.market_generation)).monospace().color(tokens.on_surface));
+                ui.add_space(8.0);
+                ui.label(RichText::new(format!("Generated: {} ms", bundle.generated_at_ms)).monospace().color(tokens.on_surface_variant));
+            });
             match bundle.freshness_deadline_ms {
                 Some(deadline_ms) => {
-                    ui.label(RichText::new(format!("Freshness deadline (service ms): {}", deadline_ms)).color(tokens.on_surface));
+                    ui.label(RichText::new(format!("Freshness deadline: {} ms", deadline_ms)).color(tokens.on_surface_variant));
                 }
                 None => {
                     ui.label(RichText::new("Freshness deadline: not provided (no bound mark)").color(tokens.on_surface_variant));
                 }
             }
+            ui.add_space(4.0);
             ui.label(RichText::new(format!("Bound market streams: {}", bundle.mark_bindings.len())).color(tokens.on_surface));
             for (stream_id, instrument_id) in &bundle.mark_bindings {
                 let demo_note = if stream_id.as_str() == hft_app::DEMO_MARKET_STREAM_ID {
@@ -147,6 +173,7 @@ pub fn render_market_status(ui: &mut egui::Ui, tokens: &DesignTokens, market: Op
             if bundle.position_valuations.is_empty() {
                 ui.label(RichText::new("Position valuations: none provided").color(tokens.on_surface_variant));
             } else {
+                ui.label(RichText::new("Position valuations:").color(tokens.on_surface));
                 for valuation in &bundle.position_valuations {
                     ui.label(
                         RichText::new(format!(
@@ -162,10 +189,7 @@ pub fn render_market_status(ui: &mut egui::Ui, tokens: &DesignTokens, market: Op
             }
             match &bundle.book_analytics {
                 Some(analytics) => {
-                    ui.label(
-                        RichText::new("Book analytics (from generation snapshot):")
-                            .color(tokens.on_surface),
-                    );
+                    ui.label(RichText::new("Book analytics (from generation snapshot):").color(tokens.on_surface));
                     render_book_analytics(ui, tokens, analytics);
                 }
                 None => {
@@ -215,21 +239,27 @@ pub fn render_market_visual(
         );
         return;
     };
-    match (a.best_bid_paise, a.best_ask_paise) {
-        (Some(bid), Some(ask)) => {
-            ui.label(format!(
-                "Best bid: {}   Best ask: {}",
-                format_price_inr(Price(bid)),
-                format_price_inr(Price(ask))
-            ));
+    // Independent bid and ask availability: each side is shown as its own
+    // state — provided, unavailable, or missing — never as an implied zero.
+    ui.horizontal(|ui| {
+        match a.best_bid_paise {
+            Some(bid) => {
+                ui.label(RichText::new(format!("Best bid: {}", format_price_inr(Price(bid)))).color(tokens.on_surface));
+            }
+            None => {
+                ui.label(RichText::new("Best bid: Unavailable").color(tokens.on_surface_variant));
+            }
         }
-        _ => {
-            ui.label(
-                RichText::new("Best bid / ask: Unavailable (not provided by the snapshot).")
-                    .color(tokens.on_surface_variant),
-            );
+        ui.add_space(16.0);
+        match a.best_ask_paise {
+            Some(ask) => {
+                ui.label(RichText::new(format!("Best ask: {}", format_price_inr(Price(ask)))).color(tokens.on_surface));
+            }
+            None => {
+                ui.label(RichText::new("Best ask: Unavailable").color(tokens.on_surface_variant));
+            }
         }
-    }
+    });
     match a.mid_price_paise {
         Some(mid) => ui.label(format!("Mid price: {}", format_price_inr(Price(mid)))),
         None => ui.label("Mid price: Unavailable"),
@@ -238,46 +268,33 @@ pub fn render_market_visual(
         Some(spread) => ui.label(format!("Spread: {}", format_price_inr(Price(spread)))),
         None => ui.label("Spread: Unavailable"),
     };
-    match (a.bid_depth_qty, a.ask_depth_qty) {
-        (Some(bid), Some(ask)) => {
-            let span = bid.max(ask).max(1) as f32;
-            ui.add(
-                egui::ProgressBar::new(bid.max(0) as f32 / span)
-                    .text(format!(
-                        "Bid depth: {bid} shares / {} levels",
-                        a.bid_depth_levels
-                    ))
-                    .fill(tokens.success),
-            );
-            ui.add(
-                egui::ProgressBar::new(ask.max(0) as f32 / span)
-                    .text(format!(
-                        "Ask depth: {ask} shares / {} levels",
-                        a.ask_depth_levels
-                    ))
-                    .fill(tokens.error),
-            );
-        }
-        (bid, ask) => {
-            // An unavailable quantity is never drawn as a zero-length bar.
-            match bid {
-                Some(q) => {
-                    ui.label(format!("Bid depth: {q} shares / {} levels", a.bid_depth_levels));
-                }
-                None => {
-                    ui.label("Bid depth: Unavailable");
-                }
+    // Measured depth presentation: bid and ask depth as separate quantities
+    // with level counts. Unavailable (None) is kept distinct from empty (Some(0)).
+    ui.horizontal(|ui| {
+        match (a.bid_depth_qty, a.bid_depth_levels) {
+            (Some(qty), levels) if levels > 0 && qty > 0 => {
+                ui.label(RichText::new(format!("Bid depth: {} shares / {} level(s)", qty, levels)).color(tokens.on_surface));
             }
-            match ask {
-                Some(q) => {
-                    ui.label(format!("Ask depth: {q} shares / {} levels", a.ask_depth_levels));
-                }
-                None => {
-                    ui.label("Ask depth: Unavailable");
-                }
+            (Some(0), _) | (Some(_), 0) => {
+                ui.label(RichText::new("Bid depth: 0 shares (empty)").color(tokens.on_surface_variant));
+            }
+            _ => {
+                ui.label(RichText::new("Bid depth: Unavailable").color(tokens.on_surface_variant));
             }
         }
-    }
+        ui.add_space(16.0);
+        match (a.ask_depth_qty, a.ask_depth_levels) {
+            (Some(qty), levels) if levels > 0 && qty > 0 => {
+                ui.label(RichText::new(format!("Ask depth: {} shares / {} level(s)", qty, levels)).color(tokens.on_surface));
+            }
+            (Some(0), _) | (Some(_), 0) => {
+                ui.label(RichText::new("Ask depth: 0 shares (empty)").color(tokens.on_surface_variant));
+            }
+            _ => {
+                ui.label(RichText::new("Ask depth: Unavailable").color(tokens.on_surface_variant));
+            }
+        }
+    });
     ui.label(
         RichText::new(format!(
             "Source: {}   Freshness: {:?}   Update rate: {}",
@@ -312,11 +329,120 @@ pub fn render_market_visual(
     );
 }
 
-/// Render backend-provided book analytics verbatim. Every `Option` field
-/// is shown as its provided value or "Unavailable"; nothing is computed
-/// or derived here, and no bid/ask price is reconstructed from
-/// spread/mid. `BookAnalyticsSnapshot` carries no best-bid/best-ask price
-/// and no per-level prices, so those stay explicitly unavailable.
+/// Dedicated market depth screen (V05): separates observed liquidity from
+/// modeled liquidity. Only shows measured levels; a bar dataset has no
+/// visible queue. Every field is rendered verbatim from the snapshot;
+/// nothing is synthesized or extrapolated.
+pub fn render_market_depth(
+    ui: &mut egui::Ui,
+    tokens: &DesignTokens,
+    market: Option<&GenerationSnapshot>,
+) {
+    ui.heading(RichText::new("Market depth (observed)").color(tokens.on_surface));
+    ui.add_space(8.0);
+    let Some(m) = market else {
+        empty_state(
+            ui,
+            tokens,
+            "Market depth unavailable",
+            "No generation snapshot is loaded; depth cannot be observed.",
+        );
+        return;
+    };
+    let Some(a) = m.book_analytics.as_ref() else {
+        empty_state(
+            ui,
+            tokens,
+            "No order-book analytics",
+            "This snapshot carries no order-book analytics; a bar dataset has no visible queue.",
+        );
+        return;
+    };
+    // Book fidelity: derived directly from typed SourceClass and measured
+    // depth quantities, never from Debug formatting or an assumed default.
+    let has_depth = a.bid_depth_qty.is_some() || a.ask_depth_qty.is_some();
+    let (fidelity_kind, fidelity_label) = match a.source_class {
+        Some(hft_app::SourceClass::Synthetic) if has_depth => {
+            (StatusKind::Ok, "Book fidelity: Observed depth (synthetic source)")
+        }
+        Some(hft_app::SourceClass::HistoricalLocal) if has_depth => {
+            (StatusKind::Ok, "Book fidelity: Observed depth (historical local source)")
+        }
+        Some(hft_app::SourceClass::Synthetic) => {
+            (StatusKind::Warning, "Book fidelity: Depth not observed (synthetic, bar-only or empty)")
+        }
+        Some(hft_app::SourceClass::HistoricalLocal) => {
+            (StatusKind::Warning, "Book fidelity: Depth not observed (historical local, bar-only or empty)")
+        }
+        Some(hft_app::SourceClass::UnknownSource) | None => {
+            (StatusKind::Unknown, "Book fidelity: Unknown source")
+        }
+    };
+    status_indicator(ui, tokens, fidelity_kind, fidelity_label);
+    ui.add_space(8.0);
+    ui.label(RichText::new(format!("Book sequence: {}", a.sequence.map_or_else(|| "Unavailable".to_string(), |s| s.to_string()))).color(tokens.on_surface));
+    ui.add_space(8.0);
+    ui.label(RichText::new("Bid levels").strong().color(tokens.on_surface));
+    match (a.bid_depth_qty, a.bid_depth_levels) {
+        (Some(0), _) => {
+            ui.label(RichText::new("0 shares (empty)").color(tokens.on_surface_variant));
+        }
+        (Some(qty), levels) => {
+            ui.label(RichText::new(format!("{} shares across {} level(s)", qty, levels)).color(tokens.on_surface));
+        }
+        (None, _) => {
+            ui.label(RichText::new("Unavailable").color(tokens.on_surface_variant));
+        }
+    }
+    ui.add_space(8.0);
+    ui.label(RichText::new("Ask levels").strong().color(tokens.on_surface));
+    match (a.ask_depth_qty, a.ask_depth_levels) {
+        (Some(0), _) => {
+            ui.label(RichText::new("0 shares (empty)").color(tokens.on_surface_variant));
+        }
+        (Some(qty), levels) => {
+            ui.label(RichText::new(format!("{} shares across {} level(s)", qty, levels)).color(tokens.on_surface));
+        }
+        (None, _) => {
+            ui.label(RichText::new("Unavailable").color(tokens.on_surface_variant));
+        }
+    }
+    ui.add_space(8.0);
+    ui.label(RichText::new("Best bid price").strong().color(tokens.on_surface));
+    match a.best_bid_paise {
+        Some(p) => ui.label(RichText::new(format_price_inr(Price(p))).color(tokens.on_surface)),
+        None => ui.label(RichText::new("Price unknown").color(tokens.on_surface_variant)),
+    };
+    ui.label(RichText::new("Best ask price").strong().color(tokens.on_surface));
+    match a.best_ask_paise {
+        Some(p) => ui.label(RichText::new(format_price_inr(Price(p))).color(tokens.on_surface)),
+        None => ui.label(RichText::new("Price unknown").color(tokens.on_surface_variant)),
+    };
+    ui.add_space(8.0);
+    ui.label(RichText::new(format!("Book generation: {}", m.market_generation)).color(tokens.on_surface_variant));
+    ui.label(RichText::new(format!("Freshness: {:?}", m.data_freshness)).color(tokens.on_surface_variant));
+    ui.add_space(8.0);
+    let continuity = match (a.sequence, m.data_freshness) {
+        (Some(seq), DataFreshness::Fresh) => {
+            format!("Depth continuity: sequence {seq} on fresh generation {}", m.market_generation)
+        }
+        (Some(seq), DataFreshness::Stale) => {
+            format!("Depth continuity: sequence {seq} is stale (generation {})", m.market_generation)
+        }
+        (Some(seq), DataFreshness::Unknown) => {
+            format!("Depth continuity: sequence {seq} freshness unknown (generation {})", m.market_generation)
+        }
+        (None, _) => "Depth continuity: Unavailable (no book sequence reported)".to_string(),
+    };
+    ui.label(RichText::new(continuity).color(tokens.on_surface_variant));
+    ui.add_space(8.0);
+    ui.label(
+        RichText::new("Only measured levels are shown. No queue depth, trade size, or fill likelihood is computed from a candle. No level is synthesized.")
+            .size(crate::theme::TYPE_BODY_SM)
+            .color(tokens.on_surface_variant),
+    );
+}
+
 pub fn render_book_analytics(
     ui: &mut egui::Ui,
     tokens: &DesignTokens,
@@ -466,6 +592,8 @@ pub fn render_returns(
         let value = amount.map(format_money_inr).unwrap_or_else(|| "Unavailable".to_string());
         ui.label(RichText::new(format!("{label}: {value}")).color(tokens.on_surface));
     }
+    ui.add_space(8.0);
+    render_pnl_waterfall(ui, tokens, snapshot, history);
     let Some(hist) = history else {
         ui.label("Loading financial history…");
         return;
@@ -485,9 +613,11 @@ pub fn render_returns(
         for p in &hist.positions {
             ui.label(
                 RichText::new(format!(
-                    "{} qty={} avg={} cost={}",
+                    "{} confirmed={} reserved={} available={} avg={} cost={}",
                     p.instrument_id,
                     format_qty(p.quantity),
+                    format_qty(p.reserved_qty),
+                    format_qty(p.available_qty),
                     format_price_inr(p.avg_price),
                     format_money_inr(p.cost_basis)
                 ))
@@ -495,6 +625,63 @@ pub fn render_returns(
             );
         }
     }
+}
+
+/// Authoritative P&L waterfall table (`V6-26`): Starting Capital ->
+/// Realized P&L -> Unrealized P&L -> Cumulative Fees -> Net P&L.
+/// Missing values remain explicitly `Unavailable`, never inferred as zero.
+pub fn render_pnl_waterfall(
+    ui: &mut egui::Ui,
+    tokens: &DesignTokens,
+    snapshot: &AccountSnapshot,
+    history: Option<&FinancialHistory>,
+) {
+    ui.label(RichText::new("P&L Waterfall (authoritative)").strong().color(tokens.on_surface));
+    let starting = snapshot
+        .starting_capital
+        .or_else(|| history.and_then(|h| h.starting_capital));
+    let realized = snapshot
+        .realized_pnl
+        .or_else(|| history.and_then(|h| h.realized_pnl));
+    let unrealized = snapshot.unrealized_pnl;
+    let fees = snapshot
+        .fees
+        .or_else(|| history.and_then(|h| h.cumulative_fees));
+    let net = snapshot.net_pnl;
+    let rows: [(&str, Option<Money>, bool); 5] = [
+        ("Starting Capital", starting, false),
+        ("Realized P&L", realized, true),
+        ("Unrealized P&L", unrealized, true),
+        ("Cumulative Fees", fees, false),
+        ("Net P&L", net, true),
+    ];
+    egui::Grid::new("pnl_waterfall_table")
+        .striped(true)
+        .num_columns(2)
+        .show(ui, |ui| {
+            ui.label(RichText::new("Component").strong().color(tokens.on_surface));
+            ui.label(RichText::new("Amount (INR)").strong().color(tokens.on_surface));
+            ui.end_row();
+            for (label, value, signed) in rows {
+                ui.label(RichText::new(label).color(tokens.on_surface));
+                let formatted = match value {
+                    Some(v) if signed => format_pnl_inr(v),
+                    Some(v) => format_money_inr(v),
+                    None => "Unavailable".to_string(),
+                };
+                ui.label(
+                    RichText::new(formatted)
+                        .monospace()
+                        .color(if value.is_some() {
+                            tokens.on_surface
+                        } else {
+                            tokens.on_surface_variant
+                        }),
+                );
+                ui.end_row();
+            }
+        });
+    ui.add_space(8.0);
 }
 
 /// Filter over authoritative order states. `Unknown` is deliberately its own
@@ -726,8 +913,8 @@ pub fn render_orders(
     cancel_request
 }
 
-/// Position presentation. Only backend-provided fields are shown; absent
-/// fields stay explicitly unavailable instead of being invented.
+/// Position presentation (`V6-26`). Displays authoritative confirmed,
+/// reserved, and available quantities from the OMS alongside valuation marks.
 pub fn render_positions(
     ui: &mut egui::Ui,
     tokens: &DesignTokens,
@@ -751,11 +938,12 @@ pub fn render_positions(
     egui::ScrollArea::horizontal().show(ui, |ui| {
         egui::Grid::new("positions_table")
             .striped(true)
-            .num_columns(9)
+            .num_columns(10)
             .show(ui, |ui| {
                 for h in [
                     "Instrument",
-                    "Qty",
+                    "Qty (Confirmed)",
+                    "Reserved",
                     "Available",
                     "Cost basis",
                     "Avg price",
@@ -770,8 +958,8 @@ pub fn render_positions(
                 for p in &hist.positions {
                     ui.label(p.instrument_id.as_str());
                     ui.label(format_qty(p.quantity));
-                    // The backend provides no reserved/available split.
-                    ui.label("Unavailable");
+                    ui.label(format_qty(p.reserved_qty));
+                    ui.label(format_qty(p.available_qty));
                     ui.label(format_money_inr(p.cost_basis));
                     ui.label(format_price_inr(p.avg_price));
                     match valuations.iter().find(|v| v.instrument_id == p.instrument_id) {
@@ -802,7 +990,7 @@ pub fn render_positions(
     });
     ui.label(
         RichText::new(
-            "Available/reserved quantity and per-position realized P&L are not provided by the backend; account-level values appear on Returns.",
+            "Confirmed, reserved, and available quantities come directly from the OMS. Per-position realized P&L is not provided; account-level values appear on Returns.",
         )
         .color(tokens.on_surface_variant),
     );
@@ -865,6 +1053,39 @@ fn render_evaluation_result(
     );
 }
 
+#[derive(Clone, Debug)]
+struct StrategyCatalogRow {
+    id: String,
+    version: String,
+    display_name: String,
+    warmup_bars: usize,
+    uses_randomness: bool,
+    simulation_only: bool,
+}
+
+fn cached_strategy_catalog() -> &'static Result<Vec<StrategyCatalogRow>, String> {
+    static CATALOG: std::sync::OnceLock<Result<Vec<StrategyCatalogRow>, String>> =
+        std::sync::OnceLock::new();
+    CATALOG.get_or_init(|| {
+        tide_lab::strategy::StrategyCatalog::with_builtin_defaults()
+            .map(|catalog| {
+                catalog
+                    .list_descriptors()
+                    .into_iter()
+                    .map(|desc| StrategyCatalogRow {
+                        id: desc.id.clone(),
+                        version: desc.version.to_string(),
+                        display_name: desc.display_name.clone(),
+                        warmup_bars: desc.warmup_bars,
+                        uses_randomness: desc.uses_randomness,
+                        simulation_only: desc.simulation_only,
+                    })
+                    .collect()
+            })
+            .map_err(|err| err.to_string())
+    })
+}
+
 /// Functional Strategy workspace: selects an existing lab strategy, validates
 /// parameters, runs the evaluation off the UI thread and shows only results the
 /// lab actually produced. It never touches the trading account or OMS.
@@ -886,6 +1107,46 @@ pub fn render_strategy(
     ui.add_space(8.0);
     ui.label(RichText::new("Strategy").strong().color(tokens.on_surface));
     ui.label("tide-lab baseline (three-bid rule) - supported");
+    match cached_strategy_catalog() {
+        Ok(rows) => {
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("Registered tide-lab catalog descriptors (cached, read-only)")
+                    .strong()
+                    .color(tokens.on_surface),
+            );
+            egui::ScrollArea::horizontal().show(ui, |ui| {
+                egui::Grid::new("strategy_catalog_grid")
+                    .striped(true)
+                    .num_columns(6)
+                    .show(ui, |ui| {
+                        for h in ["ID", "Version", "Display Name", "Warmup", "Random", "Class"] {
+                            ui.label(RichText::new(h).strong().color(tokens.on_surface));
+                        }
+                        ui.end_row();
+                        for desc in rows {
+                            ui.label(RichText::new(desc.id.as_str()).monospace());
+                            ui.label(desc.version.as_str());
+                            ui.label(desc.display_name.as_str());
+                            ui.label(desc.warmup_bars.to_string());
+                            ui.label(if desc.uses_randomness { "Yes" } else { "No" });
+                            ui.label(if desc.simulation_only {
+                                "SIMULATION_ONLY"
+                            } else {
+                                "BLOCKED"
+                            });
+                            ui.end_row();
+                        }
+                    });
+            });
+        }
+        Err(err) => {
+            ui.label(
+                RichText::new(format!("Strategy catalog unavailable: {err}"))
+                    .color(tokens.warning),
+            );
+        }
+    }
     ui.label(
         RichText::new(
             "Momentum, depth and cost agents are documented in the lab but have no desktop adapter in this build: Unavailable.",
@@ -984,21 +1245,212 @@ pub fn render_strategy(
     }
     if !history.is_empty() {
         ui.add_space(8.0);
-        ui.label(RichText::new("Previous results (this session)").strong().color(tokens.on_surface));
-        for r in history.iter().rev().take(3) {
-            ui.label(format!(
-                "{} | {} | tick {} | rows {} | net {} paise | {}",
-                r.dataset_label,
-                r.policy_label,
-                r.tick_paise,
-                r.dataset_rows,
-                r.closed_net_paise,
-                r.final_state
-            ))
-            .on_hover_text(format!("SHA-256 {}", r.dataset_fingerprint_sha256));
-        }
+        ui.label(RichText::new("Session evaluation comparison").strong().color(tokens.on_surface));
+        egui::ScrollArea::horizontal().show(ui, |ui| {
+            egui::Grid::new("strategy_comparison_grid")
+                .striped(true)
+                .num_columns(7)
+                .show(ui, |ui| {
+                    for h in ["Dataset", "Policy", "Tick", "Rows", "Entries", "Net P&L (paise)", "Final State"] {
+                        ui.label(RichText::new(h).strong().color(tokens.on_surface));
+                    }
+                    ui.end_row();
+                    for r in history.iter().rev().take(8) {
+                        ui.label(r.dataset_label.as_str())
+                            .on_hover_text(format!("SHA-256 {}", r.dataset_fingerprint_sha256));
+                        ui.label(r.policy_label.as_str());
+                        ui.label(r.tick_paise.to_string());
+                        ui.label(r.dataset_rows.to_string());
+                        ui.label(r.entries.to_string());
+                        ui.label(RichText::new(r.closed_net_paise.to_string()).monospace());
+                        ui.label(r.final_state.as_str());
+                        ui.end_row();
+                    }
+                });
+        });
     }
     action
+}
+
+/// Cached read-only row from a local V6-17/V6-18 experiment manifest.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExperimentSummaryRow {
+    pub experiment_id: String,
+    pub strategy_id: String,
+    pub trial_count: String,
+    pub verdict: String,
+    pub rejected: bool,
+}
+
+/// Non-blocking UI cache preventing per-frame disk I/O in `render_strategy`.
+#[derive(Clone, Debug, Default)]
+pub struct ExperimentRegistryCache {
+    pub rows: Vec<ExperimentSummaryRow>,
+    pub loaded: bool,
+    pub error: Option<String>,
+    pub last_dir: String,
+}
+
+impl ExperimentRegistryCache {
+    /// Bounded read-only scan performed lazily or on explicit operator refresh.
+    pub fn refresh(&mut self, dir: &str, max_rows: usize) {
+        self.rows.clear();
+        self.loaded = true;
+        self.last_dir = dir.to_string();
+        let path = std::path::Path::new(dir);
+        if !path.is_dir() {
+            self.error = Some(format!(
+                "No local experiment directory found at {dir} (Unavailable)."
+            ));
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(path) else {
+            self.error = Some(format!(
+                "Cannot read experiment directory {dir} (Unavailable)."
+            ));
+            return;
+        };
+        self.error = None;
+        let cap = max_rows.min(32);
+        let json_paths: Vec<_> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
+            .take(cap)
+            .collect();
+        for p in json_paths {
+            let Ok(meta) = p.metadata() else {
+                continue;
+            };
+            if !meta.is_file() || meta.len() > 65_536 {
+                continue;
+            }
+            let file_name = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("unknown.json")
+                .to_string();
+            match std::fs::read_to_string(&p)
+                .ok()
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            {
+                Some(v) => {
+                    let experiment_id = v
+                        .get("experiment_id")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or(file_name.as_str())
+                        .to_string();
+                    let strategy_id = v
+                        .get("strategy_id")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("Unavailable")
+                        .to_string();
+                    let trial_count = v
+                        .get("trial_count")
+                        .and_then(|x| x.as_u64())
+                        .map(|n| n.to_string())
+                        .unwrap_or_else(|| "Unavailable".to_string());
+                    let verdict = v
+                        .get("verdict")
+                        .or_else(|| v.get("status"))
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("UNVERIFIED")
+                        .to_string();
+                    let rejected = verdict.to_ascii_uppercase() != "QUALIFIED";
+                    self.rows.push(ExperimentSummaryRow {
+                        experiment_id,
+                        strategy_id,
+                        trial_count,
+                        verdict,
+                        rejected,
+                    });
+                }
+                None => {
+                    self.rows.push(ExperimentSummaryRow {
+                        experiment_id: file_name,
+                        strategy_id: "Unavailable".to_string(),
+                        trial_count: "Unavailable".to_string(),
+                        verdict: "MALFORMED".to_string(),
+                        rejected: true,
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// Zero-I/O renderer for cached local V6-17/V6-18 experiment manifests (`V6-25`).
+pub fn render_experiment_registry_cached(
+    ui: &mut egui::Ui,
+    tokens: &DesignTokens,
+    cache: &ExperimentRegistryCache,
+) {
+    ui.add_space(12.0);
+    ui.label(
+        RichText::new("Local Experiment Registry (cached, read-only V6-17 / V6-18 summary)")
+            .strong()
+            .color(tokens.on_surface),
+    );
+    if !cache.loaded {
+        ui.label(
+            RichText::new("Not loaded yet.").color(tokens.on_surface_variant),
+        );
+        return;
+    }
+    if let Some(err) = &cache.error {
+        ui.label(RichText::new(err).color(tokens.on_surface_variant));
+        return;
+    }
+    if cache.rows.is_empty() {
+        ui.label(
+            RichText::new("No experiment manifests (*.json) present in this directory.")
+                .color(tokens.on_surface_variant),
+        );
+        return;
+    }
+    egui::ScrollArea::horizontal().show(ui, |ui| {
+        egui::Grid::new("experiment_registry_grid")
+            .striped(true)
+            .num_columns(5)
+            .show(ui, |ui| {
+                for h in ["Experiment ID", "Strategy", "Trials", "Verdict", "Activation"] {
+                    ui.label(RichText::new(h).strong().color(tokens.on_surface));
+                }
+                ui.end_row();
+                for row in &cache.rows {
+                    ui.label(RichText::new(row.experiment_id.as_str()).monospace());
+                    ui.label(row.strategy_id.as_str());
+                    ui.label(row.trial_count.as_str());
+                    ui.label(
+                        RichText::new(row.verdict.as_str()).color(if row.rejected {
+                            tokens.error
+                        } else {
+                            tokens.warning
+                        }),
+                    );
+                    ui.label(
+                        RichText::new(if row.rejected {
+                            "Non-activatable (rejected/unverified)"
+                        } else {
+                            "Read-only (no live activation)"
+                        })
+                        .color(tokens.on_surface_variant),
+                    );
+                    ui.end_row();
+                }
+            });
+    });
+}
+
+/// Convenience wrapper for callers that explicitly want a one-shot summary read.
+pub fn render_experiment_registry_summary(
+    ui: &mut egui::Ui,
+    tokens: &DesignTokens,
+    dir: &str,
+) {
+    let mut cache = ExperimentRegistryCache::default();
+    cache.refresh(dir, 32);
+    render_experiment_registry_cached(ui, tokens, &cache);
 }
 
 pub fn render_safety(ui: &mut egui::Ui, tokens: &DesignTokens, risk: &RiskStateView) {
@@ -1061,6 +1513,30 @@ pub fn render_settings(ui: &mut egui::Ui, tokens: &DesignTokens) {
             "Navigation collapses below 1040 px and summary panels stack below 790 px.",
         )
         .color(tokens.on_surface_variant),
+    );
+    ui.add_space(8.0);
+    ui.label(RichText::new("Accessibility").strong().color(tokens.on_surface));
+    ui.label(
+        RichText::new("Text zoom and OS scale are preserved separately. Emergency stop remains reachable at all zoom levels and in compact layouts.")
+            .color(tokens.on_surface_variant),
+    );
+    ui.label(
+        RichText::new("Unavailable actions show a visible reason without requiring pointer hover.")
+            .color(tokens.on_surface_variant),
+    );
+    ui.label(
+        RichText::new("Focus returns to a safe control after overlays close.")
+            .color(tokens.on_surface_variant),
+    );
+    ui.add_space(8.0);
+    ui.label(RichText::new("Safety").strong().color(tokens.on_surface));
+    ui.label(
+        RichText::new("Appearance reset affects only layout and color preferences. Broker settings remain read-only. Execution is permanently unavailable.")
+            .color(tokens.on_surface_variant),
+    );
+    ui.label(
+        RichText::new("Settings persist to the local store when available. Unavailable store means changes may not persist across restarts.")
+            .color(tokens.on_surface_variant),
     );
 }
 
@@ -1143,6 +1619,191 @@ pub fn render_connections(
     render_settings(ui, tokens);
 }
 
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum UiExperienceMode {
+    #[default]
+    Beginner,
+    Advanced,
+}
+
+impl UiExperienceMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            UiExperienceMode::Beginner => "Beginner (guided)",
+            UiExperienceMode::Advanced => "Advanced (diagnostic)",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct UiSettingsState {
+    pub mode: crate::theme::ThemeMode,
+    pub text_zoom: f32,
+    pub experience: UiExperienceMode,
+    pub constrained_pressure_mode: bool,
+    pub status_note: Option<String>,
+}
+
+impl Default for UiSettingsState {
+    fn default() -> Self {
+        Self {
+            mode: crate::theme::ThemeMode::Dark,
+            text_zoom: 1.0,
+            experience: UiExperienceMode::Beginner,
+            constrained_pressure_mode: false,
+            status_note: None,
+        }
+    }
+}
+
+/// Interactive display, accessibility, and experience settings (`V6-23`).
+/// Never modifies risk limits, execution mode, or provider permissions.
+pub fn render_settings_controls(
+    ui: &mut egui::Ui,
+    tokens: &DesignTokens,
+    settings: &mut UiSettingsState,
+) {
+    ui.add_space(8.0);
+    ui.label(RichText::new("Interactive Appearance & Accessibility").strong().color(tokens.on_surface));
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Theme:");
+        for mode in crate::theme::ThemeMode::ALL {
+            if ui
+                .selectable_label(settings.mode == mode, mode.label())
+                .clicked()
+            {
+                settings.mode = mode;
+                settings.status_note = Some(format!("Theme switched to {}.", mode.label()));
+            }
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Text zoom (preserves OS scale):");
+        if ui.button("-").clicked() {
+            settings.text_zoom = crate::theme::clamp_text_zoom(settings.text_zoom - 0.1);
+        }
+        let mut zoom = settings.text_zoom;
+        if ui
+            .add(egui::Slider::new(
+                &mut zoom,
+                crate::theme::MIN_TEXT_ZOOM..=crate::theme::MAX_TEXT_ZOOM,
+            ).step_by(0.05))
+            .changed()
+        {
+            settings.text_zoom = crate::theme::clamp_text_zoom(zoom);
+        }
+        if ui.button("+").clicked() {
+            settings.text_zoom = crate::theme::clamp_text_zoom(settings.text_zoom + 0.1);
+        }
+        if ui.button("Reset appearance").clicked() {
+            settings.mode = crate::theme::ThemeMode::Dark;
+            settings.text_zoom = 1.0;
+            settings.status_note = Some("Appearance reset to Dark / 1.00x (trading state untouched).".to_string());
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Interface mode:");
+        ui.selectable_value(&mut settings.experience, UiExperienceMode::Beginner, UiExperienceMode::Beginner.label());
+        ui.selectable_value(&mut settings.experience, UiExperienceMode::Advanced, UiExperienceMode::Advanced.label());
+    });
+    ui.checkbox(
+        &mut settings.constrained_pressure_mode,
+        "Constrained memory / pressure budget (caps UI caches only; never drops financial events)",
+    );
+    ui.horizontal_wrapped(|ui| {
+        status_indicator(ui, tokens, StatusKind::Info, "SIMULATION_ONLY (read-only)");
+        status_indicator(ui, tokens, StatusKind::Info, "PROVIDERS_OFF (default, read-only)");
+    });
+    if let Some(note) = &settings.status_note {
+        ui.label(RichText::new(note).color(tokens.on_surface_variant));
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SetupChecklistState {
+    pub account_selected: bool,
+    pub limits_reviewed: bool,
+    pub offline_confirmed: bool,
+    pub simulation_only_acknowledged: bool,
+    pub completed: bool,
+}
+
+/// Interactive onboarding checklist (`V6-23`). Returns `true` only when the
+/// operator explicitly confirms all offline simulation prerequisites.
+pub fn render_first_time_setup_interactive(
+    ui: &mut egui::Ui,
+    tokens: &DesignTokens,
+    state: &mut SetupChecklistState,
+) -> bool {
+    render_first_time_setup(ui, tokens);
+    ui.add_space(12.0);
+    ui.label(RichText::new("Onboarding Checklist").strong().color(tokens.on_surface));
+    ui.checkbox(&mut state.account_selected, "1. Confirm isolated local simulation account (never overwrites existing data)");
+    ui.checkbox(&mut state.limits_reviewed, "2. Review read-only risk limits and emergency stop control");
+    ui.checkbox(&mut state.offline_confirmed, "3. Confirm offline sources only (PROVIDERS_OFF, no broker credentials)");
+    ui.checkbox(&mut state.simulation_only_acknowledged, "4. Acknowledge SIMULATION_ONLY mode (no real orders)");
+    let all_checked = state.account_selected
+        && state.limits_reviewed
+        && state.offline_confirmed
+        && state.simulation_only_acknowledged;
+    ui.add_space(8.0);
+    let clicked = ui
+        .add_enabled(
+            all_checked && !state.completed,
+            egui::Button::new("Confirm offline simulation setup"),
+        )
+        .clicked();
+    if clicked {
+        state.completed = true;
+    }
+    if state.completed {
+        status_indicator(ui, tokens, StatusKind::Ok, "Offline simulation setup confirmed for this session");
+    } else if !all_checked {
+        ui.label(
+            RichText::new("Unavailable: complete all 4 checklist items to confirm setup.")
+                .color(tokens.on_surface_variant),
+        );
+    }
+    clicked
+}
+
+/// Complete 22-target view disposition matrix routed through the shell (`V6-45`).
+pub fn render_view_matrix(ui: &mut egui::Ui, tokens: &DesignTokens) {
+    ui.heading(RichText::new("View Disposition Matrix (22 Targets)").color(tokens.on_surface));
+    ui.add_space(8.0);
+    ui.label(
+        RichText::new(
+            "Every target view is accounted for with an explicit disposition and reason. No blocked or deferred view is silently stubbed as working.",
+        )
+        .color(tokens.on_surface_variant),
+    );
+    ui.add_space(8.0);
+    egui::ScrollArea::horizontal().show(ui, |ui| {
+        egui::Grid::new("view_matrix_grid")
+            .striped(true)
+            .num_columns(5)
+            .show(ui, |ui| {
+                for h in ["#", "Target View", "Route", "Disposition", "Reason / Notes"] {
+                    ui.label(RichText::new(h).strong().color(tokens.on_surface));
+                }
+                ui.end_row();
+                for entry in crate::components::VIEW_DISPOSITIONS {
+                    let kind = match entry.disposition {
+                        crate::components::ViewDisposition::Implemented => StatusKind::Ok,
+                        crate::components::ViewDisposition::Deferred => StatusKind::Warning,
+                        crate::components::ViewDisposition::Blocked => StatusKind::Error,
+                    };
+                    ui.label(entry.index.to_string());
+                    ui.label(RichText::new(entry.label).color(tokens.on_surface));
+                    ui.label(RichText::new(entry.route).monospace());
+                    status_indicator(ui, tokens, kind, entry.disposition.label());
+                    ui.label(RichText::new(entry.reason).color(tokens.on_surface_variant));
+                    ui.end_row();
+                }
+            });
+    });
+}
+
 pub fn render_first_time_setup(ui: &mut egui::Ui, tokens: &DesignTokens) {
     ui.heading(RichText::new("First-Time Setup").color(tokens.on_surface));
     ui.add_space(8.0);
@@ -1152,6 +1813,12 @@ pub fn render_first_time_setup(ui: &mut egui::Ui, tokens: &DesignTokens) {
     ui.label(RichText::new("Existing accounts are never overwritten automatically.").color(tokens.on_surface_variant));
     ui.add_space(8.0);
     ui.label(RichText::new("Confirm explicitly before starting simulation.").color(tokens.on_surface_variant));
+    ui.add_space(8.0);
+    ui.label(RichText::new("Offline sources only: no network adapter, no credential collection, no model download.").color(tokens.on_surface_variant));
+    ui.add_space(8.0);
+    ui.label(RichText::new("Onboarding does not trigger automatic strategy selection or replay execution.").color(tokens.on_surface_variant));
+    ui.add_space(8.0);
+    ui.label(RichText::new("Broker settings are permanently read-only. Live trading is disabled.").color(tokens.on_surface_variant));
 }
 
 pub fn render_live_trading_authorization(ui: &mut egui::Ui, tokens: &DesignTokens) {
@@ -1218,6 +1885,289 @@ pub fn render_emergency_recovery(
     ui.add_space(8.0);
     ui.label(RichText::new("Authorized unlock requires explicit operator confirmation and is validated by the backend; it is never automatic.").color(tokens.on_surface_variant));
     ui.label(RichText::new("An active lock does not imply the account is safe or exposure is closed.").color(tokens.on_surface_variant));
+}
+
+/// Audit records screen with optional order-ID/text filter and pressure row cap (`V6-26`/`V6-30`).
+pub fn render_audit_records_filtered(
+    ui: &mut egui::Ui,
+    tokens: &DesignTokens,
+    audit: Option<&hft_app::ActivityAndAuditEvents>,
+    order_filter: &mut String,
+    max_rows: usize,
+) {
+    ui.heading(RichText::new("Audit records").color(tokens.on_surface));
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.label("Search by order ID / type:");
+        ui.add(egui::TextEdit::singleline(order_filter).char_limit(128));
+        if !order_filter.is_empty() && ui.button("Clear").clicked() {
+            order_filter.clear();
+        }
+    });
+    ui.add_space(6.0);
+    match audit {
+        None => {
+            empty_state(
+                ui,
+                tokens,
+                "Audit records unavailable",
+                "Activity and audit events have not been read from the control service.",
+            );
+        }
+        Some(events) => {
+            let needle = order_filter.trim().to_ascii_lowercase();
+            let filtered_audit: Vec<_> = events
+                .audit_events
+                .iter()
+                .filter(|ev| {
+                    needle.is_empty()
+                        || ev.id.to_string().contains(&needle)
+                        || ev.event_type.to_ascii_lowercase().contains(&needle)
+                        || ev.classification.to_ascii_lowercase().contains(&needle)
+                })
+                .take(max_rows)
+                .collect();
+            let filtered_activity: Vec<_> = events
+                .activity
+                .iter()
+                .rev()
+                .filter(|ev| {
+                    needle.is_empty()
+                        || ev.title.to_ascii_lowercase().contains(&needle)
+                        || ev
+                            .detail
+                            .as_deref()
+                            .is_some_and(|d| d.to_ascii_lowercase().contains(&needle))
+                })
+                .take(max_rows.min(25))
+                .collect();
+            ui.label(
+                RichText::new(format!(
+                    "Activity events: {}   Audit events: {} (showing up to {max_rows})",
+                    events.activity.len(),
+                    events.audit_events.len()
+                ))
+                .color(tokens.on_surface),
+            );
+            if events.dropped_event_count > 0 {
+                ui.label(
+                    RichText::new(format!("Dropped events: {}", events.dropped_event_count))
+                        .color(tokens.warning),
+                );
+            }
+            ui.add_space(8.0);
+            if !filtered_audit.is_empty() {
+                ui.label(RichText::new("Audit trail").strong().color(tokens.on_surface));
+                for ev in &filtered_audit {
+                    ui.label(
+                        RichText::new(format!("{} | {} | {}", ev.id, ev.event_type, ev.classification))
+                            .color(tokens.on_surface_variant),
+                    );
+                }
+            }
+            if !filtered_activity.is_empty() {
+                ui.add_space(8.0);
+                ui.label(RichText::new("Recent activity").strong().color(tokens.on_surface));
+                for ev in &filtered_activity {
+                    ui.label(
+                        RichText::new(format!("{} | {} | {:?}", ev.timestamp_ms, ev.title, ev.kind))
+                            .color(tokens.on_surface_variant),
+                    );
+                }
+            }
+            if filtered_audit.is_empty() && filtered_activity.is_empty() {
+                empty_state(
+                    ui,
+                    tokens,
+                    "No matching records",
+                    "No audit or activity events match the current filter in this session.",
+                );
+            }
+        }
+    }
+}
+
+/// Audit records screen (V19): traces order events through the order-scoped
+/// audit filter. Only safe event summaries are exposed; no raw journal
+/// payloads are loaded and no unrelated accounts are searched.
+pub fn render_audit_records(
+    ui: &mut egui::Ui,
+    tokens: &DesignTokens,
+    audit: Option<&hft_app::ActivityAndAuditEvents>,
+) {
+    let mut empty_filter = String::new();
+    render_audit_records_filtered(ui, tokens, audit, &mut empty_filter, 200);
+}
+
+/// Read-only view model for one bi-temporal local news/filings entry (`V6-41`/`V6-45`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewsRecordView {
+    pub record_id: String,
+    pub source: String,
+    pub published_at_utc: String,
+    pub observed_at_utc: String,
+    pub supersedes_record_id: Option<String>,
+    pub quarantined: bool,
+    pub quarantine_reason: Option<String>,
+    pub text_preview: String,
+}
+
+/// Bounded offline JSONL cache for `Financial News` (`V6-45`, `PROVIDERS_OFF`).
+#[derive(Clone, Debug, Default)]
+pub struct FinancialNewsCache {
+    pub records: Vec<NewsRecordView>,
+    pub loaded: bool,
+    pub error: Option<String>,
+}
+
+impl FinancialNewsCache {
+    pub fn refresh(&mut self, path: &str, max_rows: usize) {
+        self.records.clear();
+        self.loaded = true;
+        let p = std::path::Path::new(path);
+        if !p.is_file() {
+            self.error = Some(format!(
+                "No local bi-temporal news file at {path} (PROVIDERS_OFF; zero network fetch)."
+            ));
+            return;
+        }
+        let Ok(meta) = p.metadata() else {
+            self.error = Some(format!("Unable to inspect local news file {path}."));
+            return;
+        };
+        if meta.len() > 262_144 {
+            self.error = Some(
+                "Local news file exceeds 256 KiB bound; refused to preserve 8 GB RAM headroom."
+                    .to_string(),
+            );
+            return;
+        }
+        let Ok(raw) = std::fs::read_to_string(p) else {
+            self.error = Some(format!("Unable to read local news file {path}."));
+            return;
+        };
+        self.error = None;
+        for (idx, line) in raw.lines().enumerate().take(max_rows) {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            match serde_json::from_str::<serde_json::Value>(trimmed) {
+                Ok(v) => {
+                    let record_id = v.get("record_id").and_then(|x| x.as_str());
+                    let published = v.get("published_at_utc").and_then(|x| x.as_str());
+                    let observed = v.get("observed_at_utc").and_then(|x| x.as_str());
+                    let quarantined_opt = v.get("quarantined").and_then(|x| x.as_bool());
+                    let schema_valid = record_id.is_some()
+                        && published.is_some()
+                        && observed.is_some()
+                        && quarantined_opt.is_some();
+                    let preview: String = v
+                        .get("text")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .chars()
+                        .take(120)
+                        .collect();
+                    let (quarantined, quarantine_reason) = if schema_valid {
+                        (
+                            quarantined_opt.unwrap_or(true),
+                            v.get("quarantine_reason")
+                                .and_then(|x| x.as_str())
+                                .map(|s| s.to_string()),
+                        )
+                    } else {
+                        (true, Some("MALFORMED_SCHEMA".to_string()))
+                    };
+                    self.records.push(NewsRecordView {
+                        record_id: record_id.unwrap_or("unknown").to_string(),
+                        source: v
+                            .get("source")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("unknown")
+                            .to_string(),
+                        published_at_utc: published.unwrap_or("Unavailable").to_string(),
+                        observed_at_utc: observed.unwrap_or("Unavailable").to_string(),
+                        supersedes_record_id: v
+                            .get("supersedes_record_id")
+                            .and_then(|x| x.as_str())
+                            .map(|s| s.to_string()),
+                        quarantined,
+                        quarantine_reason,
+                        text_preview: preview,
+                    });
+                }
+                Err(_) => {
+                    self.records.push(NewsRecordView {
+                        record_id: format!("malformed-line-{}", idx + 1),
+                        source: "corrupt-jsonl".to_string(),
+                        published_at_utc: "Unavailable".to_string(),
+                        observed_at_utc: "Unavailable".to_string(),
+                        supersedes_record_id: None,
+                        quarantined: true,
+                        quarantine_reason: Some("MALFORMED_JSONL".to_string()),
+                        text_preview: String::new(),
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// Read-only bi-temporal financial news & filings screen (`V6-41`/`V6-45`).
+pub fn render_financial_news(
+    ui: &mut egui::Ui,
+    tokens: &DesignTokens,
+    cache: &FinancialNewsCache,
+) {
+    ui.heading(RichText::new("Financial News & Filings (read-only, PROVIDERS_OFF)").color(tokens.on_surface));
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new(
+            "Displays locally persisted bi-temporal records only. External feeds are disabled; corrections and quarantined/disputed items are visibly marked.",
+        )
+        .color(tokens.on_surface_variant),
+    );
+    ui.add_space(8.0);
+    if !cache.loaded {
+        empty_state(ui, tokens, "Not loaded", "Click Refresh news to inspect local records.");
+        return;
+    }
+    if let Some(err) = &cache.error {
+        empty_state(ui, tokens, "Local news unavailable", err);
+        return;
+    }
+    if cache.records.is_empty() {
+        empty_state(ui, tokens, "No news records", "The local JSONL archive is empty.");
+        return;
+    }
+    egui::ScrollArea::horizontal().show(ui, |ui| {
+        egui::Grid::new("financial_news_grid")
+            .striped(true)
+            .num_columns(6)
+            .show(ui, |ui| {
+                for h in ["ID", "Source", "Published UTC", "Observed UTC", "Status / Correction", "Preview"] {
+                    ui.label(RichText::new(h).strong().color(tokens.on_surface));
+                }
+                ui.end_row();
+                for rec in &cache.records {
+                    ui.label(RichText::new(rec.record_id.as_str()).monospace());
+                    ui.label(rec.source.as_str());
+                    ui.label(rec.published_at_utc.as_str());
+                    ui.label(rec.observed_at_utc.as_str());
+                    if rec.quarantined {
+                        let reason = rec.quarantine_reason.as_deref().unwrap_or("QUARANTINED");
+                        status_indicator(ui, tokens, StatusKind::Error, &format!("Quarantined: {reason}"));
+                    } else if let Some(prev) = &rec.supersedes_record_id {
+                        status_indicator(ui, tokens, StatusKind::Warning, &format!("Corrects {prev}"));
+                    } else {
+                        status_indicator(ui, tokens, StatusKind::Ok, "Observed");
+                    }
+                    ui.label(RichText::new(rec.text_preview.as_str()).color(tokens.on_surface_variant));
+                    ui.end_row();
+                }
+            });
+    });
 }
 
 pub fn render_advanced_mode(
@@ -1700,5 +2650,36 @@ mod tests {
             render_connections(ui, &crate::theme::DARK_TOKENS, &snap, None, "data", &risk);
         });
         assert!(conn.contains("Feed supervisor: BookReady { generation: 3 }"));
+    }
+
+    #[test]
+    fn caches_waterfall_filtered_audit_and_view_matrix_render_cleanly() {
+        let mut news = FinancialNewsCache::default();
+        let tmp = std::env::temp_dir().join("tide-ui-news-test.jsonl");
+        std::fs::write(
+            &tmp,
+            "{\"record_id\":\"n1\",\"source\":\"wire\",\"published_at_utc\":\"2026-04-01T09:00:00Z\",\"observed_at_utc\":\"2026-04-01T09:01:00Z\",\"quarantined\":false,\"text\":\"ok\"}\n{bad-json\n",
+        )
+        .unwrap();
+        news.refresh(tmp.to_str().unwrap(), 10);
+        let _ = std::fs::remove_file(&tmp);
+        assert!(news.loaded);
+        assert_eq!(news.records.len(), 2);
+        assert!(news.records[1].quarantined);
+
+        let exp = ExperimentRegistryCache::default();
+        let snap = test_snapshot();
+        let hist = test_history();
+        let mut filter = String::new();
+        let text = collect_ui_text(|ui| {
+            render_pnl_waterfall(ui, &crate::theme::DARK_TOKENS, &snap, Some(&hist));
+            render_experiment_registry_cached(ui, &crate::theme::DARK_TOKENS, &exp);
+            render_financial_news(ui, &crate::theme::DARK_TOKENS, &news);
+            render_audit_records_filtered(ui, &crate::theme::DARK_TOKENS, None, &mut filter, 10);
+            render_view_matrix(ui, &crate::theme::DARK_TOKENS);
+        });
+        assert!(text.contains("P&L Waterfall"));
+        assert!(text.contains("Financial News & Filings"));
+        assert!(text.contains("View Disposition Matrix (22 Targets)"));
     }
 }

@@ -7,9 +7,12 @@ use desktop_ui::{
 };
 use desktop_ui::evaluation::{EvaluationHandle, EvaluationResult, EvaluationStatus};
 use desktop_ui::screens::{
-    render_advanced_mode, render_connections, render_emergency_recovery, render_first_time_setup,
-    render_home, render_live_trading_authorization, render_orders, render_returns,
-    render_safety, render_strategy, OrderFilter, StrategyAction, StrategyForm,
+    render_advanced_mode, render_audit_records_filtered, render_connections,
+    render_emergency_recovery, render_experiment_registry_cached, render_financial_news,
+    render_first_time_setup_interactive, render_home, render_live_trading_authorization,
+    render_market_depth, render_orders, render_returns, render_safety, render_settings_controls,
+    render_strategy, render_view_matrix, ExperimentRegistryCache, FinancialNewsCache, OrderFilter,
+    SetupChecklistState, StrategyAction, StrategyForm, UiSettingsState,
 };
 use eframe::egui;
 use hft_app::{AppConfig, ControlEventKind};
@@ -34,6 +37,44 @@ enum View {
     LiveTradingAuthorization,
     EmergencyRecovery,
     AdvancedMode,
+    MarketDepth,
+    AuditRecords,
+    FinancialNews,
+    ViewMatrix,
+}
+
+/// Bounded UI memory/display budget (`V6-30`). Caps only presentation caches;
+/// accepted financial events and authoritative OMS state are never dropped.
+#[derive(Copy, Clone, Debug)]
+struct UiPressureBudget {
+    max_activity_items: usize,
+    max_strategy_history: usize,
+    max_audit_display_rows: usize,
+    max_history_display_rows: usize,
+}
+
+impl UiPressureBudget {
+    const NORMAL: Self = Self {
+        max_activity_items: hft_app::MAX_ACTIVITY_EVENTS,
+        max_strategy_history: 32,
+        max_audit_display_rows: hft_app::MAX_AUDIT_EVENTS_PER_READ,
+        max_history_display_rows: hft_app::MAX_HISTORY_ENTRIES,
+    };
+
+    const CONSTRAINED: Self = Self {
+        max_activity_items: 50,
+        max_strategy_history: 8,
+        max_audit_display_rows: 50,
+        max_history_display_rows: 100,
+    };
+
+    fn for_settings(settings: &UiSettingsState) -> Self {
+        if settings.constrained_pressure_mode {
+            Self::CONSTRAINED
+        } else {
+            Self::NORMAL
+        }
+    }
 }
 
 struct DemoApp {
@@ -55,6 +96,7 @@ struct DemoApp {
     snapshot: Option<hft_app::AccountSnapshot>,
     risk: Option<hft_app::RiskStateView>,
     history: Option<hft_app::FinancialHistory>,
+    audit: Option<hft_app::ActivityAndAuditEvents>,
     offline_feed_demo: Option<hft_app::OfflineFeedDemoResult>,
     activity: Vec<ActivityItem>,
     view: View,
@@ -63,6 +105,7 @@ struct DemoApp {
     last_snapshot_generation: u64,
     risk_generation: Option<u64>,
     history_generation: Option<u64>,
+    audit_generation: Option<u64>,
     /// Outstanding-read sentinels. Each holds the correlation id returned by
     /// the bridge when the request was accepted, plus the instant it was sent.
     /// A reply is applied only when its id matches the sentinel's id, so
@@ -79,6 +122,19 @@ struct DemoApp {
     awaiting_snapshot: Option<(u64, Instant)>,
     awaiting_risk: Option<(u64, Instant)>,
     awaiting_history: Option<(u64, Instant)>,
+    /// (bridge request id, market generation at dispatch time, sent at).
+    awaiting_audit: Option<(u64, u64, Instant)>,
+    audit_dirty: bool,
+    audit_export_path: String,
+    audit_export_overwrite: bool,
+    audit_export_result: Option<String>,
+    audit_order_filter: String,
+    ui_settings: UiSettingsState,
+    setup_state: SetupChecklistState,
+    experiment_dir: String,
+    experiment_cache: ExperimentRegistryCache,
+    news_path: String,
+    news_cache: FinancialNewsCache,
     emergency_awaiting: Option<(u64, Instant)>,
     /// Correlation sentinel for the explicit offline-feed-demo action,
     /// mirroring the other sentinels: a reply is stored only when its id
@@ -222,10 +278,16 @@ impl DemoApp {
                     self.error = None;
                 }
             }
-            BridgeReply::ActivityAndAudit { .. } => {
-                // ReadActivityAndAuditEvents is not issued by the refresh
-                // loop. If wired later, match its id against an awaiting
-                // sentinel before applying.
+            BridgeReply::ActivityAndAudit { id, events } => {
+                if let Some((aid, dispatched_gen, _)) = self.awaiting_audit {
+                    if aid == id {
+                        self.awaiting_audit = None;
+                        self.audit_generation = Some(dispatched_gen);
+                        self.audit_dirty = false;
+                        self.audit = Some(events);
+                        self.error = None;
+                    }
+                }
             }
             BridgeReply::OfflineFeedDemo { id, result } => {
                 // Explicit user action result; store for display only when
@@ -310,6 +372,7 @@ impl DemoApp {
             }
             BridgeReply::Event(event) => {
                 self.pending_event_refresh = true;
+                self.audit_dirty = true;
                 self.activity.push(ActivityItem {
                     timestamp_label: event.timestamp_ms.to_string(),
                     title: event.title,
@@ -372,6 +435,10 @@ impl DemoApp {
                             Some(format!("Cancellation of order {order_id} failed: {message}"));
                     }
                 }
+                if self.awaiting_audit.map_or(false, |(aid, _, _)| aid == id) {
+                    self.awaiting_audit = None;
+                    self.audit_dirty = true;
+                }
                 if self.demo_awaiting.map_or(false, |(aid, _)| aid == id) {
                     self.demo_awaiting = None;
                     self.demo_result = Some(format!("Demo scenario failed: {message}"));
@@ -381,9 +448,18 @@ impl DemoApp {
     }
 
     fn trim_activity(&mut self) {
-        if self.activity.len() > hft_app::MAX_ACTIVITY_EVENTS {
-            let drop = self.activity.len() - hft_app::MAX_ACTIVITY_EVENTS;
+        let cap = UiPressureBudget::for_settings(&self.ui_settings).max_activity_items;
+        if self.activity.len() > cap {
+            let drop = self.activity.len() - cap;
             self.activity.drain(0..drop);
+        }
+    }
+
+    fn trim_strategy_history(&mut self) {
+        let cap = UiPressureBudget::for_settings(&self.ui_settings).max_strategy_history;
+        if self.strategy_history.len() > cap {
+            let drop = self.strategy_history.len() - cap;
+            self.strategy_history.drain(0..drop);
         }
     }
 
@@ -398,9 +474,7 @@ impl DemoApp {
             if self.evaluation_id == Some(reply.id) {
                 if let EvaluationStatus::Completed(result) = &reply.status {
                     self.strategy_history.push(result.clone());
-                    if self.strategy_history.len() > 8 {
-                        self.strategy_history.remove(0);
-                    }
+                    self.trim_strategy_history();
                 }
                 self.evaluation_status = reply.status;
                 if !matches!(self.evaluation_status, EvaluationStatus::Running) {
@@ -481,6 +555,15 @@ impl DemoApp {
             }
         }
 
+        // Audit read timeout: clear the sentinel so the read can be retried.
+        if let Some((_, _, sent_at)) = self.awaiting_audit {
+            if sent_at.elapsed() >= COMMAND_AWAIT_TIMEOUT {
+                self.awaiting_audit = None;
+                self.audit_dirty = true;
+                self.pending_event_refresh = true;
+            }
+        }
+
         // Any authoritative mutation (or a command whose outcome is unknown)
         // invalidates the cached order history. Re-read it instead of showing
         // a pre-command state as current.
@@ -545,6 +628,32 @@ impl DemoApp {
                 self.awaiting_history = Some((id, now));
             }
         }
+
+        // 6. Lazy bounded audit: only while Audit Records is active. Leaving
+        //    the view clears the pending sentinel so stale replies never land.
+        if !matches!(self.view, View::AuditRecords) {
+            self.awaiting_audit = None;
+        } else {
+            let dispatched_gen = self.market.as_ref().map_or(0, |b| b.generation);
+            let audit_stale = self.audit_dirty
+                || self.audit.is_none()
+                || self.market.as_ref().map_or(false, |b| self.audit_generation != Some(b.generation));
+            let audit_due = match self.awaiting_audit {
+                None => audit_stale,
+                Some((_, _, sent_at)) => sent_at.elapsed() >= UI_REFRESH_INTERVAL,
+            };
+            if audit_due {
+                let limit = UiPressureBudget::for_settings(&self.ui_settings)
+                    .max_audit_display_rows
+                    .min(hft_app::MAX_AUDIT_EVENTS_PER_READ);
+                if let Some(id) = self
+                    .bridge
+                    .send_request(BridgeRequest::ReadActivityAndAuditEvents { limit })
+                {
+                    self.awaiting_audit = Some((id, dispatched_gen, now));
+                }
+            }
+        }
     }
 
     fn observe_workstation_session(&mut self, session: session_lock::SessionSnapshot) {
@@ -564,12 +673,19 @@ impl DemoApp {
         self.snapshot = None;
         self.risk = None;
         self.history = None;
+        self.audit = None;
         self.market = None;
         self.offline_feed_demo = None;
         self.activity.clear();
         self.awaiting_snapshot = None;
         self.awaiting_risk = None;
         self.awaiting_history = None;
+        self.awaiting_audit = None;
+        self.audit_dirty = false;
+        self.audit_export_result = None;
+        self.audit_order_filter.clear();
+        self.experiment_cache = ExperimentRegistryCache::default();
+        self.news_cache = FinancialNewsCache::default();
         self.awaiting_offline_feed_demo = None;
         self.unlock_awaiting = None;
         self.ro_awaiting = None;
@@ -596,6 +712,7 @@ impl DemoApp {
         self.evaluation_status = EvaluationStatus::Idle;
         self.risk_generation = None;
         self.history_generation = None;
+        self.audit_generation = None;
         self.last_snapshot_generation = 0;
         self.order_filter = OrderFilter::All;
         self.selected_order = None;
@@ -710,6 +827,7 @@ impl DemoApp {
             snapshot: None,
             risk: None,
             history: None,
+            audit: None,
             offline_feed_demo: None,
             activity: Vec::new(),
             view: View::Primary(0),
@@ -718,9 +836,22 @@ impl DemoApp {
             last_snapshot_generation: 0,
             risk_generation: None,
             history_generation: None,
+            audit_generation: None,
             awaiting_snapshot: None,
             awaiting_risk: None,
             awaiting_history: None,
+            awaiting_audit: None,
+            audit_dirty: false,
+            audit_export_path: format!("{}\\tide-audit.csv", data_dir),
+            audit_export_overwrite: false,
+            audit_export_result: None,
+            audit_order_filter: String::new(),
+            ui_settings: UiSettingsState::default(),
+            setup_state: SetupChecklistState::default(),
+            experiment_dir: format!("{}\\experiments", data_dir),
+            experiment_cache: ExperimentRegistryCache::default(),
+            news_path: format!("{}\\news\\records.jsonl", data_dir),
+            news_cache: FinancialNewsCache::default(),
             emergency_awaiting: None,
             awaiting_offline_feed_demo: None,
             unlock_awaiting: None,
@@ -762,8 +893,9 @@ impl eframe::App for DemoApp {
         ui.ctx().request_repaint_after(Duration::from_millis(
             hft_app::MIN_UI_REFRESH_INTERVAL_MS,
         ));
+        self.mode = self.ui_settings.mode;
         let tokens = DesignTokens::for_mode(self.mode);
-        tokens.apply(ui.ctx(), self.mode);
+        tokens.apply_with_zoom(ui.ctx(), self.mode, self.ui_settings.text_zoom);
 
         if !self.signed_in {
             self.render_sign_in(ui, tokens);
@@ -797,7 +929,13 @@ impl eframe::App for DemoApp {
             (StatusKind::Info, "Service starting".to_string())
         };
 
-        let selected = self.shell.selected_screen;
+        let prev_selected = self.shell.selected_screen;
+        let top_freshness = self.market.as_ref().map(|b| b.data_freshness);
+        let top_locked = self.emergency_confirmed
+            || self.risk.as_ref().is_some_and(|r| r.emergency_lock)
+            || self.snapshot.as_ref().is_some_and(|s| s.emergency_lock);
+        let top_lock_pending = self.emergency_awaiting.is_some() || self.shell.emergency_requested;
+        let top_lock_unknown = self.risk.is_none() || self.snapshot.is_none();
         let emergency_requested = self.shell.emergency_requested || self.emergency_awaiting.is_some();
 
         application_shell(
@@ -805,6 +943,23 @@ impl eframe::App for DemoApp {
             tokens,
             &mut self.shell,
             |ui| {
+                let (lock_kind, lock_label) = if top_locked {
+                    (StatusKind::Error, "Locked")
+                } else if top_lock_pending {
+                    (StatusKind::Warning, "Lock pending")
+                } else if top_lock_unknown {
+                    (StatusKind::Unknown, "Lock unknown")
+                } else {
+                    (StatusKind::Ok, "Unlocked")
+                };
+                status_indicator(ui, tokens, lock_kind, lock_label);
+                let (fresh_kind, fresh_label) = match top_freshness {
+                    Some(hft_app::DataFreshness::Fresh) if !market_expired => (StatusKind::Ok, "Fresh"),
+                    Some(hft_app::DataFreshness::Stale) => (StatusKind::Warning, "Stale"),
+                    Some(hft_app::DataFreshness::Fresh) => (StatusKind::Warning, "Stale"),
+                    Some(hft_app::DataFreshness::Unknown) | None => (StatusKind::Unknown, "Unknown"),
+                };
+                status_indicator(ui, tokens, fresh_kind, fresh_label);
                 status_indicator(ui, tokens, service_status.0, &service_status.1);
             },
             |ui| {
@@ -834,7 +989,9 @@ impl eframe::App for DemoApp {
 
                 let mut run_offline_demo = false;
                 match &self.view {
-                    View::FirstTimeSetup => render_first_time_setup(ui, tokens),
+                    View::FirstTimeSetup => {
+                        let _ = render_first_time_setup_interactive(ui, tokens, &mut self.setup_state);
+                    }
                     View::LiveTradingAuthorization => render_live_trading_authorization(ui, tokens),
                     View::EmergencyRecovery => {
                         render_emergency_recovery(ui, tokens, risk, Some(&snapshot), self.history.as_ref());
@@ -1006,6 +1163,16 @@ impl eframe::App for DemoApp {
                                     StrategyAction::Cancel => self.evaluation.cancel(),
                                 }
                             }
+                            let exp_cap = UiPressureBudget::for_settings(&self.ui_settings)
+                                .max_audit_display_rows
+                                .min(32);
+                            if !self.experiment_cache.loaded {
+                                self.experiment_cache.refresh(&self.experiment_dir, exp_cap);
+                            }
+                            render_experiment_registry_cached(ui, tokens, &self.experiment_cache);
+                            if ui.button("Refresh experiments").clicked() {
+                                self.experiment_cache.refresh(&self.experiment_dir, exp_cap);
+                            }
                         }
                         4 => {
                             render_safety(ui, tokens, risk);
@@ -1076,16 +1243,88 @@ impl eframe::App for DemoApp {
                                 ui.label(egui::RichText::new(result).color(tokens.on_surface));
                             }
                         }
-                        5 => render_connections(
-                            ui,
-                            tokens,
-                            &snapshot,
-                            market,
-                            &self.data_dir,
-                            risk,
-                        ),
+                        5 => {
+                            render_connections(
+                                ui,
+                                tokens,
+                                &snapshot,
+                                market,
+                                &self.data_dir,
+                                risk,
+                            );
+                            ui.add_space(8.0);
+                            render_settings_controls(ui, tokens, &mut self.ui_settings);
+                            let budget = UiPressureBudget::for_settings(&self.ui_settings);
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Active UI pressure budget: activity={}, strategy_history={}, audit_rows={}, history_rows={}",
+                                    budget.max_activity_items,
+                                    budget.max_strategy_history,
+                                    budget.max_audit_display_rows,
+                                    budget.max_history_display_rows
+                                ))
+                                .color(tokens.on_surface_variant),
+                            );
+                        }
                         _ => {}
                     },
+                    View::MarketDepth => render_market_depth(ui, tokens, market),
+                    View::AuditRecords => {
+                        let audit_cap = UiPressureBudget::for_settings(&self.ui_settings).max_audit_display_rows;
+                        render_audit_records_filtered(
+                            ui,
+                            tokens,
+                            self.audit.as_ref(),
+                            &mut self.audit_order_filter,
+                            audit_cap,
+                        );
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Refresh audit").clicked() {
+                                self.audit_dirty = true;
+                                self.awaiting_audit = None;
+                            }
+                            if let Some(audit_gen) = self.audit_generation {
+                                ui.label(
+                                    egui::RichText::new(format!("Displayed audit generation: {audit_gen}"))
+                                        .color(tokens.on_surface_variant),
+                                );
+                            }
+                        });
+                        ui.add_space(6.0);
+                        ui.heading(egui::RichText::new("Export Audit CSV (redacted)").color(tokens.on_surface));
+                        ui.horizontal(|ui| {
+                            ui.label("File:");
+                            ui.text_edit_singleline(&mut self.audit_export_path);
+                        });
+                        ui.checkbox(
+                            &mut self.audit_export_overwrite,
+                            "Allow overwrite if the audit CSV already exists",
+                        );
+                        if ui.button("Export audit records as CSV").clicked() {
+                            self.audit_export_result = Some(export_audit_csv(
+                                self.audit.as_ref(),
+                                self.audit_export_path.trim(),
+                                self.audit_export_overwrite,
+                                UiPressureBudget::for_settings(&self.ui_settings).max_audit_display_rows,
+                            ));
+                        }
+                        if let Some(result) = &self.audit_export_result {
+                            ui.label(egui::RichText::new(result).color(tokens.on_surface_variant));
+                        }
+                    }
+                    View::FinancialNews => {
+                        let news_cap = UiPressureBudget::for_settings(&self.ui_settings).max_audit_display_rows;
+                        if !self.news_cache.loaded {
+                            self.news_cache.refresh(&self.news_path, news_cap);
+                        }
+                        render_financial_news(ui, tokens, &self.news_cache);
+                        ui.add_space(6.0);
+                        if ui.button("Refresh news").clicked() {
+                            self.news_cache.refresh(&self.news_path, news_cap);
+                        }
+                    }
+                    View::ViewMatrix => render_view_matrix(ui, tokens),
                 }
                 if run_offline_demo && self.awaiting_offline_feed_demo.is_none() {
                     // Explicit user action only. On channel-full the request
@@ -1117,6 +1356,18 @@ impl eframe::App for DemoApp {
                     if ui.button("Trading Desk").clicked() {
                         self.view = View::Primary(0);
                     }
+                    if ui.button("Market Depth").clicked() {
+                        self.view = View::MarketDepth;
+                    }
+                    if ui.button("Audit Records").clicked() {
+                        self.view = View::AuditRecords;
+                    }
+                    if ui.button("Financial News").clicked() {
+                        self.view = View::FinancialNews;
+                    }
+                    if ui.button("View Matrix").clicked() {
+                        self.view = View::ViewMatrix;
+                    }
                 });
                 if let Some(message) = &self.error {
                     if error_state(ui, tokens, "Error", message, Some("Retry")) {
@@ -1124,18 +1375,19 @@ impl eframe::App for DemoApp {
                         self.awaiting_snapshot = None;
                         self.awaiting_risk = None;
                         self.awaiting_history = None;
+                        self.awaiting_audit = None;
+                        self.audit_dirty = true;
                         // emergency_awaiting is intentionally NOT cleared: the
                         // emergency lock keeps awaiting its matching
                         // acknowledgement and is never optimistically dropped.
                         self.pending_event_refresh = true;
                     }
                 }
-                // Keep the selected primary screen in sync with the sidebar.
-                if let View::Primary(_) = self.view {
-                    self.view = View::Primary(selected);
-                }
             },
         );
+        if self.shell.selected_screen != prev_selected {
+            self.view = View::Primary(self.shell.selected_screen);
+        }
     }
 }
 
@@ -1151,20 +1403,21 @@ fn default_config_path() -> std::path::PathBuf {
 }
 
 fn csv_field(value: &str) -> String {
-    let escaped = if value.contains(',')
-        || value.contains('"')
-        || value.contains('\n')
-        || value.contains('\r')
-    {
-        format!("\"{}\"", value.replace('"', "\"\""))
+    // Prefix formula-injection guard BEFORE RFC 4180 double-quote escaping
+    // so e.g. `=foo,bar` becomes `"'=foo,bar"` rather than invalid `'"=foo,bar"`.
+    let guarded = if value.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("'{value}")
     } else {
         value.to_string()
     };
-    // Spreadsheet formula-injection guard for free-text fields.
-    if value.starts_with(['=', '+', '-', '@', '\t', '\r']) {
-        format!("'{escaped}")
+    if guarded.contains(',')
+        || guarded.contains('"')
+        || guarded.contains('\n')
+        || guarded.contains('\r')
+    {
+        format!("\"{}\"", guarded.replace('"', "\"\""))
     } else {
-        escaped
+        guarded
     }
 }
 
@@ -1262,6 +1515,50 @@ fn export_financial_csv(
             ),
         },
         Err(e) => format!("Export failed: {e}"),
+    }
+}
+
+/// Bounded redacted audit CSV export (`Section H`). Never exports raw
+/// journal payloads or secrets; refuses silent overwrite.
+fn export_audit_csv(
+    audit: Option<&hft_app::ActivityAndAuditEvents>,
+    path: &str,
+    overwrite: bool,
+    max_rows: usize,
+) -> String {
+    let Some(audit) = audit else {
+        return "Audit export unavailable: no audit events are loaded yet.".to_string();
+    };
+    if path.is_empty() {
+        return "Audit export unavailable: choose a destination file.".to_string();
+    }
+    let path = std::path::Path::new(path);
+    if path.exists() && !overwrite {
+        return format!(
+            "Audit export refused: {} already exists. Enable overwrite or choose another file.",
+            path.display()
+        );
+    }
+    let mut out = String::new();
+    out.push_str("# Tide redacted audit export\n# schema: tide.audit.v1\n# classification: SIMULATION_ONLY\n");
+    out.push_str(&format!("# dropped_event_count: {}\n", audit.dropped_event_count));
+    out.push_str("id,event_type,classification\n");
+    let count = audit.audit_events.len().min(max_rows);
+    for ev in audit.audit_events.iter().take(count) {
+        out.push_str(&format!(
+            "{},{},{}\n",
+            ev.id,
+            csv_field(&ev.event_type),
+            csv_field(&ev.classification),
+        ));
+    }
+    match std::fs::write(path, &out) {
+        Ok(()) => format!(
+            "Exported {count} of {} redacted audit records to {}.",
+            audit.audit_events.len(),
+            path.display()
+        ),
+        Err(e) => format!("Audit export failed: {e}"),
     }
 }
 

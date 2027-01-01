@@ -408,6 +408,13 @@ def _parse_math_eval_line(line: str) -> dict[str, object]:
             "logit_mean": float(parts[3].split(":", 1)[0]),
             "num_splits": int(parts[4]),
         }
+    if line.startswith("OK_BOOLS "):
+        raw = line[9:].strip()
+        values = [tok == "1" for tok in raw.split(",") if tok]
+        return {"status": "OK_BOOLS", "values": values}
+    if line.startswith("OK_OPT_USIZE "):
+        raw = line[13:].strip()
+        return {"status": "OK_OPT_USIZE", "index": None if raw == "NONE" else int(raw)}
     if line.startswith("OK "):
         tok = line[3:].strip().split(":", 1)[0]
         return {"status": "OK", "value": float(tok)}
@@ -1050,4 +1057,99 @@ def qualify_experiment(
         metrics=metrics,
         cost_sensitivity=cost_sens,
         bootstrap=bootstrap,
+    )
+
+
+def independent_paper_review_gate(
+    *,
+    holdout_outcome: str,
+    stress_passed: bool,
+    reviewer_decision: str,
+    reviewer_id: str,
+) -> dict[str, object]:
+    """V6-44 independent paper-only review gate.
+
+    Strictly separates holdout metrics, stress-test status, and reviewer
+    decision. Even `APPROVE_PAPER_ONLY` never authorizes live trading.
+    """
+    decision_norm = reviewer_decision.strip().upper()
+    if decision_norm not in {"APPROVE_PAPER_ONLY", "REJECT", "ABSTAIN"}:
+        raise ValueError(f"invalid reviewer_decision: {reviewer_decision!r}")
+    if not reviewer_id.strip():
+        raise ValueError("reviewer_id must be non-empty")
+
+    holdout_ok = holdout_outcome == OUTCOME_QUALIFIED
+    approved_paper = holdout_ok and bool(stress_passed) and decision_norm == "APPROVE_PAPER_ONLY"
+    final_status = (
+        "APPROVE_PAPER_ONLY"
+        if approved_paper
+        else ("REJECT" if decision_norm == "REJECT" or holdout_outcome == OUTCOME_REJECTED else "ABSTAIN")
+    )
+    return {
+        "classification": "SIMULATION_ONLY",
+        "live_trading_authorized": False,
+        "holdout_outcome": holdout_outcome,
+        "stress_passed": bool(stress_passed),
+        "reviewer_decision": decision_norm,
+        "reviewer_id": reviewer_id.strip(),
+        "final_status": final_status,
+    }
+
+
+def evaluate_advanced_metrics_via_rust(
+    returns: Sequence[float],
+    *,
+    mar: float = 0.0,
+    confidence: float = 0.95,
+    p_values: Sequence[float] | None = None,
+    alpha: float = 0.05,
+    drift_delta: float = 0.01,
+    drift_threshold: float = 0.5,
+    executable: Path | None = None,
+    timeout_seconds: float | None = None,
+) -> dict[str, object]:
+    """Evaluate V6-44 advanced metrics strictly via Rust `agents --math-eval`."""
+    ret_csv = ",".join(f"{float(v):.17g}" for v in returns)
+    commands = [
+        f"SORTINO {float(mar):.17g} {ret_csv}",
+        f"NET_PF {ret_csv}",
+        f"HIST_VAR {float(confidence):.17g} {ret_csv}",
+        f"EXP_SHORTFALL {float(confidence):.17g} {ret_csv}",
+        f"PAGE_HINKLEY {float(drift_delta):.17g} {float(drift_threshold):.17g} {ret_csv}",
+    ]
+    if p_values is not None:
+        p_csv = ",".join(f"{float(p):.17g}" for p in p_values)
+        commands.append(f"BH_FDR {float(alpha):.17g} {p_csv}")
+    results = run_math_eval_batch(
+        commands,
+        executable=executable,
+        timeout_seconds=timeout_seconds,
+    )
+    out: dict[str, object] = {
+        "sortino_ratio": results[0],
+        "net_profit_factor": results[1],
+        "historical_var": results[2],
+        "expected_shortfall": results[3],
+        "page_hinkley_drift": results[4],
+        "classification": "SIMULATION_ONLY",
+    }
+    if p_values is not None:
+        out["benjamini_hochberg_fdr"] = results[5]
+    return out
+
+
+def evaluate_paper_promotion_gate(
+    qualification_result: dict[str, object],
+    *,
+    stress_passed: bool,
+    reviewer_decision: str,
+    reviewer_id: str,
+) -> dict[str, object]:
+    """Route a qualification result dictionary into `independent_paper_review_gate`."""
+    outcome = str(qualification_result.get("outcome", OUTCOME_INVALID_EXPERIMENT))
+    return independent_paper_review_gate(
+        holdout_outcome=outcome,
+        stress_passed=stress_passed,
+        reviewer_decision=reviewer_decision,
+        reviewer_id=reviewer_id,
     )

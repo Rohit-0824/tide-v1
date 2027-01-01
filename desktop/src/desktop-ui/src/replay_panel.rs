@@ -1,5 +1,5 @@
 use desktop_ui::bridge::{BridgeRequest, GuiBridge};
-use eframe::egui;
+use eframe::egui::{self, RichText};
 use hft_app::{ReplayCommand, ReplaySpeed, ReplayState, ReplayView};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -82,6 +82,23 @@ impl ReplayPanel {
             let mut action = None;
             let ready = self.pending.is_none();
             if let Some(view) = &self.view {
+                // Replay clock presentation: engine virtual tape timestamp, visually
+                // distinct from wall time and separated from last receive time.
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Virtual tape timestamp:").strong());
+                    ui.label(RichText::new(format!("{} ms", view.clock_ms)).monospace());
+                });
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Last receive time:").strong());
+                    match view.last_receive_ms {
+                        Some(ms) => {
+                            ui.label(RichText::new(format!("{ms} ms")).monospace());
+                        }
+                        None => {
+                            ui.label("Unavailable");
+                        }
+                    }
+                });
                 ui.label(format!(
                     "Run {} · {:?} · {:?} · {:?}",
                     view.run_id, view.source_class, view.state, view.session_status,
@@ -92,10 +109,29 @@ impl ReplayPanel {
                 ));
                 ui.label(format!("SHA-256: {}", view.dataset_sha256));
                 if let Some(fault) = &view.fault {
-                    ui.label(format!("Replay fault: {fault}"));
+                    ui.label(
+                        RichText::new(format!("Replay fault: {fault}")).color(egui::Color32::from_rgb(0xF8, 0x71, 0x71)),
+                    );
+                }
+                if view.gaps > 0 {
+                    ui.label(
+                        RichText::new(format!("Replay gap: {gaps} discontinuity/ies in the committed source; the series is cut at each gap and no fictitious bridge is drawn.", gaps = view.gaps))
+                            .color(egui::Color32::from_rgb(0xFB, 0xBF, 0x24)),
+                    );
                 }
                 let playable = matches!(view.state, ReplayState::Ready | ReplayState::Paused);
                 let ended = matches!(view.state, ReplayState::Stopped | ReplayState::Finished);
+                let running = matches!(view.state, ReplayState::Running);
+                ui.label(
+                    RichText::new(format!("State: {:?}", view.state)).color(if running {
+                        egui::Color32::from_rgb(0x4A, 0xDE, 0x80)
+                    } else if ended {
+                        egui::Color32::from_rgb(0xB6, 0xB9, 0xC9)
+                    } else {
+                        egui::Color32::from_rgb(0xE1, 0xE2, 0xED)
+                    }),
+                );
+                let mut disabled_reasons: Vec<&'static str> = Vec::new();
                 ui.horizontal_wrapped(|ui| {
                     egui::ComboBox::from_label("Playback speed").selected_text(SPEEDS[self.speed].0)
                         .show_ui(ui, |ui| {
@@ -103,19 +139,32 @@ impl ReplayPanel {
                                 ui.selectable_value(&mut self.speed, index, *label);
                             }
                         });
-                    for (label, allowed, command) in [
-                        ("Play", playable, ReplayCommand::Play(SPEEDS[self.speed].1)),
-                        ("Pause", view.state == ReplayState::Running, ReplayCommand::Pause),
-                        ("Step", playable, ReplayCommand::Step),
-                        ("Stop", !ended, ReplayCommand::Stop),
-                        ("Rewind", ended, ReplayCommand::Rewind),
-                        ("Close", true, ReplayCommand::Close),
+                    for (label, allowed, command, reason) in [
+                        ("Play", playable, ReplayCommand::Play(SPEEDS[self.speed].1), if !playable { "Play requires a ready or paused replay." } else { "" }),
+                        ("Pause", view.state == ReplayState::Running, ReplayCommand::Pause, if view.state != ReplayState::Running { "Pause requires a running replay." } else { "" }),
+                        ("Step", playable, ReplayCommand::Step, if !playable { "Step requires a ready or paused replay." } else { "" }),
+                        ("Stop", !ended, ReplayCommand::Stop, if ended { "Stop is unavailable after the replay has finished." } else { "" }),
+                        ("Rewind", ended, ReplayCommand::Rewind, if !ended { "Rewind is available after the replay finishes." } else { "" }),
+                        ("Close", true, ReplayCommand::Close, ""),
                     ] {
-                        if ui.add_enabled(ready && allowed, egui::Button::new(label)).clicked() {
+                        let btn = ui.add_enabled(ready && allowed, egui::Button::new(label));
+                        let btn = if !allowed && !reason.is_empty() {
+                            disabled_reasons.push(reason);
+                            btn.on_hover_text(reason)
+                        } else {
+                            btn
+                        };
+                        if btn.clicked() {
                             action = Some(command);
                         }
                     }
                 });
+                if !disabled_reasons.is_empty() {
+                    ui.label(
+                        RichText::new(format!("Unavailable controls: {}", disabled_reasons.join(" ")))
+                            .color(egui::Color32::from_rgb(0xB6, 0xB9, 0xC9)),
+                    );
+                }
             } else {
                 ui.label("Replay manifest (absolute JSON path)");
                 ui.add(egui::TextEdit::singleline(&mut self.manifest).char_limit(4096));
@@ -132,6 +181,7 @@ impl ReplayPanel {
             }
             if self.pending.is_some() {
                 ui.spinner();
+                ui.label("Replay command pending authoritative confirmation...");
             }
             match &self.feedback {
                 Some(ReplayFeedback::ResponseTimedOut) => {

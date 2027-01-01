@@ -35,13 +35,24 @@ pub enum ThemeMode {
     #[default]
     Dark,
     Light,
+    HighContrastDark,
+    HighContrastLight,
 }
 
 impl ThemeMode {
+    pub const ALL: [ThemeMode; 4] = [
+        ThemeMode::Dark,
+        ThemeMode::Light,
+        ThemeMode::HighContrastDark,
+        ThemeMode::HighContrastLight,
+    ];
+
     pub fn toggle(self) -> Self {
         match self {
             ThemeMode::Dark => ThemeMode::Light,
             ThemeMode::Light => ThemeMode::Dark,
+            ThemeMode::HighContrastDark => ThemeMode::HighContrastLight,
+            ThemeMode::HighContrastLight => ThemeMode::HighContrastDark,
         }
     }
 
@@ -49,14 +60,32 @@ impl ThemeMode {
         match self {
             ThemeMode::Dark => "Dark",
             ThemeMode::Light => "Light",
+            ThemeMode::HighContrastDark => "High Contrast Dark",
+            ThemeMode::HighContrastLight => "High Contrast Light",
         }
     }
 
+    pub fn is_dark(self) -> bool {
+        matches!(self, ThemeMode::Dark | ThemeMode::HighContrastDark)
+    }
+
     fn egui_theme(self) -> Theme {
-        match self {
-            ThemeMode::Dark => Theme::Dark,
-            ThemeMode::Light => Theme::Light,
+        if self.is_dark() {
+            Theme::Dark
+        } else {
+            Theme::Light
         }
+    }
+}
+
+pub const MIN_TEXT_ZOOM: f32 = 0.9;
+pub const MAX_TEXT_ZOOM: f32 = 1.5;
+
+pub fn clamp_text_zoom(zoom: f32) -> f32 {
+    if zoom.is_finite() {
+        zoom.clamp(MIN_TEXT_ZOOM, MAX_TEXT_ZOOM)
+    } else {
+        1.0
     }
 }
 
@@ -170,16 +199,95 @@ pub const DARK_TOKENS: DesignTokens = DesignTokens {
     outline_variant: rgb(0x32, 0x35, 0x42),
 };
 
+pub const HIGH_CONTRAST_DARK_TOKENS: DesignTokens = DesignTokens {
+    primary: rgb(0xFF, 0xE6, 0x6D),
+    on_primary: rgb(0x00, 0x00, 0x00),
+    primary_container: rgb(0x33, 0x2B, 0x00),
+    on_primary_container: rgb(0xFF, 0xF3, 0xB0),
+    secondary: rgb(0x7C, 0xDA, 0xFF),
+    on_secondary: rgb(0x00, 0x00, 0x00),
+    secondary_container: rgb(0x00, 0x29, 0x3A),
+    on_secondary_container: rgb(0xC2, 0xEE, 0xFF),
+    success: rgb(0x52, 0xFF, 0x9A),
+    on_success: rgb(0x00, 0x00, 0x00),
+    success_container: rgb(0x00, 0x33, 0x18),
+    on_success_container: rgb(0xC8, 0xFF, 0xDF),
+    warning: rgb(0xFF, 0xD1, 0x47),
+    on_warning: rgb(0x00, 0x00, 0x00),
+    warning_container: rgb(0x3A, 0x28, 0x00),
+    on_warning_container: rgb(0xFF, 0xEC, 0xAA),
+    error: rgb(0xFF, 0x7A, 0x7A),
+    on_error: rgb(0x00, 0x00, 0x00),
+    error_container: rgb(0x3D, 0x00, 0x00),
+    on_error_container: rgb(0xFF, 0xD6, 0xD6),
+    background: rgb(0x00, 0x00, 0x00),
+    on_background: rgb(0xFF, 0xFF, 0xFF),
+    surface: rgb(0x00, 0x00, 0x00),
+    surface_container_lowest: rgb(0x00, 0x00, 0x00),
+    surface_container_low: rgb(0x0A, 0x0A, 0x0A),
+    surface_container: rgb(0x14, 0x14, 0x14),
+    surface_container_high: rgb(0x22, 0x22, 0x22),
+    surface_container_highest: rgb(0x30, 0x30, 0x30),
+    on_surface: rgb(0xFF, 0xFF, 0xFF),
+    on_surface_variant: rgb(0xE0, 0xE0, 0xE0),
+    outline: rgb(0xFF, 0xFF, 0xFF),
+    outline_variant: rgb(0xA6, 0xA6, 0xA6),
+};
+
+pub const HIGH_CONTRAST_LIGHT_TOKENS: DesignTokens = DesignTokens {
+    primary: rgb(0x00, 0x2B, 0x80),
+    on_primary: rgb(0xFF, 0xFF, 0xFF),
+    primary_container: rgb(0xD6, 0xE4, 0xFF),
+    on_primary_container: rgb(0x00, 0x11, 0x33),
+    secondary: rgb(0x1C, 0x31, 0x5E),
+    on_secondary: rgb(0xFF, 0xFF, 0xFF),
+    secondary_container: rgb(0xE0, 0xE8, 0xF8),
+    on_secondary_container: rgb(0x0A, 0x14, 0x2B),
+    success: rgb(0x00, 0x52, 0x24),
+    on_success: rgb(0xFF, 0xFF, 0xFF),
+    success_container: rgb(0xC8, 0xF5, 0xDA),
+    on_success_container: rgb(0x00, 0x26, 0x10),
+    warning: rgb(0x6E, 0x3B, 0x00),
+    on_warning: rgb(0xFF, 0xFF, 0xFF),
+    warning_container: rgb(0xFF, 0xE4, 0xB8),
+    on_warning_container: rgb(0x33, 0x1B, 0x00),
+    error: rgb(0x8E, 0x00, 0x00),
+    on_error: rgb(0xFF, 0xFF, 0xFF),
+    error_container: rgb(0xFF, 0xD2, 0xD2),
+    on_error_container: rgb(0x33, 0x00, 0x00),
+    background: rgb(0xFF, 0xFF, 0xFF),
+    on_background: rgb(0x00, 0x00, 0x00),
+    surface: rgb(0xFF, 0xFF, 0xFF),
+    surface_container_lowest: rgb(0xFF, 0xFF, 0xFF),
+    surface_container_low: rgb(0xF2, 0xF2, 0xF2),
+    surface_container: rgb(0xE6, 0xE6, 0xE6),
+    surface_container_high: rgb(0xD9, 0xD9, 0xD9),
+    surface_container_highest: rgb(0xCC, 0xCC, 0xCC),
+    on_surface: rgb(0x00, 0x00, 0x00),
+    on_surface_variant: rgb(0x1F, 0x1F, 0x1F),
+    outline: rgb(0x00, 0x00, 0x00),
+    outline_variant: rgb(0x4D, 0x4D, 0x4D),
+};
+
 impl DesignTokens {
     pub fn for_mode(mode: ThemeMode) -> &'static Self {
         match mode {
             ThemeMode::Dark => &DARK_TOKENS,
             ThemeMode::Light => &LIGHT_TOKENS,
+            ThemeMode::HighContrastDark => &HIGH_CONTRAST_DARK_TOKENS,
+            ThemeMode::HighContrastLight => &HIGH_CONTRAST_LIGHT_TOKENS,
         }
     }
 
     pub fn apply(&self, ctx: &Context, mode: ThemeMode) {
+        self.apply_with_zoom(ctx, mode, 1.0);
+    }
+
+    /// Apply design tokens and a clamped text zoom (`0.9..=1.5`) without
+    /// altering OS DPI scaling.
+    pub fn apply_with_zoom(&self, ctx: &Context, mode: ThemeMode, zoom: f32) {
         let tokens = *self;
+        let z = clamp_text_zoom(zoom);
         ctx.set_theme(mode.egui_theme());
         ctx.style_mut_of(mode.egui_theme(), move |style| {
             style.animation_time = 0.0;
@@ -192,28 +300,28 @@ impl DesignTokens {
             let mut text_styles: BTreeMap<TextStyle, FontId> = BTreeMap::new();
             text_styles.insert(
                 TextStyle::Heading,
-                FontId::new(TYPE_HEADLINE_LG, FontFamily::Proportional),
+                FontId::new(TYPE_HEADLINE_LG * z, FontFamily::Proportional),
             );
             text_styles.insert(
                 TextStyle::Body,
-                FontId::new(TYPE_BODY_MD, FontFamily::Proportional),
+                FontId::new(TYPE_BODY_MD * z, FontFamily::Proportional),
             );
             text_styles.insert(
                 TextStyle::Button,
-                FontId::new(TYPE_BODY_MD, FontFamily::Proportional),
+                FontId::new(TYPE_BODY_MD * z, FontFamily::Proportional),
             );
             text_styles.insert(
                 TextStyle::Small,
-                FontId::new(TYPE_BODY_SM, FontFamily::Proportional),
+                FontId::new(TYPE_BODY_SM * z, FontFamily::Proportional),
             );
             text_styles.insert(
                 TextStyle::Monospace,
-                FontId::new(TYPE_MONO_MD, FontFamily::Monospace),
+                FontId::new(TYPE_MONO_MD * z, FontFamily::Monospace),
             );
             style.text_styles = text_styles;
 
             let v = &mut style.visuals;
-            v.dark_mode = matches!(mode, ThemeMode::Dark);
+            v.dark_mode = mode.is_dark();
             v.panel_fill = tokens.background;
             v.window_fill = tokens.surface_container_lowest;
             v.faint_bg_color = tokens.surface_container_low;

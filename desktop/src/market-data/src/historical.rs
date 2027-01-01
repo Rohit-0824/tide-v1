@@ -604,6 +604,54 @@ impl HistoricalStore {
         if sha256_hex(&dataset.canonical_csv) != dataset.manifest.canonical_sha256 {
             return Err(HistoricalError::CorruptStoredData);
         }
+        let timestamps_monotonic = std::str::from_utf8(&dataset.canonical_csv)
+            .ok()
+            .is_some_and(|text| {
+                let mut prev: Option<(u64, u64)> = None;
+                for raw_line in text.split('\n').skip(1) {
+                    let line = raw_line.trim_end_matches('\r');
+                    if line.is_empty() {
+                        continue;
+                    }
+                    let mut cols = line.split(',');
+                    let (Some(rcv), Some(src)) = (
+                        cols.next().and_then(|s| s.parse::<u64>().ok()),
+                        cols.next().and_then(|s| s.parse::<u64>().ok()),
+                    ) else {
+                        return false;
+                    };
+                    if let Some((pr, ps)) = prev {
+                        if rcv < pr || src < ps {
+                            return false;
+                        }
+                    }
+                    prev = Some((rcv, src));
+                }
+                true
+            });
+        let publish_gate = ValidatedDatasetPublishGate {
+            canonical_sha256: dataset.manifest.canonical_sha256.clone(),
+            row_count: dataset.manifest.deduplicated_row_count,
+            byte_size: dataset.canonical_csv.len() as u64,
+            timestamps_monotonic,
+            source_class: dataset.manifest.provenance.source_class(),
+        };
+        publish_gate
+            .validate(self.quota.max_bytes as u64, self.quota.max_rows)
+            .map_err(|err| match err {
+                PublishGateError::UnknownSourceClass => HistoricalError::UnknownSource,
+                PublishGateError::InvalidDigest => HistoricalError::ManifestIntegrityMismatch,
+                PublishGateError::EmptyDataset => HistoricalError::EmptyDataset,
+                PublishGateError::NonMonotonicTimestamps => {
+                    HistoricalError::NonComonotonicTimestamps
+                }
+                PublishGateError::ByteQuotaExceeded { .. } => {
+                    HistoricalError::QuotaExceeded("max_bytes")
+                }
+                PublishGateError::RowQuotaExceeded { .. } => {
+                    HistoricalError::QuotaExceeded("max_rows")
+                }
+            })?;
         if self.entries.contains_key(&dataset.manifest.dataset_id) {
             return Err(HistoricalError::DuplicateDataset(
                 dataset.manifest.dataset_id,
@@ -627,6 +675,15 @@ impl HistoricalStore {
 
     pub fn get_manifest(&self, dataset_id: &str) -> Option<&DatasetManifest> {
         self.entries.get(dataset_id).map(|d| &d.manifest)
+    }
+
+    /// Returns the deterministic storage-format comparison (`V6-39`) for a stored dataset.
+    pub fn storage_comparison(&self, dataset_id: &str) -> Option<Vec<DatasetStorageComparison>> {
+        let entry = self.entries.get(dataset_id)?;
+        Some(default_storage_comparisons(
+            entry.manifest.byte_size as u64,
+            entry.manifest.deduplicated_row_count,
+        ))
     }
 
     /// Re-verifies integrity hashes fail-closed and emits deterministic
@@ -818,6 +875,138 @@ pub fn sha256_hex(data: &[u8]) -> String {
     hex
 }
 
+/// Candidate storage backends evaluated under `V6-39`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DatasetStorageFormat {
+    CsvSixColumn,
+    Parquet,
+    ArrowIpc,
+    DuckDb,
+    Polars,
+}
+
+/// Offline comparison record documenting zero-dependency CSV vs external backends (`V6-39`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DatasetStorageComparison {
+    pub format: DatasetStorageFormat,
+    pub available_offline_zero_dep: bool,
+    pub blocked_reason: Option<String>,
+    pub estimated_bytes: u64,
+    pub row_count: u64,
+    pub memory_ceiling_bytes: u64,
+}
+
+/// Produces the deterministic `V6-39` storage comparison without adding external deps.
+pub fn default_storage_comparisons(csv_bytes: u64, row_count: u64) -> Vec<DatasetStorageComparison> {
+    let blocked = Some(
+        "BLOCKED_DEPENDENCY: requires external C++/Arrow dependencies and Cargo.lock update"
+            .to_string(),
+    );
+    vec![
+        DatasetStorageComparison {
+            format: DatasetStorageFormat::CsvSixColumn,
+            available_offline_zero_dep: true,
+            blocked_reason: None,
+            estimated_bytes: csv_bytes,
+            row_count,
+            memory_ceiling_bytes: 64 * 1024 * 1024,
+        },
+        DatasetStorageComparison {
+            format: DatasetStorageFormat::Parquet,
+            available_offline_zero_dep: false,
+            blocked_reason: blocked.clone(),
+            estimated_bytes: 0,
+            row_count,
+            memory_ceiling_bytes: 0,
+        },
+        DatasetStorageComparison {
+            format: DatasetStorageFormat::ArrowIpc,
+            available_offline_zero_dep: false,
+            blocked_reason: blocked.clone(),
+            estimated_bytes: 0,
+            row_count,
+            memory_ceiling_bytes: 0,
+        },
+        DatasetStorageComparison {
+            format: DatasetStorageFormat::DuckDb,
+            available_offline_zero_dep: false,
+            blocked_reason: blocked.clone(),
+            estimated_bytes: 0,
+            row_count,
+            memory_ceiling_bytes: 0,
+        },
+        DatasetStorageComparison {
+            format: DatasetStorageFormat::Polars,
+            available_offline_zero_dep: false,
+            blocked_reason: blocked,
+            estimated_bytes: 0,
+            row_count,
+            memory_ceiling_bytes: 0,
+        },
+    ]
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Error)]
+pub enum PublishGateError {
+    #[error("dataset source class is unknown")]
+    UnknownSourceClass,
+    #[error("invalid canonical SHA-256 digest")]
+    InvalidDigest,
+    #[error("dataset has zero rows")]
+    EmptyDataset,
+    #[error("timestamps are not monotonic")]
+    NonMonotonicTimestamps,
+    #[error("dataset exceeds byte quota ({actual} > {max})")]
+    ByteQuotaExceeded { actual: u64, max: u64 },
+    #[error("dataset exceeds row quota ({actual} > {max})")]
+    RowQuotaExceeded { actual: u64, max: u64 },
+}
+
+/// Fail-closed gate required before publishing a dataset into local storage (`V6-39`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ValidatedDatasetPublishGate {
+    pub canonical_sha256: String,
+    pub row_count: u64,
+    pub byte_size: u64,
+    pub timestamps_monotonic: bool,
+    pub source_class: SourceClass,
+}
+
+impl ValidatedDatasetPublishGate {
+    pub fn validate(&self, max_bytes: u64, max_rows: u64) -> Result<(), PublishGateError> {
+        if self.source_class == SourceClass::UnknownSource {
+            return Err(PublishGateError::UnknownSourceClass);
+        }
+        if self.canonical_sha256.len() != 64
+            || !self
+                .canonical_sha256
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(PublishGateError::InvalidDigest);
+        }
+        if self.row_count == 0 {
+            return Err(PublishGateError::EmptyDataset);
+        }
+        if !self.timestamps_monotonic {
+            return Err(PublishGateError::NonMonotonicTimestamps);
+        }
+        if self.byte_size > max_bytes {
+            return Err(PublishGateError::ByteQuotaExceeded {
+                actual: self.byte_size,
+                max: max_bytes,
+            });
+        }
+        if self.row_count > max_rows {
+            return Err(PublishGateError::RowQuotaExceeded {
+                actual: self.row_count,
+                max: max_rows,
+            });
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -844,5 +1033,27 @@ mod tests {
             sha256_hex(&[b'a'; 64]),
             "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb"
         );
+    }
+
+    #[test]
+    fn publish_gate_and_storage_comparison_are_enforced() {
+        let bad_gate = ValidatedDatasetPublishGate {
+            canonical_sha256: "0".repeat(64),
+            row_count: 10,
+            byte_size: 128,
+            timestamps_monotonic: false,
+            source_class: SourceClass::HistoricalLocal,
+        };
+        assert_eq!(
+            bad_gate.validate(1024, 100),
+            Err(PublishGateError::NonMonotonicTimestamps)
+        );
+        let cmp = default_storage_comparisons(1024, 10);
+        assert_eq!(cmp.len(), 5);
+        assert!(cmp[0].available_offline_zero_dep);
+        assert!(cmp[1..].iter().all(|c| !c.available_offline_zero_dep
+            && c.blocked_reason
+                .as_deref()
+                .is_some_and(|r| r.contains("BLOCKED_DEPENDENCY"))));
     }
 }

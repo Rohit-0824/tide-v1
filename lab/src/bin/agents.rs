@@ -110,6 +110,28 @@ fn fmt_outcomes(res: Result<Vec<MetricOutcome<f64>>, MathError>) -> String {
     }
 }
 
+fn fmt_bool_vec(res: Result<Vec<bool>, MathError>) -> String {
+    match res {
+        Ok(vs) => {
+            let joined = vs
+                .iter()
+                .map(|&b| if b { "1" } else { "0" })
+                .collect::<Vec<_>>()
+                .join(",");
+            format!("OK_BOOLS {joined}")
+        }
+        Err(e) => fmt_err(&e),
+    }
+}
+
+fn fmt_opt_usize(res: Result<Option<usize>, MathError>) -> String {
+    match res {
+        Ok(Some(idx)) => format!("OK_OPT_USIZE {idx}"),
+        Ok(None) => "OK_OPT_USIZE NONE".to_string(),
+        Err(e) => fmt_err(&e),
+    }
+}
+
 fn fmt_dd<A: std::fmt::Display>(res: Result<DrawdownSummary<A>, MathError>) -> String {
     match res {
         Ok(d) => {
@@ -337,6 +359,53 @@ fn run_math_eval() -> Result<(), String> {
                     Ok(MetricOutcome::Unavailable(r)) => format!("UNAVAIL {}", fmt_unavail(&r)),
                     Err(e) => fmt_err(&e),
                 }
+            }
+            "SORTINO" => {
+                let (mar_str, rest) = payload
+                    .trim_start()
+                    .split_once(' ')
+                    .ok_or_else(|| "SORTINO expects: mar csv".to_string())?;
+                let mar = mar_str.trim().parse::<f64>().map_err(|_| "bad mar".to_string())?;
+                let rs = parse_f64_list(rest)?;
+                fmt_outcome_f64(math::sortino_ratio(&rs, mar))
+            }
+            "NET_PF" => fmt_outcome_f64(math::net_profit_factor(&parse_f64_list(payload)?)),
+            "HIST_VAR" => {
+                let (conf_str, rest) = payload
+                    .trim_start()
+                    .split_once(' ')
+                    .ok_or_else(|| "HIST_VAR expects: confidence csv".to_string())?;
+                let conf = conf_str.trim().parse::<f64>().map_err(|_| "bad confidence".to_string())?;
+                let rs = parse_f64_list(rest)?;
+                fmt_outcome_f64(math::historical_var(&rs, conf))
+            }
+            "EXP_SHORTFALL" => {
+                let (conf_str, rest) = payload
+                    .trim_start()
+                    .split_once(' ')
+                    .ok_or_else(|| "EXP_SHORTFALL expects: confidence csv".to_string())?;
+                let conf = conf_str.trim().parse::<f64>().map_err(|_| "bad confidence".to_string())?;
+                let rs = parse_f64_list(rest)?;
+                fmt_outcome_f64(math::expected_shortfall(&rs, conf))
+            }
+            "BH_FDR" => {
+                let (alpha_str, rest) = payload
+                    .trim_start()
+                    .split_once(' ')
+                    .ok_or_else(|| "BH_FDR expects: alpha csv".to_string())?;
+                let alpha = alpha_str.trim().parse::<f64>().map_err(|_| "bad alpha".to_string())?;
+                let ps = parse_f64_list(rest)?;
+                fmt_bool_vec(math::benjamini_hochberg_fdr(&ps, alpha))
+            }
+            "PAGE_HINKLEY" => {
+                let parts: Vec<&str> = payload.split_whitespace().collect();
+                if parts.len() != 3 {
+                    return Err("PAGE_HINKLEY expects: delta threshold csv".to_string());
+                }
+                let delta = parts[0].parse::<f64>().map_err(|_| "bad delta".to_string())?;
+                let threshold = parts[1].parse::<f64>().map_err(|_| "bad threshold".to_string())?;
+                let vs = parse_f64_list(parts[2])?;
+                fmt_opt_usize(math::page_hinkley_drift(&vs, delta, threshold))
             }
             other => return Err(format!("unknown math-eval command: {other}")),
         };

@@ -20,7 +20,7 @@ use risk_engine::{
 use serde::{Deserialize, Serialize};
 use simulator::{ExecutionEvent, FillFixture, Simulator};
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use thiserror::Error;
 
@@ -284,14 +284,22 @@ impl Order {
 pub struct Position {
     pub instrument_id: String,
     pub quantity: Qty,
+    /// Confirmed holdings currently reserved by active sell orders.
+    pub reserved_qty: Qty,
+    /// Confirmed holdings available for new sell orders (`quantity - reserved_qty`).
+    pub available_qty: Qty,
     pub cost_basis: Money,
     pub avg_price: Price,
 }
 
-fn position_from_snapshot(snap: &PositionSnapshot) -> Position {
+fn position_from_snapshot(snap: &PositionSnapshot, available_qty: Qty) -> Position {
+    let available = Qty(available_qty.0.clamp(0, snap.quantity.0.max(0)));
+    let reserved = Qty(snap.quantity.0.checked_sub(available.0).unwrap_or(0).max(0));
     Position {
         instrument_id: snap.instrument_id.clone(),
         quantity: snap.quantity,
+        reserved_qty: reserved,
+        available_qty: available,
         cost_basis: snap.cost_basis,
         avg_price: snap.avg_cost_price,
     }
@@ -371,6 +379,8 @@ pub struct ReplayCohortMatchOutcome {
     pub filled_order_ids: Vec<u64>,
 }
 
+pub const MAX_INTENT_AUDITS: usize = 512;
+
 pub struct OrderManager {
     orders: HashMap<u64, Order>,
     idempotency_map: HashMap<String, u64>,
@@ -387,6 +397,8 @@ pub struct OrderManager {
     max_matcher_run_id: u64,
     recovery_blocked: bool,
     recovery_error: Option<String>,
+    paper_capability: PaperExecutionCapability,
+    intent_audits: VecDeque<OrderIntentAudit>,
 }
 
 fn inconsistent<T>(msg: String) -> Result<T, OmsError> {
@@ -464,6 +476,8 @@ impl OrderManager {
                 max_matcher_run_id: 0,
                 recovery_blocked: false,
                 recovery_error: None,
+                paper_capability: PaperExecutionCapability::simulation_only(),
+                intent_audits: VecDeque::new(),
             }),
             Some(p) => {
                 let mut journal =
@@ -513,6 +527,8 @@ impl OrderManager {
                             max_matcher_run_id: 0,
                             recovery_blocked: false,
                             recovery_error: None,
+                            paper_capability: PaperExecutionCapability::simulation_only(),
+                            intent_audits: VecDeque::new(),
                         };
                         if oms.journal.as_ref().expect("persistent account journal")
                             .load_emergency_lock().map_err(|error| OmsError::JournalError(error.to_string()))?
@@ -629,6 +645,8 @@ impl OrderManager {
                     max_matcher_run_id: 0,
                     recovery_blocked: true,
                     recovery_error: Some(e.to_string()),
+                    paper_capability: PaperExecutionCapability::simulation_only(),
+                    intent_audits: VecDeque::new(),
                 })
             }
         }
@@ -1213,7 +1231,43 @@ impl OrderManager {
             max_matcher_run_id,
             recovery_blocked: false,
             recovery_error: None,
+            paper_capability: PaperExecutionCapability::simulation_only(),
+            intent_audits: VecDeque::new(),
         })
+    }
+
+    pub fn paper_capability(&self) -> PaperExecutionCapability {
+        self.paper_capability
+    }
+
+    pub fn intent_audits(&self) -> &VecDeque<OrderIntentAudit> {
+        &self.intent_audits
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_intent_audit(
+        &mut self,
+        idempotency_key: &str,
+        symbol: &str,
+        side: Side,
+        qty: Qty,
+        price: Price,
+        now_ns: u64,
+        outcome: OrderIntentOutcome,
+    ) {
+        if self.intent_audits.len() >= MAX_INTENT_AUDITS {
+            self.intent_audits.pop_front();
+        }
+        self.intent_audits.push_back(OrderIntentAudit::new(
+            self.paper_capability,
+            idempotency_key.to_string(),
+            symbol.to_string(),
+            side,
+            qty,
+            price,
+            now_ns,
+            outcome,
+        ));
     }
 
     fn persist_risk_state(&mut self) -> Result<(), OmsError> {
@@ -1742,16 +1796,20 @@ impl OrderManager {
     }
 
     pub fn get_position(&self, instrument_id: &str) -> Option<Position> {
-        self.ledger
-            .position(instrument_id)
-            .map(|s| position_from_snapshot(&s))
+        self.ledger.position(instrument_id).map(|s| {
+            let available = self.checked_sellable_quantity(&s.instrument_id).unwrap_or(Qty::ZERO);
+            position_from_snapshot(&s, available)
+        })
     }
 
     pub fn positions(&self) -> Vec<Position> {
         self.ledger
             .positions()
             .iter()
-            .map(position_from_snapshot)
+            .map(|s| {
+                let available = self.checked_sellable_quantity(&s.instrument_id).unwrap_or(Qty::ZERO);
+                position_from_snapshot(s, available)
+            })
             .collect()
     }
 
@@ -1966,6 +2024,16 @@ impl OrderManager {
         };
 
         if let Some(result) = self.existing_submission(idempotency_key, &symbol, side, price, qty) {
+            if let Ok(existing_id) = result {
+                let audit_outcome = reconcile_intent_outcome(
+                    true,
+                    Some(existing_id),
+                    None,
+                    idempotency_key,
+                    "",
+                );
+                self.record_intent_audit(idempotency_key, &symbol, side, qty, price, now_ns, audit_outcome);
+            }
             return result;
         }
 
@@ -2097,6 +2165,14 @@ impl OrderManager {
                     self.orders.remove(&order_id);
                     self.idempotency_map.remove(idempotency_key);
                     self.next_order_id = order_id;
+                    let audit_outcome = reconcile_intent_outcome(
+                        false,
+                        None,
+                        None,
+                        idempotency_key,
+                        "journal persistence failed",
+                    );
+                    self.record_intent_audit(idempotency_key, &symbol, side, qty, price, now_ns, audit_outcome);
                     return Err(e);
                 }
                 if let Some(o) = self.orders.get_mut(&order_id) {
@@ -2104,6 +2180,14 @@ impl OrderManager {
                     o.reserved_capital = reserved_this;
                     o.updated_at_ns = now_ns;
                 }
+                let audit_outcome = reconcile_intent_outcome(
+                    true,
+                    None,
+                    Some(order_id),
+                    idempotency_key,
+                    "",
+                );
+                self.record_intent_audit(idempotency_key, &symbol, side, qty, price, now_ns, audit_outcome);
                 Ok(order_id)
             }
             RiskDecision::Rejected { reason } => {
@@ -2156,6 +2240,16 @@ impl OrderManager {
         self.check_not_blocked()?;
         let side = Side::Sell;
         if let Some(result) = self.existing_submission(idempotency_key, &symbol, side, price, qty) {
+            if let Ok(existing_id) = result {
+                let audit_outcome = reconcile_intent_outcome(
+                    true,
+                    Some(existing_id),
+                    None,
+                    idempotency_key,
+                    "",
+                );
+                self.record_intent_audit(idempotency_key, &symbol, side, qty, price, now_ns, audit_outcome);
+            }
             return result;
         }
         if qty.0 <= 0 || price.0 <= 0 {
@@ -2210,12 +2304,28 @@ impl OrderManager {
                     self.orders.remove(&order_id);
                     self.idempotency_map.remove(idempotency_key);
                     self.next_order_id = order_id;
+                    let audit_outcome = reconcile_intent_outcome(
+                        false,
+                        None,
+                        None,
+                        idempotency_key,
+                        "journal persistence failed",
+                    );
+                    self.record_intent_audit(idempotency_key, &symbol, side, qty, price, now_ns, audit_outcome);
                     return Err(e);
                 }
                 if let Some(o) = self.orders.get_mut(&order_id) {
                     o.state = OrderState::Accepted;
                     o.updated_at_ns = now_ns;
                 }
+                let audit_outcome = reconcile_intent_outcome(
+                    true,
+                    None,
+                    Some(order_id),
+                    idempotency_key,
+                    "",
+                );
+                self.record_intent_audit(idempotency_key, &symbol, side, qty, price, now_ns, audit_outcome);
                 Ok(order_id)
             }
             RiskDecision::Rejected { reason } => {
@@ -2293,6 +2403,16 @@ impl OrderManager {
     ) -> Result<u64, OmsError> {
         self.check_not_blocked()?;
         if let Some(result) = self.existing_submission(idempotency_key, &symbol, side, price, qty) {
+            if let Ok(existing_id) = result {
+                let audit_outcome = reconcile_intent_outcome(
+                    true,
+                    Some(existing_id),
+                    None,
+                    idempotency_key,
+                    "",
+                );
+                self.record_intent_audit(idempotency_key, &symbol, side, qty, price, now_ns, audit_outcome);
+            }
             return result;
         }
         let order_value = order_value(price, qty).ok_or(OmsError::Overflow)?;
@@ -2424,6 +2544,14 @@ impl OrderManager {
                     self.orders.remove(&order_id);
                     self.idempotency_map.remove(idempotency_key);
                     self.next_order_id = order_id;
+                    let audit_outcome = reconcile_intent_outcome(
+                        false,
+                        None,
+                        None,
+                        idempotency_key,
+                        "journal persistence failed",
+                    );
+                    self.record_intent_audit(idempotency_key, &symbol, side, qty, price, now_ns, audit_outcome);
                     return Err(e);
                 }
                 if let Some(o) = self.orders.get_mut(&order_id) {
@@ -2431,6 +2559,14 @@ impl OrderManager {
                     o.reserved_capital = reserved_this;
                     o.updated_at_ns = now_ns;
                 }
+                let audit_outcome = reconcile_intent_outcome(
+                    true,
+                    None,
+                    Some(order_id),
+                    idempotency_key,
+                    "",
+                );
+                self.record_intent_audit(idempotency_key, &symbol, side, qty, price, now_ns, audit_outcome);
                 Ok(order_id)
             }
             RiskDecision::Rejected { reason } => {
@@ -2479,6 +2615,16 @@ impl OrderManager {
     ) -> Result<u64, OmsError> {
         self.check_not_blocked()?;
         if let Some(result) = self.existing_submission(idempotency_key, &symbol, side, price, qty) {
+            if let Ok(existing_id) = result {
+                let audit_outcome = reconcile_intent_outcome(
+                    true,
+                    Some(existing_id),
+                    None,
+                    idempotency_key,
+                    "",
+                );
+                self.record_intent_audit(idempotency_key, &symbol, side, qty, price, now_ns, audit_outcome);
+            }
             return result;
         }
         let order_value = order_value(price, qty).ok_or(OmsError::Overflow)?;
@@ -3615,6 +3761,103 @@ fn order_side_from_core(side: Side) -> OrderSide {
 #[allow(dead_code)]
 fn _avg_check(cost: Money, qty: Qty) -> Option<Price> {
     average_price(cost, qty)
+}
+
+/// Zero-cost capability seal certifying strictly paper-only OMS execution (`V6-37`).
+/// Cannot be constructed for live routing; delegates proof to `core_types::PaperOnlyProof`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct PaperExecutionCapability(());
+
+impl PaperExecutionCapability {
+    pub const fn simulation_only() -> Self {
+        Self(())
+    }
+
+    pub const fn proof(self) -> core_types::PaperOnlyProof {
+        core_types::PaperOnlyProof::simulation_only()
+    }
+}
+
+/// Single-effect or explicit unresolved reconciliation outcome for an order intent (`V6-37`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OrderIntentOutcome {
+    Persisted { order_id: u64 },
+    DuplicateIgnored { existing_order_id: u64 },
+    UnknownNeedsReconciliation { idempotency_key: String, reason: String },
+}
+
+/// Pre-dispatch intent audit record (`V6-37`). Always `SIMULATION_ONLY`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderIntentAudit {
+    pub idempotency_key: String,
+    pub symbol: String,
+    pub side: Side,
+    pub qty: Qty,
+    pub price: Price,
+    pub intent_persisted_ns: u64,
+    pub outcome: OrderIntentOutcome,
+    pub classification: String,
+}
+
+impl OrderIntentAudit {
+    pub fn new(
+        _cap: PaperExecutionCapability,
+        idempotency_key: String,
+        symbol: String,
+        side: Side,
+        qty: Qty,
+        price: Price,
+        intent_persisted_ns: u64,
+        outcome: OrderIntentOutcome,
+    ) -> Self {
+        Self {
+            idempotency_key,
+            symbol,
+            side,
+            qty,
+            price,
+            intent_persisted_ns,
+            outcome,
+            classification: "SIMULATION_ONLY".to_string(),
+        }
+    }
+}
+
+/// Fails closed to `UnknownNeedsReconciliation` whenever intent was not persisted
+/// before dispatch or when dispatch confirmation is ambiguous.
+pub fn reconcile_intent_outcome(
+    persisted_before_dispatch: bool,
+    existing_order_id: Option<u64>,
+    dispatch_confirmed_id: Option<u64>,
+    idempotency_key: &str,
+    reason: &str,
+) -> OrderIntentOutcome {
+    if !persisted_before_dispatch {
+        return OrderIntentOutcome::UnknownNeedsReconciliation {
+            idempotency_key: idempotency_key.to_string(),
+            reason: if reason.is_empty() {
+                "pre-dispatch intent persistence missing".to_string()
+            } else {
+                reason.to_string()
+            },
+        };
+    }
+    if let Some(existing) = existing_order_id {
+        return OrderIntentOutcome::DuplicateIgnored {
+            existing_order_id: existing,
+        };
+    }
+    match dispatch_confirmed_id {
+        Some(order_id) => OrderIntentOutcome::Persisted { order_id },
+        None => OrderIntentOutcome::UnknownNeedsReconciliation {
+            idempotency_key: idempotency_key.to_string(),
+            reason: if reason.is_empty() {
+                "ambiguous dispatch outcome; reconciliation required".to_string()
+            } else {
+                reason.to_string()
+            },
+        },
+    }
 }
 
 #[cfg(test)]
@@ -6762,5 +7005,41 @@ mod tests {
         drop(rec);
         cleanup_journal(&path);
         clear_all_failures();
+    }
+
+    #[test]
+    fn position_split_capability_and_intent_audits_stay_authoritative() {
+        let mut oms = new_oms();
+        let _proof = oms.paper_capability().proof();
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let now_ns = now_ms.saturating_mul(1_000_000);
+        let md = MarketDataSnapshot {
+            instrument_id: "RELIANCE".to_string(),
+            bid: Price(1000_00),
+            ask: Price(1000_00),
+            timestamp_ms: now_ms,
+        };
+        let buy_id = oms
+            .submit_order("pos-buy", "RELIANCE".into(), Side::Buy, Price(1000_00), Qty(10), Some(&md), now_ns)
+            .unwrap();
+        oms.process_fill(buy_id, "RELIANCE", Side::Buy, Price(1000_00), Qty(10), now_ns + 100)
+            .unwrap();
+        let dup_id = oms
+            .submit_order("pos-buy", "RELIANCE".into(), Side::Buy, Price(1000_00), Qty(10), Some(&md), now_ns + 150)
+            .unwrap();
+        assert_eq!(dup_id, buy_id);
+
+        let _sell_id = oms
+            .submit_order("pos-sell", "RELIANCE".into(), Side::Sell, Price(1000_00), Qty(4), Some(&md), now_ns + 200)
+            .unwrap();
+        let pos = oms.get_position("RELIANCE").unwrap();
+        assert_eq!(pos.quantity, Qty(10));
+        assert_eq!(pos.reserved_qty, Qty(4));
+        assert_eq!(pos.available_qty, Qty(6));
+        assert!(oms.intent_audits().len() >= 3);
+        assert!(oms.intent_audits().iter().any(|a| matches!(a.outcome, OrderIntentOutcome::DuplicateIgnored { existing_order_id } if existing_order_id == buy_id)));
     }
 }
