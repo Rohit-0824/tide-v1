@@ -2997,10 +2997,6 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
         Ok(id)
     }
 
-    fn projected_cost_peak(ledger: &LedgerAccount, previous_peak: Money) -> Result<i64, OmsError> {
-        Self::projected_cost_peak_from(ledger.cash_balance, ledger.positions(), previous_peak)
-    }
-
     fn projected_cost_peak_from(
         cash_balance: Money,
         positions: Vec<PositionSnapshot>,
@@ -3174,9 +3170,9 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
         let prior = FeeProgress { executed_qty: ord.filled_qty, turnover: ord.executed_turnover };
         let (fee_progress, components) = ord.preview_fee(prior, price, delta)?;
         let fee = components.total().ok_or(OmsError::Overflow)?;
-        let mut preview = self.ledger.clone();
-        let effects = preview
-            .apply_charged_fill(fill_id.0, symbol, side, delta, price, fee)
+        let mut overlay = LedgerOverlay::new(&self.ledger);
+        let effects = overlay
+            .stage_charged_fill(&self.ledger, fill_id.0, symbol, side, delta, price, fee)
             .map_err(|e| match e {
                 LedgerError::InsufficientHoldings {
                     symbol: s,
@@ -3193,11 +3189,11 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
             .total_reserved
             .checked_sub(release)
             .ok_or(OmsError::Overflow)?;
-        if preview.cash_balance < new_total_reserved {
-            return Err(OmsError::InsufficientAvailableFunds(order_id, new_total_reserved, preview.cash_balance));
+        if overlay.cash_balance() < new_total_reserved {
+            return Err(OmsError::InsufficientAvailableFunds(order_id, new_total_reserved, overlay.cash_balance()));
         }
 
-        let snap = self.account_snapshot(new_total_reserved, &preview);
+        let snap = self.account_snapshot(new_total_reserved, &overlay);
         let upd = OrderStateUpdate {
             order_id,
             status: new_state.as_str().to_string(),
@@ -3230,8 +3226,8 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
                 "SellFill".to_string()
             },
         };
-        let lots: Vec<LotRecord> = preview
-            .lots_for(symbol)
+        let lots: Vec<LotRecord> = overlay
+            .lots_for(&self.ledger, symbol)
             .iter()
             .map(|l| LotRecord {
                 fill_id: l.fill_id,
@@ -3271,7 +3267,11 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
                 daily_realized_pnl: daily.0,
                 realized_pnl: realized.0,
                 max_peak_equity: st.max_peak_equity.0,
-                max_cost_basis_equity: Self::projected_cost_peak(&preview, st.max_cost_basis_equity)?,
+                max_cost_basis_equity: Self::projected_cost_peak_from(
+                    overlay.cash_balance(),
+                    overlay.positions(&self.ledger),
+                    st.max_cost_basis_equity,
+                )?,
                 cash_balance: cash.0,
                 reserved_funds: new_total_reserved.0,
                 cumulative_fees: fees.0,
@@ -3309,7 +3309,7 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
             }
         }
 
-        self.ledger = preview;
+        overlay.commit_overlay(&mut self.ledger);
         self.total_reserved = new_total_reserved;
         if let Some(o) = self.orders.get_mut(&order_id) {
             o.filled_qty = cumulative_qty;
@@ -3629,9 +3629,9 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
         let prior = FeeProgress { executed_qty: ord.filled_qty, turnover: ord.executed_turnover };
         let (fee_progress, components) = ord.preview_fee(prior, price, delta)?;
         let fee = components.total().ok_or(OmsError::Overflow)?;
-        let mut preview = self.ledger.clone();
-        let effects = preview
-            .apply_charged_fill(fill_id.0, symbol, side, delta, price, fee)
+        let mut overlay = LedgerOverlay::new(&self.ledger);
+        let effects = overlay
+            .stage_charged_fill(&self.ledger, fill_id.0, symbol, side, delta, price, fee)
             .map_err(|e| match e {
                 LedgerError::InsufficientHoldings {
                     symbol: s,
@@ -3648,11 +3648,11 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
             .total_reserved
             .checked_sub(release)
             .ok_or(OmsError::Overflow)?;
-        if preview.cash_balance < new_total_reserved {
-            return Err(OmsError::InsufficientAvailableFunds(order_id, new_total_reserved, preview.cash_balance));
+        if overlay.cash_balance() < new_total_reserved {
+            return Err(OmsError::InsufficientAvailableFunds(order_id, new_total_reserved, overlay.cash_balance()));
         }
 
-        let snap = self.account_snapshot(new_total_reserved, &preview);
+        let snap = self.account_snapshot(new_total_reserved, &overlay);
         let upd = OrderStateUpdate {
             order_id,
             status: new_state.as_str().to_string(),
@@ -3685,8 +3685,8 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
                 "SellFill".to_string()
             },
         };
-        let lots: Vec<LotRecord> = preview
-            .lots_for(symbol)
+        let lots: Vec<LotRecord> = overlay
+            .lots_for(&self.ledger, symbol)
             .iter()
             .map(|l| LotRecord {
                 fill_id: l.fill_id,
@@ -3726,7 +3726,11 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
                 daily_realized_pnl: daily.0,
                 realized_pnl: realized.0,
                 max_peak_equity: st.max_peak_equity.0,
-                max_cost_basis_equity: Self::projected_cost_peak(&preview, st.max_cost_basis_equity)?,
+                max_cost_basis_equity: Self::projected_cost_peak_from(
+                    overlay.cash_balance(),
+                    overlay.positions(&self.ledger),
+                    st.max_cost_basis_equity,
+                )?,
                 cash_balance: cash.0,
                 reserved_funds: new_total_reserved.0,
                 cumulative_fees: fees.0,
@@ -3760,7 +3764,7 @@ pub fn resolve_and_bind_order_fee(&self, requested_policy: FeePolicyVersion, sid
             }
         }
 
-        self.ledger = preview;
+        overlay.commit_overlay(&mut self.ledger);
         self.total_reserved = new_total_reserved;
         if let Some(o) = self.orders.get_mut(&order_id) {
             o.filled_qty = cumulative_qty;
