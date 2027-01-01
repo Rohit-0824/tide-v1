@@ -4105,4 +4105,209 @@ mod tests {
         assert_eq!(j.load_lots().unwrap().len(), 1);
         cleanup(&p);
     }
+
+    // ---- OPT-P0-04D: idle passive WAL checkpoint regression coverage ----
+
+    fn seed_maintenance_base(j: &mut EventJournal) {
+        j.record_account(&AccountRecord {
+            id: 1,
+            name: "maint".into(),
+            starting_capital: 1_000_000,
+            cash_balance: 1_000_000,
+            realized_pnl: 0,
+            cumulative_fees: 0,
+            reserved_funds: 0,
+        })
+        .unwrap();
+        j.record_session(SessionRecord {
+            id: 1,
+            name: "maint".into(),
+            account_id: Some(1),
+        })
+        .unwrap();
+    }
+
+    fn maint_order(id: u64) -> OrderRecord {
+        OrderRecord {
+            id,
+            session_id: 1,
+            symbol: format!("SYM{id}"),
+            qty: 1,
+            price: 100,
+            status: "New".into(),
+            side: Some("Buy".into()),
+            idempotency_key: None,
+            filled_qty: 0,
+            reserved_amount: 0,
+            created_at_ns: id as i64,
+            updated_at_ns: id as i64,
+            reduce_only: None,
+            fee_policy: FeePolicyVersion::LegacyShare20V1,
+            bound_fee_model: None,
+        }
+    }
+
+    #[test]
+    fn idle_maintenance_pass_resets_dirty_state_and_skips_when_clean() {
+        let p = tmpdb();
+        let mut j = EventJournal::open(&p).unwrap();
+        // Schema creation/migration writes pages, so a fresh journal is dirty.
+        assert!(j.write_dirty, "a freshly migrated journal starts dirty");
+        seed_maintenance_base(&mut j);
+        assert!(j.write_dirty, "a committed mutation marks the journal dirty");
+
+        let first = j.idle_maintenance_pass(std::time::Duration::ZERO).unwrap();
+        assert!(!first.skipped, "a dirty journal past the interval checkpoints");
+        assert_eq!(first.busy, 0, "a lone connection is never checkpoint-busy");
+        assert_eq!(
+            first.log_frames, first.checkpointed_frames,
+            "with no readers the passive checkpoint drains the whole WAL"
+        );
+        assert!(!j.write_dirty, "a full checkpoint clears the dirty flag");
+
+        let second = j.idle_maintenance_pass(std::time::Duration::ZERO).unwrap();
+        assert!(second.skipped, "a clean journal is skipped without touching WAL");
+        assert_eq!(second.busy, 0);
+        assert_eq!(second.log_frames, 0);
+        assert_eq!(second.checkpointed_frames, 0);
+        cleanup(&p);
+    }
+
+    #[test]
+    fn idle_maintenance_pass_honours_min_interval_between_checkpoints() {
+        let p = tmpdb();
+        let mut j = EventJournal::open(&p).unwrap();
+        seed_maintenance_base(&mut j);
+        let first = j.idle_maintenance_pass(std::time::Duration::ZERO).unwrap();
+        assert!(!first.skipped);
+
+        // Re-dirty, then demand a long dwell window: the pass must be skipped.
+        j.record_order(maint_order(1)).unwrap();
+        assert!(j.write_dirty);
+        let throttled = j
+            .idle_maintenance_pass(std::time::Duration::from_secs(3_600))
+            .unwrap();
+        assert!(throttled.skipped, "a pass inside min_interval is skipped");
+        assert_eq!(throttled.busy, 0);
+        assert_eq!(throttled.log_frames, 0);
+        assert!(j.write_dirty, "a throttled pass must not clear the dirty flag");
+
+        // A zero dwell window lets the next pass run and clear the flag.
+        let unthrottled = j.idle_maintenance_pass(std::time::Duration::ZERO).unwrap();
+        assert!(!unthrottled.skipped);
+        assert!(!j.write_dirty);
+        cleanup(&p);
+    }
+
+    #[test]
+    fn idle_maintenance_pass_skips_when_connection_not_autocommit() {
+        let p = tmpdb();
+        let mut j = EventJournal::open(&p).unwrap();
+        seed_maintenance_base(&mut j);
+        assert!(j.write_dirty);
+
+        j.conn.execute_batch("BEGIN").unwrap();
+        assert!(
+            !j.conn.is_autocommit(),
+            "an open transaction makes the connection non-autocommit"
+        );
+        let inside = j.idle_maintenance_pass(std::time::Duration::ZERO).unwrap();
+        assert!(inside.skipped, "checkpoints must not run inside a transaction");
+        assert_eq!(inside.busy, 0);
+        assert!(j.write_dirty, "an ineligible pass leaves dirty state intact");
+        j.conn.execute_batch("ROLLBACK").unwrap();
+
+        let after = j.idle_maintenance_pass(std::time::Duration::ZERO).unwrap();
+        assert!(!after.skipped, "the pass proceeds once autocommit is restored");
+        assert!(!j.write_dirty);
+        cleanup(&p);
+    }
+
+    #[test]
+    fn idle_maintenance_pass_preserves_committed_data_across_reopen() {
+        let p = tmpdb();
+        {
+            let mut j = EventJournal::open(&p).unwrap();
+            seed_maintenance_base(&mut j);
+            for id in 1..=8u64 {
+                j.record_order(maint_order(id)).unwrap();
+            }
+            let report = j.idle_maintenance_pass(std::time::Duration::ZERO).unwrap();
+            assert!(!report.skipped);
+            assert!(!j.write_dirty);
+        }
+        let j = EventJournal::open(&p).unwrap();
+        let orders = j.load_orders().unwrap();
+        assert_eq!(
+            orders.len(),
+            8,
+            "a passive checkpoint must not lose committed rows on reopen"
+        );
+        cleanup(&p);
+    }
+
+    #[test]
+    fn idle_maintenance_pass_is_nonblocking_with_a_concurrent_reader() {
+        let p = tmpdb();
+        let mut writer = EventJournal::open(&p).unwrap();
+        seed_maintenance_base(&mut writer);
+        writer.record_order(maint_order(1)).unwrap();
+        assert!(writer.write_dirty);
+
+        // A second, raw reader connection holds an open read snapshot.
+        let db_path = p.with_extension("sqlite");
+        let reader = Connection::open(&db_path).unwrap();
+        reader.execute_batch("BEGIN").unwrap();
+        let seen: i64 = reader
+            .query_row("SELECT COUNT(*) FROM orders", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(seen, 1);
+
+        // PASSIVE never waits on readers: it returns promptly with a report.
+        let report = writer.idle_maintenance_pass(std::time::Duration::ZERO).unwrap();
+        assert!(!report.skipped, "the dirty writer still attempts a checkpoint");
+        let completed_fully =
+            report.busy == 0 && report.log_frames == report.checkpointed_frames;
+        assert_eq!(
+            !writer.write_dirty, completed_fully,
+            "dirty state clears iff the checkpoint fully drained the WAL"
+        );
+
+        reader.execute_batch("ROLLBACK").unwrap();
+        drop(reader);
+
+        // With the reader gone, a further dirty pass must drain completely.
+        writer.record_order(maint_order(2)).unwrap();
+        let drained = writer.idle_maintenance_pass(std::time::Duration::ZERO).unwrap();
+        assert_eq!(drained.busy, 0);
+        assert_eq!(drained.log_frames, drained.checkpointed_frames);
+        assert!(!writer.write_dirty);
+        assert_eq!(writer.load_orders().unwrap().len(), 2);
+        cleanup(&p);
+    }
+
+    #[test]
+    fn idle_maintenance_pass_invariant_holds_over_many_write_cycles() {
+        let p = tmpdb();
+        let mut j = EventJournal::open(&p).unwrap();
+        seed_maintenance_base(&mut j);
+        // Repeated write -> checkpoint cycles must each fully drain and clear
+        // dirty, and never lose a committed row.
+        for id in 1..=25u64 {
+            j.record_order(maint_order(id)).unwrap();
+            assert!(j.write_dirty, "cycle {id} must re-dirty the journal");
+            let report = j.idle_maintenance_pass(std::time::Duration::ZERO).unwrap();
+            assert!(!report.skipped, "cycle {id} must checkpoint while dirty");
+            assert_eq!(report.busy, 0);
+            assert_eq!(
+                report.log_frames, report.checkpointed_frames,
+                "cycle {id} must fully drain the WAL"
+            );
+            assert!(!j.write_dirty, "cycle {id} must clear dirty after a full drain");
+        }
+        drop(j);
+        let j = EventJournal::open(&p).unwrap();
+        assert_eq!(j.load_orders().unwrap().len(), 25);
+        cleanup(&p);
+    }
 }
