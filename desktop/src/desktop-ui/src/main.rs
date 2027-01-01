@@ -2016,3 +2016,77 @@ mod capital_setup_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+mod opt_p0_06e_tests {
+    use super::*;
+
+    fn settings(constrained_pressure_mode: bool) -> UiSettingsState {
+        UiSettingsState {
+            constrained_pressure_mode,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn constrained_history_budget_caps_display_rows() {
+        assert_eq!(
+            UiPressureBudget::for_settings(&settings(true)).max_history_display_rows,
+            100
+        );
+        assert_eq!(
+            UiPressureBudget::for_settings(&settings(false)).max_history_display_rows,
+            hft_app::MAX_HISTORY_ENTRIES
+        );
+    }
+
+    #[test]
+    fn history_read_limit_follows_pressure_budget() {
+        assert_eq!(history_request_limit(&settings(true)), 100);
+        assert_eq!(
+            history_request_limit(&settings(false)),
+            hft_app::MAX_HISTORY_ENTRIES
+        );
+    }
+
+    #[test]
+    fn trim_recent_keeps_newest_rows_in_order() {
+        let mut items = vec![1, 2, 3, 4, 5];
+        trim_recent(&mut items, 3);
+        assert_eq!(items, vec![3, 4, 5]);
+    }
+
+    #[test]
+    fn trim_recent_leaves_short_lists_untouched() {
+        let mut items = vec![1, 2];
+        trim_recent(&mut items, 3);
+        assert_eq!(items, vec![1, 2]);
+    }
+
+    #[test]
+    fn style_cache_skips_redundant_apply() {
+        let key = style_cache_key(ThemeMode::Dark, 1.0);
+        assert!(style_needs_apply(None, key));
+        assert!(!style_needs_apply(Some(key), key));
+    }
+
+    #[test]
+    fn style_cache_reapplies_on_mode_or_zoom_change() {
+        let dark = style_cache_key(ThemeMode::Dark, 1.0);
+        assert!(style_needs_apply(Some(dark), style_cache_key(ThemeMode::Light, 1.0)));
+        assert!(style_needs_apply(Some(dark), style_cache_key(ThemeMode::Dark, 1.25)));
+        assert!(!style_needs_apply(Some(dark), style_cache_key(ThemeMode::Dark, 1.0)));
+    }
+
+    #[test]
+    fn style_cache_quantizes_zoom_to_milli_units() {
+        assert_eq!(
+            style_cache_key(ThemeMode::Dark, 1.0004),
+            style_cache_key(ThemeMode::Dark, 1.0)
+        );
+        assert_ne!(
+            style_cache_key(ThemeMode::Dark, 1.0006),
+            style_cache_key(ThemeMode::Dark, 1.0)
+        );
+    }
+}
