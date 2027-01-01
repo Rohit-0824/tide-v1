@@ -34,15 +34,28 @@ macro_rules! assert_same_json {
 }
 
 /// SQLite zero-fills the truncated tail bytes of a torn page, so a damaged
-/// text cell reads back as NUL bytes of the original length.
-fn is_torn_zero_fill_text(value: &str) -> bool {
-    !value.is_empty() && value.bytes().all(|byte| byte == 0)
+/// text cell reads back as the committed prefix followed by NUL bytes of the
+/// same total length.
+fn text_matches_or_torn_zero_fill(actual: &str, expected: &str) -> bool {
+    if actual == expected {
+        return true;
+    }
+    let (actual_bytes, expected_bytes) = (actual.as_bytes(), expected.as_bytes());
+    if actual_bytes.len() != expected_bytes.len() {
+        return false;
+    }
+    for index in 0..actual_bytes.len() {
+        if actual_bytes[index] != expected_bytes[index] {
+            return actual_bytes[index..].iter().all(|byte| *byte == 0);
+        }
+    }
+    true
 }
 
 /// A torn-page read is tolerated only as zero-fill degradation of a committed
 /// record: every leaf equals the committed value or its type's zero value
-/// (0 / false / NUL-filled text). Any other divergence is a fabricated or
-/// mutated row and fails the assertion.
+/// (0 / false / committed prefix with NUL-filled tail). Any other divergence
+/// is a fabricated or mutated row and fails the assertion.
 fn json_matches_or_torn_zero_fill(
     actual: &serde_json::Value,
     expected: &serde_json::Value,
@@ -53,7 +66,7 @@ fn json_matches_or_torn_zero_fill(
     }
     match (expected, actual) {
         (Value::String(expected_text), Value::String(actual_text)) => {
-            is_torn_zero_fill_text(actual_text) && actual_text.len() == expected_text.len()
+            text_matches_or_torn_zero_fill(actual_text, expected_text)
         }
         (Value::Number(_), Value::Number(actual_number)) => actual_number.as_i64() == Some(0),
         (Value::Bool(expected_bool), Value::Bool(actual_bool)) => *expected_bool && !*actual_bool,
@@ -474,19 +487,13 @@ fn assert_committed_reads_intact(
                 event.id
             );
             assert!(
-                event.classification == canonical_classification
-                    || (is_torn_zero_fill_text(&event.classification)
-                        && event.classification.len() == canonical_classification.len()),
+                text_matches_or_torn_zero_fill(&event.classification, canonical_classification),
                 "damaged journal fabricated an audit classification: {:?}",
                 event.classification
             );
             let matched = committed_audit.iter().any(|(event_type, payload)| {
-                let event_type_ok = event.event_type == *event_type
-                    || (is_torn_zero_fill_text(&event.event_type)
-                        && event.event_type.len() == event_type.len());
-                let payload_ok = event.payload == *payload
-                    || (is_torn_zero_fill_text(&event.payload)
-                        && event.payload.len() == payload.len());
+                let event_type_ok = text_matches_or_torn_zero_fill(&event.event_type, event_type);
+                let payload_ok = text_matches_or_torn_zero_fill(&event.payload, payload);
                 event_type_ok && payload_ok
             });
             assert!(
