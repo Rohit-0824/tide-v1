@@ -233,7 +233,7 @@ fn order_processing(dir: &Path) -> WorkloadReceipt {
     summarize("W2_ORDER_PROCESSING", samples)
 }
 
-/// W2A times risk admission, fill processing and oversized-order rejection in
+/// W2A times risk admission, fill processing and cash reservation rejection in
 /// the OMS without a journal. Synthetic market setup and checks are untimed.
 fn order_processing_cpu() -> WorkloadReceipt {
     let config = AppConfig::default();
@@ -346,8 +346,8 @@ fn order_processing_cpu() -> WorkloadReceipt {
                 oms.get_order(order_id).expect("paper order exists").state,
                 OrderState::Filled
             );
-            let Err(OmsError::RiskRejected(rejected_id, _)) = rejected else {
-                panic!("expected oversized benchmark order to be rejected by risk");
+            let Err(OmsError::InsufficientAvailableFunds(rejected_id, _, _)) = rejected else {
+                panic!("expected oversized benchmark order to exceed available funds");
             };
             assert_eq!(
                 oms.get_order(rejected_id)
