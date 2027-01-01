@@ -3037,8 +3037,8 @@ mod tests {
                 idempotency_key: Some(format!("k{base}")),
                 filled_qty: 0,
                 reserved_amount: 300,
-                created_at_ns: base,
-                updated_at_ns: base,
+                created_at_ns: base as i64,
+                updated_at_ns: base as i64,
                 reduce_only: None,
                 fee_policy: FeePolicyVersion::LegacyShare20V1,
                 bound_fee_model: None,
@@ -3097,7 +3097,7 @@ mod tests {
                 },
                 filled_qty: qty,
                 reserved_amount: 0,
-                updated_at_ns: base + step,
+                updated_at_ns: base as i64 + step as i64,
             };
             let lot = LotRecord {
                 fill_id: fid,
@@ -3106,7 +3106,7 @@ mod tests {
                 symbol: "TCS".into(),
                 qty_remaining: qty,
                 unit_cost: 100,
-                sequence: base * 10 + step as i64,
+                sequence: base * 10 + step,
                 extra_cost_qty: 0,
             };
             lots.push(lot);
@@ -3174,7 +3174,7 @@ mod tests {
         let after_writes = journal_snapshot(&j);
 
         drop(j);
-        let j = EventJournal::open(&p).unwrap();
+        let mut j = EventJournal::open(&p).unwrap();
         assert_eq!(
             after_writes,
             journal_snapshot(&j),
