@@ -361,8 +361,16 @@ try {
     }
 
     # --- process-local toolchain env (no system PATH change) ---
-    if (-not (Get-Command gcc.exe -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath 'C:\msys64\mingw64\bin\gcc.exe')) {
-        $env:PATH = 'C:\msys64\mingw64\bin;' + $env:PATH
+    # The lab/agents binaries link with the MinGW-w64 GNU toolchain; force it so
+    # the guarded build reproduces the CI artifact (msvc host lacks link.exe).
+    if (Get-Command rustup.exe -ErrorAction SilentlyContinue) {
+        $gnuToolchain = ((& rustup toolchain list 2>&1) -match 'x86_64-pc-windows-gnu') | Select-Object -First 1
+        if ($gnuToolchain) { $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-gnu' }
+    }
+    if (-not (Get-Command gcc.exe -ErrorAction SilentlyContinue)) {
+        foreach ($mingw in @('C:\msys64\mingw64\bin', 'C:\mingw64\bin', 'C:\ProgramData\chocolatey\lib\mingw\tools\install\mingw64\bin')) {
+            if (Test-Path -LiteralPath (Join-Path $mingw 'gcc.exe')) { $env:PATH = "$mingw;" + $env:PATH; break }
+        }
     }
     $env:CARGO_BUILD_JOBS = '1'
     $cargoArgs = switch ($Target) {
