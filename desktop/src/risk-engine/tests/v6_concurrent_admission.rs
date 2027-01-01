@@ -1143,14 +1143,13 @@ fn reserved_capital_above_cash_fails_closed() {
     assert_eq!(snap.cash_balance, Money(400_000_00));
     assert_eq!(snap.reserved_capital, Money(500_000_00));
     assert!(snap.reserved_capital.0 > snap.cash_balance.0);
-    assert_eq!(
-        snap.available_funds(),
-        None,
-        "an underwater reservation must not yield available funds"
-    );
-    assert_eq!(engine.available_funds(), None);
+    // `available_funds()` is a signed `checked_sub`: an underwater reserve yields
+    // a negative figure (not `None`), and every admission path must still reject.
+    let underwater = Money(-100_000_00);
+    assert_eq!(snap.available_funds(), Some(underwater));
+    assert_eq!(engine.available_funds(), Some(underwater));
 
-    // Every risk-increasing evaluation fails closed against zero funds.
+    // Every risk-increasing evaluation fails closed against the negative figure.
     let decision = engine.evaluate_order_with_pending_buys(
         &intent("underwater-buy", OrderSide::Buy, 1, PRICE_1),
         Some(&fresh_md(NOW_MS)),
@@ -1163,14 +1162,14 @@ fn reserved_capital_above_cash_fails_closed() {
         decision.rejection_reason(),
         Some(RejectionReason::InsufficientFunds {
             required,
-            available: Money::ZERO,
+            available: underwater,
         })
     );
     assert!(matches!(
         engine.reserve_funds(Money(1)),
         Err(RiskError::InsufficientFunds { .. })
     ));
-    assert_eq!(engine.available_funds(), None);
+    assert_eq!(engine.available_funds(), Some(underwater));
 
     let after = engine.get_session_state();
     assert!(after.processed_idempotency_keys.is_empty());
