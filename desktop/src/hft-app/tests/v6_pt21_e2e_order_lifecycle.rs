@@ -214,6 +214,11 @@ fn qualified_signal(strategy_id: &str, version: &str, signal_id: &str, qty: i64)
 /// Submit one qualified BUY entry through the owning actor and return its
 /// resting order id (state `Accepted`, capital reserved, not yet filled).
 fn submit_resting_entry(svc: &mut ControlService, feed_gen: u64, tag: &str, qty: i64) -> u64 {
+    // Admit one bounded scheduler tick so the signal's tick_sequence matches the
+    // authoritative scheduler (`validate_strategy_signal` rejects tick_sequence == 0
+    // and any value that differs from the live scheduler tick).
+    svc.autonomous_paper_tick(FIXED_NOW_MS, 0, &|| true, "TCS", &mut [])
+        .expect("scheduler warmup tick");
     let mut signal = qualified_signal("pt20.alpha", "1.0.0", tag, qty);
     signal.metadata.feed_generation = feed_gen;
     signal.metadata.market_generation = svc.market_generation();
