@@ -629,9 +629,11 @@ pub fn render_returns(
     }
     ui.label(RichText::new(format!("Total orders: {}", hist.total_order_count)).color(tokens.on_surface));
     ui.add_space(8.0);
-    for e in &hist.entries {
-        ui.label(RichText::new(format!("{} {} {} qty={} filled={} state={}", e.order_id, e.symbol, e.side, e.qty.0, e.filled_qty.0, e.state)).color(tokens.on_surface));
-    }
+    egui::ScrollArea::vertical().show_rows(ui, 18.0, hist.entries.len(), |ui, range| {
+        for e in &hist.entries[range] {
+            ui.label(RichText::new(format!("{} {} {} qty={} filled={} state={}", e.order_id, e.symbol, e.side, e.qty.0, e.filled_qty.0, e.state)).color(tokens.on_surface));
+        }
+    });
     if !hist.positions.is_empty() {
         ui.add_space(8.0);
         ui.label(RichText::new("Positions").strong().color(tokens.on_surface));
@@ -822,25 +824,30 @@ pub fn render_orders(
     } else {
         // Horizontal containment: the table stays reachable instead of
         // being clipped at narrow widths.
-        egui::ScrollArea::horizontal().show(ui, |ui| {
-            egui::Grid::new("orders_table")
+        egui::Grid::new("orders_table_header")
+            .striped(true)
+            .num_columns(8)
+            .show(ui, |ui| {
+                for h in [
+                    "ID",
+                    "Instrument",
+                    "Side",
+                    "Qty",
+                    "Filled",
+                    "Remaining",
+                    "Price",
+                    "Status",
+                ] {
+                    ui.label(RichText::new(h).strong().color(tokens.on_surface));
+                }
+                ui.end_row();
+            });
+        egui::ScrollArea::vertical().show_rows(ui, 18.0, entries.len(), |ui, range| {
+            egui::Grid::new("orders_table_rows")
                 .striped(true)
                 .num_columns(8)
                 .show(ui, |ui| {
-                    for h in [
-                        "ID",
-                        "Instrument",
-                        "Side",
-                        "Qty",
-                        "Filled",
-                        "Remaining",
-                        "Price",
-                        "Status",
-                    ] {
-                        ui.label(RichText::new(h).strong().color(tokens.on_surface));
-                    }
-                    ui.end_row();
-                    for e in &entries {
+                    for e in &entries[range] {
                         if ui
                             .selectable_label(
                                 *selected == Some(e.order_id),
@@ -1975,12 +1982,14 @@ pub fn render_audit_records_filtered(
             ui.add_space(8.0);
             if !filtered_audit.is_empty() {
                 ui.label(RichText::new("Audit trail").strong().color(tokens.on_surface));
-                for ev in &filtered_audit {
-                    ui.label(
-                        RichText::new(format!("{} | {} | {}", ev.id, ev.event_type, ev.classification))
-                            .color(tokens.on_surface_variant),
-                    );
-                }
+                egui::ScrollArea::vertical().show_rows(ui, 18.0, filtered_audit.len(), |ui, range| {
+                    for ev in &filtered_audit[range] {
+                        ui.label(
+                            RichText::new(format!("{} | {} | {}", ev.id, ev.event_type, ev.classification))
+                                .color(tokens.on_surface_variant),
+                        );
+                    }
+                });
             }
             if !filtered_activity.is_empty() {
                 ui.add_space(8.0);
