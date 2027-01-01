@@ -944,7 +944,7 @@ impl EventJournal {
             })?),
             None => None,
         };
-        if let Some(components) = fill.fee_components {
+        if let Some(ref components) = fill.fee_components {
             let total = components.total().map(|fee| fee.0);
             if total.is_none() || total != fill.fee_amount || total != ledger.fee_amount {
                 return Err(JournalError::Constraint("fill fee components do not reconcile".into()));
