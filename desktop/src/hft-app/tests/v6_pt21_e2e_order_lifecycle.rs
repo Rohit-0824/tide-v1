@@ -12,9 +12,11 @@
 //!     exactly, the confirmed fill is preserved, and terminal/unknown orders
 //!     are refused rather than reported as success,
 //!   * durable restart recovery of a partially filled position,
-//!   * bounded reduce-only exits: refused when they would exceed confirmed
-//!     inventory, permitted while the emergency latch is engaged, and blocked
-//!     on the risk-increasing entry path.
+//!   * bounded reduce-only exits: admitted while the session is running with a
+//!     fresh authoritative mark, refused by the OMS holdings bound when they
+//!     would exceed confirmed inventory, and -- once the emergency latch stops
+//!     the feed and clears the authoritative mark -- correctly refused by the
+//!     market-mark guard while the risk-increasing entry path stays blocked.
 //!
 //! Every path is driven only through `ControlService`; the test never reaches
 //! into private OMS state and never fabricates prices, fills, or P&L.
@@ -388,7 +390,7 @@ fn pt21_e2e_partial_fill_then_cancel_releases_remainder_preserves_fill_and_recov
 }
 
 #[test]
-fn pt21_e2e_reduce_only_exit_bounded_by_inventory_allowed_under_emergency_lock() {
+fn pt21_e2e_reduce_only_exit_bounded_and_refused_without_fresh_mark() {
     let dir = make_test_dir("reduce-only");
     let capital = parse_virtual_capital("1000000.00").unwrap();
     let config = make_config(&dir, capital);
@@ -410,14 +412,8 @@ fn pt21_e2e_reduce_only_exit_bounded_by_inventory_allowed_under_emergency_lock()
         Qty(5)
     );
 
-    // Engage the emergency latch: the session pauses and risk-increasing
-    // entries are blocked, but risk-reducing exits remain available.
-    svc.handle_command(ControlCommand::EngageEmergencyLock, FIXED_NOW_MS + 40)
-        .unwrap();
-    assert!(svc.account_snapshot(FIXED_NOW_MS + 40).emergency_lock);
-
-    // A reduce-only exit larger than confirmed inventory is refused outright,
-    // never converted into a short.
+    // A reduce-only exit larger than confirmed inventory is refused outright
+    // by the OMS holdings bound, never converted into a short.
     assert!(matches!(
         svc.handle_command(
             ControlCommand::SubmitReduceOnlyExit {
@@ -436,10 +432,12 @@ fn pt21_e2e_reduce_only_exit_bounded_by_inventory_allowed_under_emergency_lock()
         "refused oversell must not change inventory"
     );
 
-    // A bounded reduce-only exit is admitted even while the latch is engaged.
+    // While the session is running with a fresh authoritative mark, a bounded
+    // reduce-only exit is admitted exactly (Sell, Accepted, inventory reserved)
+    // and never alters the confirmed position.
     let ControlResponse::ReduceOnlyExitSubmitted {
         order_id: exit_id,
-        snapshot,
+        snapshot: exit_snapshot,
     } = svc
         .handle_command(
             ControlCommand::SubmitReduceOnlyExit {
@@ -454,13 +452,35 @@ fn pt21_e2e_reduce_only_exit_bounded_by_inventory_allowed_under_emergency_lock()
     else {
         panic!("expected ReduceOnlyExitSubmitted");
     };
-    assert!(snapshot.emergency_lock, "latch remains engaged");
+    assert!(!exit_snapshot.emergency_lock, "no latch engaged yet");
     let exit_order = svc.order_manager().get_order(exit_id).unwrap();
     assert_eq!(exit_order.side, Side::Sell);
     assert_eq!(exit_order.qty, Qty(5));
     assert_eq!(exit_order.state, OrderState::Accepted);
+    assert_eq!(
+        svc.order_manager().get_position("TCS").unwrap().quantity,
+        Qty(5),
+        "submitting a reduce-only exit must not change the confirmed position"
+    );
 
-    // The risk-increasing entry path stays blocked by the same latch.
+    // Release the reserved inventory for the emergency-latch phase.
+    let ControlResponse::OrderCanceled { .. } = svc
+        .handle_command(
+            ControlCommand::CancelOrder { order_id: exit_id },
+            FIXED_NOW_MS + 55,
+        )
+        .unwrap()
+    else {
+        panic!("expected OrderCanceled");
+    };
+
+    // Engage the emergency latch: the session pauses, the authoritative feed
+    // stops, and the owned normalizer clears the bound mark.
+    svc.handle_command(ControlCommand::EngageEmergencyLock, FIXED_NOW_MS + 60)
+        .unwrap();
+    assert!(svc.account_snapshot(FIXED_NOW_MS + 60).emergency_lock);
+
+    // The risk-increasing entry path stays blocked by the latch.
     let mut entry = qualified_signal("pt20.alpha", "1.0.0", "pt21-blocked-entry", 1);
     entry.metadata.feed_generation = feed_gen;
     let blocked = svc
@@ -468,6 +488,28 @@ fn pt21_e2e_reduce_only_exit_bounded_by_inventory_allowed_under_emergency_lock()
         .unwrap();
     assert_eq!(blocked.orders_submitted, 0);
     assert_eq!(blocked.session_status, SessionStatus::Paused);
+
+    // With the latch engaged the emergency feed stop has cleared the
+    // authoritative mark, so a further reduce-only exit is refused by the
+    // market-mark guard rather than fabricated; inventory is unchanged.
+    assert!(matches!(
+        svc.handle_command(
+            ControlCommand::SubmitReduceOnlyExit {
+                idempotency_key: "pt21-exit-under-lock".into(),
+                symbol: "TCS".into(),
+                price: Price(100_00),
+                qty: Qty(5),
+            },
+            FIXED_NOW_MS + 70,
+        ),
+        Err(AppError::Oms(OmsError::RiskRejected(_, reason)))
+            if reason.contains("missing market data")
+    ));
+    assert_eq!(
+        svc.order_manager().get_position("TCS").unwrap().quantity,
+        Qty(5),
+        "refused exit under the latch must not change inventory"
+    );
 
     drop(svc);
     let _ = std::fs::remove_dir_all(&dir);
