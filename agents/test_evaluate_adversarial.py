@@ -15,6 +15,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import evaluate as evaluate_module
 from evaluate import (
@@ -31,7 +32,6 @@ from evaluate import (
     evaluate,
     file_sha256,
     manifest,
-    prebuilt_agent,
     require,
     run_session,
     whole_session_bootstrap,
@@ -73,15 +73,6 @@ class TestEvaluateAdversarial(unittest.TestCase):
         path = Path(tempfile.mkdtemp(prefix='qh10h-'))
         self.addCleanup(shutil.rmtree, path, ignore_errors=True)
         return path
-
-    def assert_no_prebuilt_executable(self):
-        # Worktree carries no built lab binary; guard the prebuilt_agent assumption
-        # explicitly so a later build fails loudly instead of silently weakening.
-        for candidate in (
-            evaluate_module.LAB / 'target' / 'x86_64-pc-windows-gnu' / 'debug' / 'agents.exe',
-            evaluate_module.LAB / 'target' / 'debug' / 'agents.exe',
-        ):
-            self.assertFalse(candidate.exists())
 
     # ---------------------------------------------------------------- require
     def test_require_contract(self):
@@ -557,15 +548,19 @@ class TestEvaluateAdversarial(unittest.TestCase):
             evaluate(history, older, 5)
         # Strictly later test date passes the overlap guard and reaches prebuilt_agent,
         # proving the guard order tick -> history manifest -> test manifest -> overlap
-        # -> prebuilt executable lookup.
-        self.assert_no_prebuilt_executable()
-        with self.assertRaisesRegex(ValueError,
-                                    'prebuilt lab agents executable unavailable'):
-            prebuilt_agent()
+        # -> prebuilt executable lookup. A sentinel patch keeps this independent of
+        # whether the CI job has already built lab/target/.../agents.exe.
         recorded = []
-        with self.assertRaisesRegex(ValueError,
-                                    'prebuilt lab agents executable unavailable'):
-            evaluate(history, later, 5, on_session=recorded.append)
+        sentinel = ValueError('sentinel-prebuilt-lookup')
+        with mock.patch.object(evaluate_module, 'prebuilt_agent', side_effect=sentinel) as lookup:
+            with self.assertRaisesRegex(ValueError,
+                                        'overlap or leakage between training and test sessions'):
+                evaluate(history, same_day, 5, on_session=recorded.append)
+            self.assertEqual(lookup.call_count, 0)
+            with self.assertRaises(ValueError) as ctx:
+                evaluate(history, later, 5, on_session=recorded.append)
+            self.assertIs(ctx.exception, sentinel)
+            self.assertEqual(lookup.call_count, 1)
         self.assertEqual(recorded, [])
 
     # ------------------------------------------------------------ run_session
