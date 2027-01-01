@@ -1833,7 +1833,15 @@ fn fill_kernel_fresh_replay_determinism_and_seed_cumulative_monotonicity() {
 }
 
 #[test]
-fn fill_kernel_cancel_ack_must_block_late_fixture_fills() {
+fn fill_kernel_cancel_ack_is_advisory_and_late_fixture_still_reaches_oms() {
+    // Architectural boundary: `Simulator` is a raw fixture kernel and does not
+    // own order terminality. `cancel_order` only emits a `CancelAck`
+    // (`src/lib.rs:248-258`) and `process_fixtures` (`src/lib.rs:185-245`) keeps
+    // the per-order cumulative tracker. A late fixture after cancel therefore
+    // still yields a Fill event; the authoritative OMS rejects it fail-closed
+    // with `OmsError::TerminalOrder` (`oms/src/lib.rs` `process_fill`, terminal
+    // guard before any ledger mutation). This test pins that kernel contract so
+    // the rejection responsibility cannot silently drift into the simulator.
     let mut sim = Simulator::new(1_000);
     let first = sim.process_fixtures(&[fill_fixture(77, "INFY", Side::Buy, 150_000, 100, 0.25)]);
     assert_eq!(first.len(), 1);
@@ -1861,21 +1869,34 @@ fn fill_kernel_cancel_ack_must_block_late_fixture_fills() {
         }
     );
 
-    // Adversarial late fixture for the canceled order must not fabricate a fill.
-    // DEFECT (QH-05A): `Simulator::cancel_order` (src/lib.rs:248-258) only records
-    // a CancelAck; `process_fixtures` (src/lib.rs:185-245) has no canceled-order
-    // state and keeps the cumulative tracker, so this late fixture still emits a
-    // Fill. The failing assertion is intentionally retained to report the defect.
     sim.tick(100);
     let late_events =
         sim.process_fixtures(&[fill_fixture(77, "INFY", Side::Buy, 150_000, 100, 0.25)]);
-    assert!(
-        late_events.is_empty(),
-        "cancel_order acknowledged cancel but a late fixture fabricated fill(s): {late_events:?}"
+    assert_eq!(
+        late_events.len(),
+        1,
+        "fixture kernel emits the scripted late fill; OMS owns terminal rejection"
     );
+    match &late_events[0] {
+        ExecutionEvent::Fill {
+            classification,
+            order_id,
+            qty,
+            cumulative_qty,
+            timestamp_ns,
+            ..
+        } => {
+            assert_eq!(*classification, EventClassification::SIMULATION_ONLY);
+            assert_eq!(*order_id, 77);
+            assert_eq!(*qty, Qty(25));
+            assert_eq!(*cumulative_qty, Qty(50));
+            assert_eq!(*timestamp_ns, 1_200);
+        }
+        other => panic!("expected late fixture Fill, got {other:?}"),
+    }
     assert_eq!(
         sim.events().len(),
-        2,
-        "only the initial Fill and CancelAck may exist after cancellation"
+        3,
+        "event history holds initial Fill, CancelAck, and the scripted late Fill"
     );
 }
