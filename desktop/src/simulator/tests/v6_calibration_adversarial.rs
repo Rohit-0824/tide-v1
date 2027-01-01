@@ -655,14 +655,18 @@ fn apply_adverse_boundaries_ties_underflow_invalid_price_and_overflow() {
         Ok(Price(1_999))
     );
 
-    // Exact tie at 500.5 paise -> 501 paise half-up.
+    // `apply_adverse_bps` takes whole basis points (1 bps = 100 centi-bps):
+    // 10 * 500 / 10_000 = 0.5 paise -> 1 paise half-up.
+    assert_eq!(apply_adverse_bps(Price(10), Side::Buy, 500), Ok(Price(11)));
+    assert_eq!(apply_adverse_bps(Price(10), Side::Sell, 500), Ok(Price(9)));
+    // 1_000 * 500 / 10_000 = 50 paise.
     assert_eq!(
         apply_adverse_bps(Price(1_000), Side::Buy, 500),
-        Ok(Price(1_501))
+        Ok(Price(1_050))
     );
     assert_eq!(
         apply_adverse_bps(Price(1_000), Side::Sell, 500),
-        Ok(Price(499))
+        Ok(Price(950))
     );
 
     // Sell underflow threshold at price=100 paise: delta 99 -> 1 paise valid,
