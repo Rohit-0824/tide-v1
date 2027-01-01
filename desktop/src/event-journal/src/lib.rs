@@ -1398,8 +1398,8 @@ impl EventJournal {
         };
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = match before_id {
-            None => stmt.query_map(params![bounded as i64], decode_order_row)?,
-            Some(id) => stmt.query_map(params![bounded as i64, sql_id(id)?], decode_order_row)?,
+            None => stmt.query_map(params![bounded as i64], Self::decode_order_row)?,
+            Some(id) => stmt.query_map(params![bounded as i64, sql_id(id)?], Self::decode_order_row)?,
         }?;
         let mut out = Vec::new();
         for r in rows {
