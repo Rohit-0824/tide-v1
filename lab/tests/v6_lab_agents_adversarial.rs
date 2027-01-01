@@ -581,7 +581,7 @@ fn unresolved_training_sessions_fail_whole_train_without_partial_state() {
 fn tick_is_propagated_and_off_tick_input_is_rejected() {
     let dir = TempDir::new("tick-off");
     let committee = train_ok(&dir, 5);
-    let (err, lines) = eval_str(&committee, &fixture_csv());
+    let (err, lines) = eval_err(&committee, &fixture_csv());
     assert_eq!(err, "row 2: off tick");
     assert_eq!(
         lines,
