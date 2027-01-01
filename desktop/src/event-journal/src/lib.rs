@@ -35,7 +35,7 @@ fn checked_read_id(id: i64) -> rusqlite::Result<u64> {
 
 use core_types::fees::{BoundFeeModel, FeeBreakdown, FeePolicyVersion};
 
-pub const SCHEMA_VERSION: i64 = 8;
+pub const SCHEMA_VERSION: i64 = 9;
 pub const MONEY_SCALE: i64 = 100;
 pub const PRICE_SCALE: i64 = 100;
 pub const CLASSIFICATION_SIMULATION_ONLY: &str = "SIMULATION_ONLY";
@@ -314,7 +314,7 @@ impl EventJournal {
             None | Some(2) => Self::create_schema_v2(&conn)?,
             Some(1) => Self::migrate_v1_to_v2(&conn)?,
             // v3 is a supported prior schema: the versioned block below upgrades it.
-            Some(3..=7) => {}
+            Some(3..=8) => {}
             Some(SCHEMA_VERSION) => {}
             Some(v) => return Err(JournalError::BadSchema(v)),
         }
@@ -420,6 +420,9 @@ impl EventJournal {
                     classification TEXT NOT NULL CHECK(classification='SIMULATION_ONLY'),
                     PRIMARY KEY (run_id, cohort_seq)
                 );",
+            )?;
+            tx.execute_batch(
+                "CREATE INDEX IF NOT EXISTS idx_position_lots_symbol_account ON position_lots (symbol, account_id);",
             )?;
             tx.execute(
                 "INSERT OR IGNORE INTO schema_meta (version, applied_at) VALUES (?1, datetime('now'))",
@@ -1760,7 +1763,15 @@ pub mod test_barrier {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core_types::fees::{
+        AssessmentUnit, ChargeBasis, ChargeExchange, ChargeRuleRegistry, ChargeSegment,
+        ChargeSideScope, ExactRate, FeeEvidenceLabel, FeeResolutionContext, InstrumentClass,
+        RuleFeeComponent, RoundingMethod, VersionedChargeRule,
+    };
+    use core_types::rules::EffectiveDate;
+    use core_types::Side;
     use std::path::PathBuf;
+
     fn tmpdb() -> PathBuf {
         let unique = format!(
             "ej-{}-{}",
@@ -1776,6 +1787,259 @@ mod tests {
         if let Some(parent) = p.parent() {
             let _ = std::fs::remove_dir_all(parent);
         }
+    }
+    fn bound_fee_model_fixture() -> BoundFeeModel {
+        let date = EffectiveDate::new(2026, 1, 1).expect("valid test date");
+        let rule = VersionedChargeRule {
+            rule_id: "brokerage".to_owned(),
+            charge_type: "BROKERAGE".to_owned(),
+            exchange: ChargeExchange::Nse,
+            segment: ChargeSegment::EquityCash,
+            instrument_class: InstrumentClass::EquityIntraday,
+            side: ChargeSideScope::BothSides,
+            effective_from: date,
+            effective_to: None,
+            basis: ChargeBasis::TurnoverPaise,
+            exact_rate: ExactRate {
+                numerator: 10,
+                denominator: 1_000_000,
+            },
+            exclusions: Vec::new(),
+            assessment_unit: AssessmentUnit::Order,
+            rounding_quantum_paise: 1,
+            rounding_method: RoundingMethod::HalfUp,
+            source: "test-source".to_owned(),
+            source_sha256: "a".repeat(64),
+            verified: true,
+        };
+        let mut registry = ChargeRuleRegistry::new();
+        registry.register(rule);
+        let context = FeeResolutionContext {
+            exchange: ChargeExchange::Nse,
+            segment: ChargeSegment::EquityCash,
+            instrument_class: InstrumentClass::EquityIntraday,
+            side: Side::Buy,
+            trade_date: date,
+            instrument_groups: Vec::new(),
+            required_charge_types: vec!["BROKERAGE".to_owned()],
+            source_sha256: "b".repeat(64),
+            evidence_label: FeeEvidenceLabel::SyntheticTestOnly,
+        };
+        registry
+            .resolve_bound_fee_model(&context)
+            .expect("valid synthetic bound fee model")
+    }
+    fn v8_fixture() -> PathBuf {
+        let p = tmpdb();
+        let mut j = EventJournal::open(&p).unwrap();
+        j.record_account(&AccountRecord {
+            id: 1,
+            name: "fixture".into(),
+            starting_capital: 1_000_000,
+            cash_balance: 1_000_000,
+            realized_pnl: 0,
+            cumulative_fees: 0,
+            reserved_funds: 0,
+        })
+        .unwrap();
+        j.record_session(SessionRecord {
+            id: 1,
+            name: "paper".into(),
+            account_id: Some(1),
+        })
+        .unwrap();
+        j.record_order_and_idempotency(
+            &OrderRecord {
+                id: 1,
+                session_id: 1,
+                symbol: "TCS".into(),
+                qty: 10,
+                price: 100,
+                status: "Accepted".into(),
+                side: Some("Buy".into()),
+                idempotency_key: Some("k1".into()),
+                filled_qty: 0,
+                reserved_amount: 1_200,
+                created_at_ns: 1,
+                updated_at_ns: 1,
+                reduce_only: None,
+                fee_policy: FeePolicyVersion::BoundRulesV1,
+                bound_fee_model: Some(bound_fee_model_fixture()),
+            },
+            None,
+            None,
+        )
+        .unwrap();
+        let fill = FillRecord {
+            id: PersistentEventIdentity(1),
+            order_id: 1,
+            qty: 10,
+            price: 100,
+            classification: "SIMULATION_ONLY".into(),
+            side: Some("Buy".into()),
+            fee_amount: Some(1),
+            cumulative_qty: Some(10),
+            fee_components: Some(FeeBreakdown {
+                compatibility: Money::ZERO,
+                brokerage: Money::ZERO,
+                exchange: Money::ZERO,
+                sebi: Money::ZERO,
+                stt: Money::ZERO,
+                stamp: Money::ZERO,
+                gst: Money::ZERO,
+                rule_components: vec![RuleFeeComponent {
+                    rule_id: "brokerage".into(),
+                    charge_type: "BROKERAGE".into(),
+                    amount: Money(1),
+                }],
+            }),
+        };
+        let ledger = LedgerEntry {
+            id: 1,
+            fill_id: 1,
+            amount: 1_000,
+            classification: "SIMULATION_ONLY".into(),
+            fee_amount: Some(1),
+            cash_delta: Some(-1_200),
+            realized_pnl_delta: Some(0),
+            entry_kind: "BuyFill".into(),
+        };
+        let upd = OrderStateUpdate {
+            order_id: 1,
+            status: "Filled".into(),
+            filled_qty: 10,
+            reserved_amount: 0,
+            updated_at_ns: 2,
+        };
+        let snap = AccountSnapshot {
+            account_id: 1,
+            cash_balance: 998_800,
+            realized_pnl: 0,
+            cumulative_fees: 1,
+            reserved_funds: 0,
+        };
+        let lots = [LotRecord {
+            fill_id: 1,
+            session_id: 1,
+            account_id: 1,
+            symbol: "TCS".into(),
+            qty_remaining: 10,
+            unit_cost: 120,
+            sequence: 1,
+            extra_cost_qty: 0,
+        }];
+        let risk = RiskStateRecord {
+            session_id: 1,
+            emergency_locked: false,
+            daily_realized_pnl: 0,
+            realized_pnl: 0,
+            max_peak_equity: 1_000_000,
+            max_cost_basis_equity: 1_000_000,
+            cash_balance: 998_800,
+            reserved_funds: 0,
+            cumulative_fees: 1,
+        };
+        j.record_fill_and_ledger_and_update_order(&fill, &ledger, &upd, &snap, "TCS", &lots, Some(&risk))
+            .unwrap();
+        j.record_audit("fixture", "payload").unwrap();
+        drop(j);
+
+        let conn = rusqlite::Connection::open(&p.with_extension("sqlite")).unwrap();
+        conn.execute_batch(
+            "DROP INDEX IF EXISTS idx_position_lots_symbol_account;
+             DELETE FROM schema_meta WHERE version > 8;
+             INSERT INTO schema_meta (version, applied_at) VALUES (8, 'v8');",
+        )
+        .unwrap();
+        p
+    }
+    fn table_snapshot(conn: &Connection) -> Vec<String> {
+        let mut tables: Vec<String> = conn
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name <> 'schema_meta' ORDER BY name",
+            )
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        tables.sort();
+        let mut out = Vec::new();
+        for table in tables {
+            let mut stmt = conn
+                .prepare(&format!("SELECT * FROM \"{}\" ORDER BY rowid", table))
+                .unwrap();
+            let rows = stmt
+                .query_map([], |row| {
+                    let mut values = Vec::new();
+                    for i in 0..row.column_count() {
+                        values.push(row.get::<_, rusqlite::types::Value>(i).unwrap());
+                    }
+                    Ok(values)
+                })
+                .unwrap();
+            for row in rows {
+                out.push(format!("{table}:{:?}", row.unwrap()));
+            }
+        }
+        out
+    }
+    fn schema_objects(conn: &Connection) -> Vec<String> {
+        conn.prepare(
+            "SELECT type || '|' || name || '|' || COALESCE(sql, '') FROM sqlite_master WHERE sql IS NOT NULL AND type IN ('table', 'index', 'view') ORDER BY type, name",
+        )
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
+    }
+    fn explicit_indexes(conn: &Connection) -> Vec<String> {
+        conn.prepare(
+            "SELECT name FROM sqlite_master WHERE type='index' AND sql IS NOT NULL ORDER BY name",
+        )
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
+    }
+    fn pre_migration_backups(db_path: &Path, from: i64, to: i64) -> Vec<PathBuf> {
+        let parent = db_path.parent().unwrap();
+        let stem = db_path.file_stem().unwrap().to_str().unwrap();
+        let prefix = format!("{stem}.pre-v{from}-to-v{to}-");
+        let mut backups: Vec<PathBuf> = std::fs::read_dir(parent)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|fp| {
+                fp.file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| n.starts_with(&prefix) && n.ends_with(".backup.sqlite"))
+                    .unwrap_or(false)
+            })
+            .collect();
+        backups.sort();
+        backups
+    }
+    fn assert_backup_version_and_integrity(path: &Path, expected: i64) {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        let version: i64 = conn
+            .query_row("SELECT MAX(version) FROM schema_meta", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, expected, "backup version in {}", path.display());
+        assert_eq!(
+            conn.query_row("PRAGMA integrity_check(1)", [], |r| r.get::<_, String>(0))
+                .unwrap(),
+            "ok"
+        );
+        let mut fk = conn.prepare("PRAGMA foreign_key_check").unwrap();
+        assert!(
+            !fk.exists([]).unwrap(),
+            "backup has foreign key violations: {}",
+            path.display()
+        );
+        drop(conn);
     }
     #[test]
     fn online_backup_and_restore_preserve_committed_financial_state() {
@@ -2937,6 +3201,267 @@ mod tests {
         for b in backups {
             let _ = std::fs::remove_file(b);
         }
+        cleanup(&p);
+    }
+
+    #[test]
+    fn schema_v8_to_v9_adds_non_destructive_index_and_preserves_payloads() {
+        let p = v8_fixture();
+        let db_path = p.with_extension("sqlite");
+        let (before_snapshot, before_schema, before_indexes, before_bound_json) = {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            let orders_sql: String = conn
+                .query_row(
+                    "SELECT sql FROM sqlite_master WHERE type='table' AND name='orders'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(
+                orders_sql.contains("bound_fee_model_json IS NOT NULL"),
+                "fixture must be authentic v8 with the bound fee CHECK"
+            );
+            let policy: i64 = conn
+                .query_row("SELECT fee_policy FROM orders WHERE id=1", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(policy, 2, "fixture must contain a code-2 order");
+            let bound_json: String = conn
+                .query_row(
+                    "SELECT bound_fee_model_json FROM orders WHERE id=1",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(!bound_json.is_empty());
+            (
+                table_snapshot(&conn),
+                schema_objects(&conn),
+                explicit_indexes(&conn),
+                bound_json,
+            )
+        };
+
+        let j = EventJournal::open(&p).unwrap();
+        assert_eq!(
+            table_snapshot(&j.conn),
+            before_snapshot,
+            "migration changed table contents"
+        );
+        let after_schema = schema_objects(&j.conn);
+        assert_eq!(after_schema.len(), before_schema.len() + 1);
+        for entry in &before_schema {
+            assert!(after_schema.contains(entry), "schema changed: {entry}");
+        }
+        let added: Vec<&String> = after_schema
+            .iter()
+            .filter(|entry| !before_schema.contains(*entry))
+            .collect();
+        assert_eq!(added.len(), 1, "expected exactly one schema object: {added:?}");
+        assert!(added[0].contains("idx_position_lots_symbol_account"));
+        let after_indexes = explicit_indexes(&j.conn);
+        assert_eq!(after_indexes.len(), before_indexes.len() + 1);
+        assert!(after_indexes.contains(&"idx_position_lots_symbol_account".to_owned()));
+        let bound_index_count: i64 = j
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND sql LIKE '%bound_fee_model_json%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(bound_index_count, 0, "must never index bound_fee_model_json");
+
+        let order = j.load_orders().unwrap();
+        assert_eq!(order.len(), 1);
+        assert_eq!(order[0].fee_policy, FeePolicyVersion::BoundRulesV1);
+        let model = order[0]
+            .bound_fee_model
+            .as_ref()
+            .expect("code-2 bound model preserved");
+        assert_eq!(model.to_bounded_json().unwrap(), before_bound_json);
+
+        let mut plan_stmt = j
+            .conn
+            .prepare(
+                "EXPLAIN QUERY PLAN DELETE FROM position_lots WHERE symbol=?1 AND account_id=?2",
+            )
+            .unwrap();
+        let plan: Vec<String> = plan_stmt
+            .query_map(params!["TCS", 1], |r| r.get::<_, String>(3))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        let plan_text = plan.join(" | ");
+        assert!(
+            plan_text
+                .to_lowercase()
+                .contains("using index idx_position_lots_symbol_account"),
+            "DELETE did not use the new index: {plan_text}"
+        );
+
+        let backups = pre_migration_backups(&db_path, 8, 9);
+        assert_eq!(backups.len(), 1, "expected exactly one pre-v8-to-v9 backup");
+        assert_backup_version_and_integrity(&backups[0], 8);
+
+        drop(j);
+        let j = EventJournal::open(&p).unwrap();
+        assert_eq!(
+            j.conn
+                .query_row(
+                    "SELECT COUNT(*) FROM schema_meta WHERE version=9",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap(),
+            1,
+            "reopen must not duplicate the v9 version row"
+        );
+        assert_eq!(table_snapshot(&j.conn), before_snapshot);
+        assert!(explicit_indexes(&j.conn)
+            .contains(&"idx_position_lots_symbol_account".to_owned()));
+        assert_eq!(
+            pre_migration_backups(&db_path, 8, 9).len(),
+            1,
+            "reopen created a second backup"
+        );
+        drop(j);
+        cleanup(&p);
+    }
+
+    #[test]
+    fn schema_v9_migration_trigger_rolls_back_atomically() {
+        let p = v8_fixture();
+        let db_path = p.with_extension("sqlite");
+        let (before_snapshot, before_schema) = {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            (table_snapshot(&conn), schema_objects(&conn))
+        };
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TRIGGER fail_v9_migration BEFORE INSERT ON schema_meta
+                 BEGIN SELECT RAISE(ABORT, 'injected v9 migration failure'); END;",
+            )
+            .unwrap();
+        }
+        let err = EventJournal::open(&p).err().expect("migration must fail");
+        assert!(
+            err.to_string().contains("injected v9 migration failure"),
+            "unexpected error: {err}"
+        );
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            assert_eq!(
+                conn.query_row(
+                    "SELECT MAX(version) FROM schema_meta",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap(),
+                8,
+                "schema_meta must stay at v8 after rollback"
+            );
+            assert!(
+                !explicit_indexes(&conn)
+                    .contains(&"idx_position_lots_symbol_account".to_owned()),
+                "index must be absent after rollback"
+            );
+            assert_eq!(
+                table_snapshot(&conn),
+                before_snapshot,
+                "data changed after rollback"
+            );
+            assert_eq!(
+                schema_objects(&conn),
+                before_schema,
+                "schema changed after rollback"
+            );
+        }
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch("DROP TRIGGER fail_v9_migration;").unwrap();
+        }
+        let j = EventJournal::open(&p).unwrap();
+        assert_eq!(
+            j.conn
+                .query_row(
+                    "SELECT MAX(version) FROM schema_meta",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap(),
+            9
+        );
+        assert!(explicit_indexes(&j.conn)
+            .contains(&"idx_position_lots_symbol_account".to_owned()));
+        assert_eq!(table_snapshot(&j.conn), before_snapshot);
+        drop(j);
+        cleanup(&p);
+    }
+
+    #[test]
+    fn schema_v9_reopen_is_idempotent() {
+        let p = v8_fixture();
+        let db_path = p.with_extension("sqlite");
+        let j = EventJournal::open(&p).unwrap();
+        let migrated_snapshot = table_snapshot(&j.conn);
+        drop(j);
+        let j = EventJournal::open(&p).unwrap();
+        assert_eq!(
+            j.conn
+                .query_row(
+                    "SELECT COUNT(*) FROM schema_meta WHERE version=9",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            j.conn
+                .query_row("SELECT MAX(version) FROM schema_meta", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            9
+        );
+        assert!(explicit_indexes(&j.conn)
+            .contains(&"idx_position_lots_symbol_account".to_owned()));
+        assert_eq!(table_snapshot(&j.conn), migrated_snapshot);
+        assert_eq!(pre_migration_backups(&db_path, 8, 9).len(), 1);
+        drop(j);
+        cleanup(&p);
+    }
+
+    #[test]
+    fn fresh_db_gets_position_lots_index() {
+        let p = tmpdb();
+        let j = EventJournal::open(&p).unwrap();
+        assert_eq!(
+            j.conn
+                .query_row("SELECT MAX(version) FROM schema_meta", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            9
+        );
+        assert!(explicit_indexes(&j.conn)
+            .contains(&"idx_position_lots_symbol_account".to_owned()));
+        let mut plan_stmt = j
+            .conn
+            .prepare(
+                "EXPLAIN QUERY PLAN DELETE FROM position_lots WHERE symbol=?1 AND account_id=?2",
+            )
+            .unwrap();
+        let plan: Vec<String> = plan_stmt
+            .query_map(params!["TCS", 1], |r| r.get::<_, String>(3))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        let plan_text = plan.join(" | ");
+        assert!(
+            plan_text
+                .to_lowercase()
+                .contains("using index idx_position_lots_symbol_account"),
+            "fresh DELETE did not use the new index: {plan_text}"
+        );
+        drop(j);
         cleanup(&p);
     }
 
