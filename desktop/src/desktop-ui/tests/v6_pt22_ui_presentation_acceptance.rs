@@ -103,7 +103,7 @@ const BOUNDARY_PAISE: &[i64] = &[
     125_000_000,
     -125_000_000,
     1_000_000_000,
-    100_000_000_00, // one lakh crore paise -> 10-digit rupee part
+    100_000_000_00, // 10,000,000,000 paise = 100,000,000 rupees -> 9-digit rupee part
     i64::MAX,
     i64::MIN,
 ];
