@@ -1,0 +1,111 @@
+{
+  "receipt_id": "cloud-T01-pt22-53141853299",
+  "mission": "T01/T02/T08",
+  "title": "Independent desktop-UI presentation acceptance (PT-22)",
+  "platform": "TRAE",
+  "model_used": "DeepSeek-V4.1-Flash",
+  "independence": {
+    "branch": "trae/t01-ui-presentation-acceptance",
+    "worktree": "E:\\Tide-Workspace\\tide-v1-trae-t01-ui",
+    "base_sha": "b2f7afd7829acd49019914261adc3bc87ee9237a",
+    "base_equals_origin_integration": false,
+    "base_note": "Stacked on Qoder's Q-06B-FIX (b2f7afd), which removes a pre-existing trailing tool-artifact line in desktop/src/desktop-ui/src/format.rs that breaks the desktop-ui parse on the shared integration base 62494a85. This is a consumed dependency, not duplicated work: no fix commit is carried here.",
+    "reserved_files_touched": 0,
+    "note": "New file only; no VibeFree/Qoder reserved path modified. Ownership cross-checked against parallel-coordination/FILE_OWNERSHIP.json avoidList (bridge.rs, main.rs, authenticated_control.rs, lib.rs, agents.rs, lab math) -- none matched; TIDE_COORDINATION.json has no TRAE/PT-22 entry."
+  },
+  "verified_head_sha": "cffc79e1c14db5f4727f4ccb0d06c63f18bcfbd9",
+  "changed_files": [
+    "desktop/src/desktop-ui/tests/v6_pt22_ui_presentation_acceptance.rs"
+  ],
+  "diff_stat": "new test file, +249 lines (1 file); follow-up comment correction +1/-1",
+  "commits": [
+    "f079b50 test(t01,t02,t08): add independent UI presentation acceptance (PT-22)",
+    "cffc79e docs(t08): correct PT-22 boundary-value comment (review nit)"
+  ],
+  "push": {
+    "remote": "https://github.com/Rohit-0824/tide-v1",
+    "ref": "trae/t01-ui-presentation-acceptance",
+    "range": "f079b50..cffc79e",
+    "confirmed": true
+  },
+  "tests": {
+    "simulation_only": true,
+    "count": 9,
+    "functions": [
+      "indian_money_formatting_matches_independent_oracle_on_boundaries",
+      "indian_money_formatting_matches_independent_oracle_on_seeded_random_range",
+      "price_projection_equals_money_projection_of_same_paise",
+      "pnl_sign_is_carried_by_text_not_colour_only",
+      "qty_formatting_matches_independent_grouping_with_suffix",
+      "primary_routes_resolve_within_navigation_bounds",
+      "navigation_model_is_unique_and_well_formed",
+      "screen_matrix_labels_are_unique_and_counts_are_consistent",
+      "blocked_screens_are_safety_blocked_and_simulation_only_is_preserved"
+    ],
+    "covers": [
+      "financial display accuracy: money/price/PnL/qty text is re-derived from a from-scratch Indian-grouping oracle and compared against desktop_ui::format_* over boundaries (0, +-1, 999/1000, 99999/100000, 125000000, i64::MAX/i64::MIN) and a fixed-seed 3000-value sweep",
+      "sign-as-text invariant (gain '+', loss '-', zero unsigned) -- colour is never the only signal",
+      "backend-to-UI navigation consistency: every 'Primary(N)' route in the 22-screen matrix resolves within PRIMARY_NAV bounds",
+      "navigation model well-formedness and label uniqueness (PRIMARY_NAV=6, REFERENCE_SCREEN_LABELS=9)",
+      "screen matrix integrity: 22 dispositions, exactly 1 Partial (V6-27 AI drawer), >=1 Deferred, >=18 Implemented",
+      "simulation-only enforcement: exactly 2 Blocked screens, each with a safety reason (SIMULATION_ONLY / PROVIDERS_OFF)"
+    ]
+  },
+  "ci_evidence": {
+    "workflow": "tide-rust-ci",
+    "run_id": 53141853299,
+    "run_url": "https://github.com/Rohit-0824/tide-v1/actions/runs/53141853299",
+    "job_conclusion": "success",
+    "head_sha": "cffc79e1c14db5f4727f4ccb0d06c63f18bcfbd9",
+    "command": "cargo test --locked --no-fail-fast --manifest-path desktop/Cargo.toml --target x86_64-pc-windows-gnu -j 2 -p desktop-ui --all-targets -- --test-threads=1",
+    "exit_code": 0,
+    "desktop_cargo_lock_sha256": "03109acacdff569111fda805fbf79fedc15c8c0e7f72a76823f7886235471319",
+    "pt22_suite_line": "test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out",
+    "prior_green_run": {
+      "run_id": 53141227776,
+      "head_sha": "f079b50834a3b25e8c24bd5ac9908345efd2ba9c",
+      "result": "success (9/9 PT-22 tests ok)"
+    },
+    "receipt_path": ".tmp/ci-53141853299/*/ci-receipt.json"
+  },
+  "defect_confirmation": {
+    "defect": "desktop/src/desktop-ui/src/format.rs contained a trailing tool-artifact line ('\\'\\'\\', filePath=...) that is a hard parse error, blocking ALL desktop-ui compilation on the shared base 62494a85.",
+    "discovered_via": "TRAE's first desktop-ui CI dispatch on head b0ae530 failed with: error: character constant must be escaped -> path desktop/src/desktop-ui/src/format.rs:177",
+    "root_cause": "Merge residue from the OPT-P0-06B write; not caught earlier because recent CI dispatched the hft-app package, which does not compile desktop-ui.",
+    "status": "ALREADY OWNED AND FIXED by Qoder (Q-06B-FIX b2f7afd, cloud run 53132478875). TRAE did NOT duplicate the fix; recorded here for cross-platform confirmation.",
+    "pointer": "E:\\Tide-Workspace\\Final-Verification-Handoff\\parallel-coordination\\Q-06B-FIX-evidence.md"
+  },
+  "independent_review": {
+    "type": "diff-only adversarial review (fresh context, subagent)",
+    "verdict": "ACCEPT_WITH_NITS",
+    "head_sha": "f079b50834a3b25e8c24bd5ac9908345efd2ba9c",
+    "blocking_findings": 0,
+    "nits": [
+      "BOUNDARY_PAISE constant comment 100_000_000_00 mis-stated the value (was '10-digit rupee part'; actually 10,000,000,000 paise = 100,000,000 rupees -> 9-digit). Resolved by cffc79e."
+    ],
+    "verified_by_reviewer": [
+      "diff touches exactly one new file (no Cargo.toml/Cargo.lock/reserved path)",
+      "reference oracle is genuinely independent of production format.rs / core_types",
+      "exact-count assertions are TRUE against shell.rs (PRIMARY_NAV=6, REFERENCE_SCREEN_LABELS=9, VIEW_DISPOSITIONS=22, Implemented=18, Partial=1, Blocked=2, Deferred=1)",
+      "no unsafe, no new dependency, SIMULATION_ONLY untouched, deterministic (BTreeSet + fixed-seed LCG)"
+    ]
+  },
+  "skills_and_tools_applied": [
+    "verification-before-completion (exact-head CI exit code + receipt before claiming passing)",
+    "property-based-testing (from-scratch oracle + fixed-seed differential sweep)",
+    "independent-code-review (fresh-context adversarial subagent on the exact head)",
+    "dispatching-parallel-agents (independent reviewer subagent)",
+    "using-git-worktrees (isolated mission worktree for trae/t01-ui-presentation-acceptance)",
+    "systematic-debugging (CI failure traced to the pre-existing format.rs base defect before any change)",
+    "test-driven-development (acceptance first, no production edit)",
+    "domain-modeling (paise integer scale, sign-as-text, financial units preserved)",
+    "rust-best-practices (no unsafe, no new deps, deterministic tests)",
+    "rtk output hygiene; cloud-first Rust verification via workflow_dispatch; lightweight rustfmt parse check"
+  ],
+  "remaining_limitations": [
+    "Cloud-only execution evidence; no native GUI/visual acceptance was performed (PT-22 asserts the presentation contract, not rendered pixels).",
+    "The branch is stacked on unmerged Q-06B-FIX (b2f7afd); it must be rebased once that fix lands on integration/v6-paper-pipeline.",
+    "Exact-count assertions (6/9/22, Partial==1, Blocked==2) intentionally pin the current canonical matrix; they must be updated deliberately if the matrix changes.",
+    "Not merged; owner approval gate for integration into integration/v6-paper-pipeline."
+  ]
+}
