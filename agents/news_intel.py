@@ -25,6 +25,7 @@ from pathlib import Path
 
 SIMULATION_ONLY = True
 PROVIDERS_OFF = True
+_CORRUPT_JSONL_SOURCE = "corrupt-jsonl"
 
 _INJECTION_PATTERNS = (
     re.compile(r"ignore\s+(all\s+)?previous\s+instructions", re.IGNORECASE),
@@ -87,7 +88,7 @@ class BiTemporalNewsStore:
     """Append-only local bi-temporal record store with strict causal queries."""
 
     def __init__(self) -> None:
-        self._records: list[BiTemporalRecord] = []
+        self._records: dict[str, BiTemporalRecord] = {}
         self._sha_to_group: dict[str, str] = {}
         self._entity_terms: dict[str, set[str]] = {}
 
@@ -102,14 +103,22 @@ class BiTemporalNewsStore:
         text: str,
         supersedes_record_id: str | None = None,
     ) -> BiTemporalRecord:
-        if not record_id.strip():
+        record_id = record_id.strip()
+        if not record_id:
             raise ValueError("record_id must be non-empty")
+        if record_id in self._records:
+            raise ValueError("duplicate record_id")
+        source = source.strip() or "unknown"
+        if source == _CORRUPT_JSONL_SOURCE:
+            raise ValueError("source is reserved for malformed JSONL records")
         pub_dt = _parse_utc(published_at_utc)
         obs_dt = _parse_utc(observed_at_utc)
         norm_entities = tuple(sorted({e.strip().upper() for e in entities if e.strip()}))
         digest = compute_content_sha256(text)
         group_id = self._sha_to_group.setdefault(digest, f"grp-{digest[:16]}")
-        clean_supersedes = supersedes_record_id.strip() if supersedes_record_id else None
+        clean_supersedes = (
+            supersedes_record_id.strip() if supersedes_record_id is not None else None
+        )
 
         quarantined = False
         reason: str | None = None
@@ -121,10 +130,23 @@ class BiTemporalNewsStore:
         elif pub_dt > obs_dt:
             quarantined = True
             reason = "FUTURE_PUBLISHED_TIMESTAMP"
-        elif clean_supersedes is None:
-            # Contradiction detection runs on non-correction claims so legitimate
-            # later corrections (explicitly linked via supersedes_record_id) are
-            # preserved as auditable revisions rather than falsely quarantined.
+        elif clean_supersedes is not None:
+            # An earlier, visible record from the same known source or sharing
+            # an entity may be corrected. Both timestamps must be causal.
+            parent = self._records.get(clean_supersedes)
+            if (
+                parent is None
+                or parent.quarantined
+                or _parse_utc(parent.observed_at_utc) > obs_dt
+                or _parse_utc(parent.published_at_utc) > pub_dt
+                or not (
+                    (source != "unknown" and source == parent.source)
+                    or set(norm_entities).intersection(parent.entities)
+                )
+            ):
+                quarantined = True
+                reason = "INVALID_CORRECTION_LINEAGE"
+        else:
             tokens = set(re.findall(r"[a-z]+", normalize_text(text)))
             for ent in norm_entities:
                 prior = self._entity_terms.get(ent, set())
@@ -142,8 +164,8 @@ class BiTemporalNewsStore:
                     self._entity_terms.setdefault(ent, set()).update(tokens)
 
         rec = BiTemporalRecord(
-            record_id=record_id.strip(),
-            source=source.strip() or "unknown",
+            record_id=record_id,
+            source=source,
             published_at_utc=pub_dt.isoformat().replace("+00:00", "Z"),
             observed_at_utc=obs_dt.isoformat().replace("+00:00", "Z"),
             entities=norm_entities,
@@ -154,7 +176,7 @@ class BiTemporalNewsStore:
             quarantine_reason=reason,
             supersedes_record_id=clean_supersedes,
         )
-        self._records.append(rec)
+        self._records[record_id] = rec
         return rec
 
     def query_as_of(
@@ -175,21 +197,16 @@ class BiTemporalNewsStore:
         cutoff = _parse_utc(as_of_utc)
         target_ent = entity.strip().upper() if entity else None
         eligible = [
-            rec for rec in self._records if _parse_utc(rec.observed_at_utc) <= cutoff
+            rec for rec in self._records.values() if _parse_utc(rec.observed_at_utc) <= cutoff
         ]
         superseded_ids: set[str] = set()
         superseded_groups: set[str] = set()
         if resolve_corrections:
-            by_id = {r.record_id: r for r in eligible}
             for rec in eligible:
                 if not rec.quarantined and rec.supersedes_record_id:
-                    target_rec = by_id.get(rec.supersedes_record_id)
-                    if target_rec is not None and (
-                        rec.source == target_rec.source
-                        or set(rec.entities).intersection(target_rec.entities)
-                    ):
-                        superseded_ids.add(rec.supersedes_record_id)
-                        superseded_groups.add(target_rec.dedup_group_id)
+                    parent = self._records[rec.supersedes_record_id]
+                    superseded_ids.add(parent.record_id)
+                    superseded_groups.add(parent.dedup_group_id)
 
         seen_groups: set[str] = set()
         out: list[BiTemporalRecord] = []
@@ -220,7 +237,7 @@ class BiTemporalNewsStore:
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp = target.with_suffix(target.suffix + ".tmp")
         lines: list[str] = []
-        for rec in self._records:
+        for rec in self._records.values():
             payload = asdict(rec)
             payload["entities"] = list(rec.entities)
             lines.append(json.dumps(payload, sort_keys=True, ensure_ascii=False))
@@ -231,6 +248,22 @@ class BiTemporalNewsStore:
             os.fsync(f.fileno())
         os.replace(tmp, target)
         return len(self._records)
+
+    def _append_quarantined_jsonl(self, record_id: str, digest: str, reason: str) -> None:
+        if record_id in self._records:
+            raise ValueError("duplicate record_id")
+        self._records[record_id] = BiTemporalRecord(
+            record_id=record_id,
+            source=_CORRUPT_JSONL_SOURCE,
+            published_at_utc="1970-01-01T00:00:00Z",
+            observed_at_utc="1970-01-01T00:00:00Z",
+            entities=(),
+            text="",
+            content_sha256=digest,
+            dedup_group_id=f"grp-{digest[:16]}",
+            quarantined=True,
+            quarantine_reason=reason,
+        )
 
     @classmethod
     def load_jsonl(cls, path: Path) -> BiTemporalNewsStore:
@@ -248,6 +281,19 @@ class BiTemporalNewsStore:
                 obj = json.loads(stripped)
                 if not isinstance(obj, dict):
                     raise TypeError("line is not a JSON object")
+                if obj.get("source") == _CORRUPT_JSONL_SOURCE:
+                    # Preserve stored quarantine provenance across load/save.
+                    record_id = str(obj["record_id"]).strip()
+                    digest = str(obj["content_sha256"])
+                    reason = str(obj["quarantine_reason"])
+                    if not (
+                        record_id
+                        and re.fullmatch(r"[0-9a-f]{64}", digest)
+                        and reason.startswith("MALFORMED_JSONL:")
+                    ):
+                        raise ValueError("invalid malformed JSONL marker")
+                    store._append_quarantined_jsonl(record_id, digest, reason)
+                    continue
                 entities_raw = obj.get("entities") or []
                 if not isinstance(entities_raw, list):
                     entities_raw = []
@@ -260,28 +306,18 @@ class BiTemporalNewsStore:
                     text=str(obj.get("text", "")),
                     supersedes_record_id=(
                         str(obj["supersedes_record_id"])
-                        if obj.get("supersedes_record_id")
+                        if obj.get("supersedes_record_id") is not None
                         else None
                     ),
                 )
             except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
-                now_utc = "1970-01-01T00:00:00Z"
                 digest = compute_content_sha256(stripped)
-                store._records.append(
-                    BiTemporalRecord(
-                        record_id=f"malformed-line-{idx}",
-                        source="corrupt-jsonl",
-                        published_at_utc=now_utc,
-                        observed_at_utc=now_utc,
-                        entities=(),
-                        text="",
-                        content_sha256=digest,
-                        dedup_group_id=f"grp-{digest[:16]}",
-                        quarantined=True,
-                        quarantine_reason=f"MALFORMED_JSONL:{exc}",
-                        supersedes_record_id=None,
-                    )
-                )
+                record_id = f"malformed-line-{idx}"
+                collision = 0
+                while record_id in store._records:
+                    collision += 1
+                    record_id = f"malformed-line-{idx}-{collision}"
+                store._append_quarantined_jsonl(record_id, digest, f"MALFORMED_JSONL:{exc}")
         return store
 
     def export_grounded_facts(
@@ -294,7 +330,7 @@ class BiTemporalNewsStore:
         cutoff = _parse_utc(as_of_utc)
         visible = self.query_as_of(as_of_utc, entity=entity, include_quarantined=False)
         all_eligible = [
-            r for r in self._records if _parse_utc(r.observed_at_utc) <= cutoff
+            r for r in self._records.values() if _parse_utc(r.observed_at_utc) <= cutoff
         ]
         if entity:
             target = entity.strip().upper()
