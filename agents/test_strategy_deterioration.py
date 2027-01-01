@@ -1234,6 +1234,123 @@ class TestEdgeCases(unittest.TestCase):
         self.assertAlmostEqual(2.0 / (nine.window + 1.0), 0.2, places=15)
 
 
+class TestNumericOverflowHardening(unittest.TestCase):
+    def test_huge_integer_conversions_and_param_raise_typed_errors(self) -> None:
+        huge = 10**400
+        with self.assertRaises(sd.ValidationError) as ctx:
+            sd.analyze_returns([huge])
+        self.assertEqual(ctx.exception.code, "NUMERIC_OVERFLOW")
+        with self.assertRaises(sd.ValidationError) as ctx:
+            sd.analyze_returns([0.1, 0.2], baseline_returns=[huge])
+        self.assertEqual(ctx.exception.code, "NUMERIC_OVERFLOW")
+        with self.assertRaises(sd.ParameterError) as ctx:
+            sd.DeteriorationParams(ewma_gap_watch=huge)
+        self.assertEqual(ctx.exception.code, "PARAM_RANGE")
+        with self.assertRaises(sd.ValidationError) as ctx:
+            sd.returns_from_equity_paise([1, huge])
+        self.assertEqual(ctx.exception.code, "NUMERIC_OVERFLOW")
+        with self.assertRaises(sd.ValidationError) as ctx:
+            sd.returns_from_pnl_paise([huge], 1)
+        self.assertEqual(ctx.exception.code, "NUMERIC_OVERFLOW")
+
+    def test_rolling_sum_and_path_overflow_fail_closed(self) -> None:
+        params = sd.DeteriorationParams(window=2, min_periods=1, baseline_periods=1)
+        # math.fsum([1e308, 1e308]) overflows.
+        with self.assertRaises(sd.ValidationError) as ctx:
+            sd.analyze_returns([1e308, 1e308], params=params)
+        self.assertEqual(ctx.exception.code, "NUMERIC_OVERFLOW")
+        # fsum is finite (2e300) but the compounded path 1 -> 1e300 -> overflow.
+        with self.assertRaises(sd.ValidationError) as ctx:
+            sd.analyze_returns([1e300, 1e300], params=params)
+        self.assertEqual(ctx.exception.code, "NUMERIC_OVERFLOW")
+        # window=1 keeps rolling/path finite, isolating the prefix fsum overflow.
+        reference_params = sd.DeteriorationParams(
+            window=1, min_periods=1, baseline_periods=2
+        )
+        with self.assertRaises(sd.ValidationError) as ctx:
+            sd.analyze_returns([1e308, 1e308], params=reference_params)
+        self.assertEqual(ctx.exception.code, "NUMERIC_OVERFLOW")
+
+    def test_page_hinkley_accumulator_overflow_fail_closed(self) -> None:
+        max_f = 1.7976931348623157e308
+        params = sd.DeteriorationParams(window=1, min_periods=1, baseline_periods=1)
+        with self.assertRaises(sd.ValidationError) as ctx:
+            sd.analyze_returns(
+                [max_f, max_f],
+                baseline_returns=[0.0, 0.0],
+                params=params,
+            )
+        self.assertEqual(ctx.exception.code, "NUMERIC_OVERFLOW")
+
+    def test_cusum_accumulator_overflow_fail_closed(self) -> None:
+        # Internal reference [1.7e308] makes CUSUM accumulate ~1.7e308 twice.
+        # ph_delta=1e308 keeps the PH accumulator finite first.
+        params = sd.DeteriorationParams(
+            window=2,
+            min_periods=2,
+            baseline_periods=1,
+            ph_delta=1e308,
+        )
+        with self.assertRaises(sd.ValidationError) as ctx:
+            sd.analyze_returns([1.7e308, -0.5, -0.5], params=params)
+        self.assertEqual(ctx.exception.code, "NUMERIC_OVERFLOW")
+
+    def test_huge_integer_window_alpha_underflows_and_cli_roundtrip(self) -> None:
+        huge = 10**400
+        params = sd.DeteriorationParams(
+            window=huge, min_periods=1, baseline_periods=1
+        )
+        self.assertEqual(params.window, huge)
+        report = sd.analyze_returns([0.1, 0.2], params=params)
+        self.assertEqual(report.metrics["window"], huge)
+        self.assertEqual(report.metrics["ewma_alpha"], 0.0)
+        self.assertEqual(report.metrics["rolling_window_length"], 2)
+        self.assertEqual(report.metrics["ewma_mean_return"], 0.1)
+        self.assertAlmostEqual(report.metrics["ewma_gap"], 0.1, places=15)
+        self.assertEqual(report.classification, sd.HEALTHY)
+        payload = json.dumps(report.to_dict(), sort_keys=True, allow_nan=False)
+        self.assertEqual(json.loads(payload)["parameters"]["window"], huge)
+
+        code, out, err = _run_cli(
+            ["returns"],
+            stdin_text=json.dumps(
+                {
+                    "returns": [0.1, 0.2],
+                    "params": {
+                        "window": huge,
+                        "min_periods": 1,
+                        "baseline_periods": 1,
+                    },
+                }
+            ),
+        )
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out)["metrics"]["ewma_alpha"], 0.0)
+
+    def test_extreme_finite_single_return_stays_finite_for_json(self) -> None:
+        report = sd.analyze_returns(
+            [1e300],
+            params=sd.DeteriorationParams(window=1, min_periods=1, baseline_periods=1),
+        )
+        self.assertEqual(report.classification, sd.INSUFFICIENT_DATA)
+        self.assertEqual(report.metrics["rolling_cumulative_return"], 1e300)
+        self.assertEqual(report.metrics["rolling_max_drawdown"], 0.0)
+        json.dumps(report.to_dict(), sort_keys=True, allow_nan=False)
+
+    def test_cli_numeric_overflow_exit_2_with_code(self) -> None:
+        code, out, err = _run_cli(
+            ["returns"],
+            stdin_text='{"returns": [1e308, 1e308], "params": {"window": 2, "min_periods": 1, "baseline_periods": 1}}',
+        )
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("NUMERIC_OVERFLOW", err)
+
+        huge_payload = '{"returns": [' + "1" + "0" * 400 + "]}"
+        code, out, err = _run_cli(["returns"], stdin_text=huge_payload)
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("NUMERIC_OVERFLOW", err)
+
+
 class TestThrottleMonotonicityAndDeterminism(unittest.TestCase):
     def _representative_reports(self) -> dict[str, sd.DeteriorationReport]:
         return {

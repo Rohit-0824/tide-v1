@@ -175,6 +175,9 @@ FAILURE MODES / VALIDATION ERROR CODES
 * ``EMPTY_STREAM``: empty returns/baseline/equity/pnl sequence.
 * ``INVALID_TYPE``: non-sequence container, bool/str/None/float-for-paise etc.
 * ``NON_FINITE_VALUE``: NaN/inf in returns or baseline returns.
+* ``NUMERIC_OVERFLOW``: a finite input is too large to convert to a float
+  (huge integer), or derived arithmetic (equity ratio, rolling equity path,
+  EWMA, reference sum, or PH/CUSUM accumulators) exceeds finite float range.
 * ``INVALID_RETURN``: return ``<= -1.0`` (non-positive implied equity).
 * ``NON_POSITIVE_EQUITY``: equity/starting equity ``<= 0`` or PnL trajectory
   that drives running equity ``<= 0``.
@@ -336,7 +339,10 @@ def _require_float_param(name: str, value: object) -> float:
             "PARAM_TYPE",
             f"{name} must be a real number, got {type(value).__name__}",
         )
-    result = float(value)  # type: ignore[arg-type]
+    try:
+        result = float(value)  # type: ignore[arg-type]
+    except OverflowError:
+        raise ParameterError("PARAM_RANGE", f"{name} must be finite") from None
     if not math.isfinite(result):
         raise ParameterError("PARAM_RANGE", f"{name} must be finite")
     return result
@@ -499,7 +505,13 @@ def _coerce_returns(values: object, name: str) -> list[float]:
                 "INVALID_TYPE",
                 f"{name}[{index}] must be a real number, got {type(value).__name__}",
             )
-        number = float(value)  # type: ignore[arg-type]
+        try:
+            number = float(value)  # type: ignore[arg-type]
+        except OverflowError:
+            raise ValidationError(
+                "NUMERIC_OVERFLOW",
+                f"{name}[{index}] is too large to represent as a float",
+            ) from None
         if not math.isfinite(number):
             raise ValidationError(
                 "NON_FINITE_VALUE", f"{name}[{index}] must be finite"
@@ -558,9 +570,23 @@ def returns_from_equity_paise(equity_paise: Sequence[int]) -> list[float]:
             "INSUFFICIENT_EQUITY_POINTS",
             "equity_paise requires at least two points to derive a return",
         )
-    return [
-        (equity[i] - equity[i - 1]) / equity[i - 1] for i in range(1, len(equity))
-    ]
+    derived: list[float] = []
+    for index in range(1, len(equity)):
+        previous = equity[index - 1]
+        try:
+            ratio = (equity[index] - previous) / previous
+        except OverflowError:
+            raise ValidationError(
+                "NUMERIC_OVERFLOW",
+                f"equity_paise[{index}] return exceeds finite float range",
+            ) from None
+        if not math.isfinite(ratio):
+            raise ValidationError(
+                "NUMERIC_OVERFLOW",
+                f"equity_paise[{index}] return exceeds finite float range",
+            )
+        derived.append(ratio)
+    return derived
 
 
 def returns_from_pnl_paise(
@@ -572,7 +598,18 @@ def returns_from_pnl_paise(
     returns: list[float] = []
     equity = start
     for index, flow in enumerate(pnl):
-        period_return = flow / equity
+        try:
+            period_return = flow / equity
+        except OverflowError:
+            raise ValidationError(
+                "NUMERIC_OVERFLOW",
+                f"pnl_paise[{index}] return exceeds finite float range",
+            ) from None
+        if not math.isfinite(period_return):
+            raise ValidationError(
+                "NUMERIC_OVERFLOW",
+                f"pnl_paise[{index}] return exceeds finite float range",
+            )
         equity += flow
         if equity <= 0:
             raise ValidationError(
@@ -635,7 +672,13 @@ class DeteriorationReport:
 def _rolling_stats(tail: list[float]) -> tuple[float, float, float, float]:
     """Return (rolling_mean, win_rate, cumulative_return, max_drawdown)."""
     count = len(tail)
-    mean = math.fsum(tail) / count
+    try:
+        total = math.fsum(tail)
+    except OverflowError:
+        raise ValidationError(
+            "NUMERIC_OVERFLOW", "rolling mean sum exceeds finite float range"
+        ) from None
+    mean = total / count
     wins = sum(1 for value in tail if value > 0.0)  # ties (0.0) are non-wins
     win_rate = wins / count
     value = 1.0
@@ -643,6 +686,11 @@ def _rolling_stats(tail: list[float]) -> tuple[float, float, float, float]:
     max_drawdown = 0.0
     for period_return in tail:
         value *= 1.0 + period_return
+        if not math.isfinite(value):
+            raise ValidationError(
+                "NUMERIC_OVERFLOW",
+                "rolling equity path exceeds finite float range",
+            )
         if value > peak:
             peak = value
         drawdown = (peak - value) / peak
@@ -656,7 +704,19 @@ def _ewma(series: list[float], alpha: float) -> float:
     decay = 1.0 - alpha
     for item in series[1:]:
         value = alpha * item + decay * value
+        if not math.isfinite(value):
+            raise ValidationError(
+                "NUMERIC_OVERFLOW", "EWMA statistic exceeds finite float range"
+            )
     return value
+
+
+def _ewma_alpha(window: int) -> float:
+    try:
+        return 2.0 / (window + 1.0)
+    except OverflowError:
+        # For window beyond finite-float range, 2/(window+1) underflows to 0.0.
+        return 0.0
 
 
 def _page_hinkley_lower(
@@ -668,6 +728,11 @@ def _page_hinkley_lower(
     alarm_period: int | None = None
     for period, item in enumerate(series, start=1):
         cumulative += item - reference_mean + delta
+        if not math.isfinite(cumulative):
+            raise ValidationError(
+                "NUMERIC_OVERFLOW",
+                "Page-Hinkley accumulator exceeds finite float range",
+            )
         if cumulative > running_max:
             running_max = cumulative
         statistic = running_max - cumulative
@@ -691,6 +756,11 @@ def _cusum_lower(
     alarm_period: int | None = None
     for period, item in enumerate(series, start=1):
         cumulative = max(0.0, cumulative + (reference_mean - drift - item))
+        if not math.isfinite(cumulative):
+            raise ValidationError(
+                "NUMERIC_OVERFLOW",
+                "CUSUM accumulator exceeds finite float range",
+            )
         if cumulative > max_statistic:
             max_statistic = cumulative
         if alarm_period is None and cumulative >= threshold:
@@ -719,7 +789,7 @@ def analyze_returns(
 
     n = len(series)
     window = settings.window  # validated >= 1
-    alpha = 2.0 / (window + 1.0)
+    alpha = _ewma_alpha(window)
 
     rolling_length = min(n, window)
     tail = series[n - rolling_length :]
@@ -735,6 +805,11 @@ def analyze_returns(
         detection_series = [
             left - right for left, right in zip(strategy_tail, baseline_tail)
         ]
+        if not all(math.isfinite(item) for item in detection_series):
+            raise ValidationError(
+                "NUMERIC_OVERFLOW",
+                "baseline difference exceeds finite float range",
+            )
         reference_mean = 0.0
         detection_count = overlap
         if n < settings.min_periods:
@@ -762,7 +837,13 @@ def analyze_returns(
         baseline_mode = _BASELINE_INTERNAL
         prefix_length = min(n, settings.baseline_periods)
         prefix = series[:prefix_length]
-        reference_mean = math.fsum(prefix) / prefix_length
+        try:
+            reference_mean = math.fsum(prefix) / prefix_length
+        except OverflowError:
+            raise ValidationError(
+                "NUMERIC_OVERFLOW",
+                "reference prefix sum exceeds finite float range",
+            ) from None
         if n > settings.baseline_periods:
             detection_series = series[settings.baseline_periods :]
         else:
@@ -793,6 +874,10 @@ def analyze_returns(
         )
 
     gap_series = [item - reference_mean for item in detection_series]
+    if not all(math.isfinite(item) for item in gap_series):
+        raise ValidationError(
+            "NUMERIC_OVERFLOW", "detection gap exceeds finite float range"
+        )
     ewma_gap: float | None = _ewma(gap_series, alpha) if gap_series else None
 
     ph_max: float | None = None
