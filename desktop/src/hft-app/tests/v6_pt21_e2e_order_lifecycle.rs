@@ -12,6 +12,9 @@
 //!     exactly, the confirmed fill is preserved, and terminal/unknown orders
 //!     are refused rather than reported as success,
 //!   * durable restart recovery of a partially filled position,
+//!   * capital reservation on a resting entry: `available + reserved == cash`
+//!     is conserved while resting and the full reservation is released exactly
+//!     on cancel without moving cash or creating a position,
 //!   * bounded reduce-only exits: admitted while the session is running with a
 //!     fresh authoritative mark, refused by the OMS holdings bound when they
 //!     would exceed confirmed inventory, and -- once the emergency latch stops
@@ -509,6 +512,77 @@ fn pt21_e2e_reduce_only_exit_bounded_and_refused_without_fresh_mark() {
         svc.order_manager().get_position("TCS").unwrap().quantity,
         Qty(5),
         "refused exit under the latch must not change inventory"
+    );
+
+    drop(svc);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pt21_e2e_resting_entry_reserves_capital_and_releases_it_exactly_on_cancel() {
+    let dir = make_test_dir("reserve");
+    let capital = parse_virtual_capital("1000000.00").unwrap();
+    let config = make_config(&dir, capital);
+    write_qualified_projection(&dir, "pt20.alpha", "1.0.0", TEST_CANDIDATE_SHA);
+
+    let mut svc = ControlService::open(config).unwrap();
+    let feed_gen = start_ready_feed(&mut svc, FIXED_NOW_MS);
+    svc.supervisor_start(FIXED_NOW_MS, &|| true, true).unwrap();
+
+    // A qualified BUY entry rests unfilled and reserves capital.
+    let order_id = submit_resting_entry(&mut svc, feed_gen, "pt21-reserve-1", 7);
+    let resting = svc.account_snapshot(FIXED_NOW_MS + 20);
+    let cash = resting.cash_balance.expect("cash required");
+    let reserved = resting.reserved_funds.expect("reservation required");
+    let available = resting.available_funds.expect("available funds required");
+
+    // Checked-paise conservation: available + reserved == cash, and the
+    // reservation genuinely reduces available funds (never a phantom hold).
+    assert!(reserved.0 > 0, "resting entry must reserve capital");
+    assert!(
+        available.0 < cash.0,
+        "reservation must reduce available funds"
+    );
+    assert_eq!(
+        available.checked_add(reserved),
+        Some(cash),
+        "available + reserved must equal cash"
+    );
+
+    // Cancelling the unfilled order releases the full reservation exactly,
+    // moves no cash, and creates no position.
+    let ControlResponse::OrderCanceled {
+        order_id: canceled,
+        snapshot: after,
+    } = svc
+        .handle_command(
+            ControlCommand::CancelOrder { order_id },
+            FIXED_NOW_MS + 30,
+        )
+        .unwrap()
+    else {
+        panic!("expected OrderCanceled");
+    };
+    assert_eq!(canceled, order_id);
+    assert_eq!(
+        after.reserved_funds,
+        Some(Money::ZERO),
+        "cancel must release the whole reservation"
+    );
+    assert_eq!(
+        after.available_funds,
+        Some(cash),
+        "released reservation must return to available funds"
+    );
+    assert_eq!(
+        after.cash_balance,
+        Some(cash),
+        "cancelling an unfilled order must not move cash"
+    );
+    assert_eq!(
+        svc.order_manager().get_position("TCS"),
+        None,
+        "an unfilled cancelled order must not create a position"
     );
 
     drop(svc);
