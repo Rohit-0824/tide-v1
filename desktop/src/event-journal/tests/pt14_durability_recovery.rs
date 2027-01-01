@@ -306,7 +306,7 @@ fn v7_to_v8_migration_preserves_rows_as_null_bindings() {
         let meta: i64 = conn
             .query_row("SELECT version FROM schema_meta ORDER BY version DESC LIMIT 1", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(meta, 8);
+        assert_eq!(meta, event_journal::SCHEMA_VERSION);
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
