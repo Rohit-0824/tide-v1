@@ -4,7 +4,7 @@ use core_types::{average_price, simulated_fee_for_qty, Money, Price, Qty, CoreTy
 use core_types::fees::FeePolicyVersion;
 use thiserror::Error;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, RwLock};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -268,6 +268,124 @@ pub struct SessionState {
 }
 
 impl SessionState {
+    pub fn available_funds(&self) -> Option<Money> {
+        self.cash_balance.checked_sub(self.reserved_capital)
+    }
+
+    pub fn equity_at_cost_basis(&self) -> Option<Money> {
+        let positions_cost: i128 = self.positions.values().map(|p| p.cost_basis.0 as i128).sum();
+        let equity = self.cash_balance.0 as i128 + positions_cost;
+        if equity > i64::MAX as i128 || equity < i64::MIN as i128 { None } else { Some(Money(equity as i64)) }
+    }
+}
+
+/// Bounded one-second order-rate window.
+///
+/// Arrival order is preserved so the retained contents always equal the
+/// historical `Vec::retain(|&ts| ts >= cutoff)` oracle. While timestamps are
+/// non-decreasing the expired entries are exactly a front prefix, so pruning
+/// is an amortized O(1) `pop_front`; any out-of-order push clears that fast
+/// path and pruning falls back to an exact retain-equivalent scan. Future
+/// timestamps (e.g. `u64::MAX`) are never evicted by a lower `now_ms` because
+/// eviction is strictly `ts < cutoff` with `cutoff = now_ms.saturating_sub(1_000)`.
+#[derive(Debug)]
+struct OrderRateWindow {
+    timestamps: VecDeque<u64>,
+    non_decreasing: bool,
+}
+
+impl OrderRateWindow {
+    fn new() -> Self {
+        Self {
+            timestamps: VecDeque::new(),
+            non_decreasing: true,
+        }
+    }
+
+    fn push(&mut self, ts: u64) {
+        if let Some(&last) = self.timestamps.back() {
+            if ts < last {
+                self.non_decreasing = false;
+            }
+        }
+        self.timestamps.push_back(ts);
+    }
+
+    /// Mutating oracle-equivalent check: drops every entry `< cutoff` and
+    /// returns the number of retained entries. `cutoff` is
+    /// `now_ms.saturating_sub(1_000)`, computed by the caller.
+    fn retain_recent_and_count(&mut self, cutoff: u64) -> u32 {
+        if self.non_decreasing {
+            while matches!(self.timestamps.front(), Some(&ts) if ts < cutoff) {
+                self.timestamps.pop_front();
+            }
+        } else {
+            // Exact fallback for out-of-order windows: same predicate and
+            // relative order as the retain oracle.
+            self.timestamps.retain(|&ts| ts >= cutoff);
+            self.non_decreasing = Self::is_non_decreasing(&self.timestamps);
+        }
+        self.len() as u32
+    }
+
+    /// Read-only equivalent of `retain_recent_and_count`: identical count,
+    /// zero mutation (`&self`).
+    fn recent_count(&self, cutoff: u64) -> u32 {
+        if self.non_decreasing {
+            let expired = self
+                .timestamps
+                .iter()
+                .take_while(|&&ts| ts < cutoff)
+                .count();
+            (self.len() - expired) as u32
+        } else {
+            self.timestamps.iter().filter(|&&ts| ts >= cutoff).count() as u32
+        }
+    }
+
+    fn is_non_decreasing(timestamps: &VecDeque<u64>) -> bool {
+        timestamps
+            .iter()
+            .zip(timestamps.iter().skip(1))
+            .all(|(a, b)| a <= b)
+    }
+
+    fn len(&self) -> usize {
+        self.timestamps.len()
+    }
+
+    fn as_vec(&self) -> Vec<u64> {
+        self.timestamps.iter().copied().collect()
+    }
+}
+
+/// Authoritative mutable session state guarded by `RiskEngine::state`.
+///
+/// The public `SessionState` returned by `get_session_state` is a snapshot:
+/// it keeps `order_timestamps: Vec<u64>` so the public field type and JSON
+/// array shape stay identical, while this inner state owns the bounded
+/// `OrderRateWindow` shared by every admission path.
+#[derive(Debug)]
+struct SessionStateInner {
+    session_id: u128,
+    starting_capital: Money,
+    cash_balance: Money,
+    reserved_capital: Money,
+    realized_pnl: Money,
+    cumulative_fees: Money,
+    max_peak_equity: Money,
+    max_cost_basis_equity: Money,
+    current_capital: Money,
+    daily_pnl: Money,
+    max_peak_capital: Money,
+    positions: HashMap<String, Position>,
+    processed_idempotency_keys: HashMap<String, RiskDecision>,
+    order_timestamps: OrderRateWindow,
+    emergency_locked: bool,
+    last_update_ms: u64,
+}
+
+impl SessionStateInner {
     fn new(config: &RiskConfig) -> Self {
         Self::with_starting_capital(config, config.max_capital)
     }
@@ -288,7 +406,7 @@ impl SessionState {
             max_peak_capital: starting_capital,
             positions: HashMap::new(),
             processed_idempotency_keys: HashMap::new(),
-            order_timestamps: Vec::new(),
+            order_timestamps: OrderRateWindow::new(),
             emergency_locked: false,
             last_update_ms: now,
         }
@@ -299,14 +417,35 @@ impl SessionState {
         self.max_peak_capital = self.max_cost_basis_equity;
     }
 
-    pub fn available_funds(&self) -> Option<Money> {
+    fn available_funds(&self) -> Option<Money> {
         self.cash_balance.checked_sub(self.reserved_capital)
     }
 
-    pub fn equity_at_cost_basis(&self) -> Option<Money> {
+    fn equity_at_cost_basis(&self) -> Option<Money> {
         let positions_cost: i128 = self.positions.values().map(|p| p.cost_basis.0 as i128).sum();
         let equity = self.cash_balance.0 as i128 + positions_cost;
         if equity > i64::MAX as i128 || equity < i64::MIN as i128 { None } else { Some(Money(equity as i64)) }
+    }
+
+    fn snapshot(&self) -> SessionState {
+        SessionState {
+            session_id: self.session_id,
+            starting_capital: self.starting_capital,
+            cash_balance: self.cash_balance,
+            reserved_capital: self.reserved_capital,
+            realized_pnl: self.realized_pnl,
+            cumulative_fees: self.cumulative_fees,
+            max_peak_equity: self.max_peak_equity,
+            max_cost_basis_equity: self.max_cost_basis_equity,
+            current_capital: self.current_capital,
+            daily_pnl: self.daily_pnl,
+            max_peak_capital: self.max_peak_capital,
+            positions: self.positions.clone(),
+            processed_idempotency_keys: self.processed_idempotency_keys.clone(),
+            order_timestamps: self.order_timestamps.as_vec(),
+            emergency_locked: self.emergency_locked,
+            last_update_ms: self.last_update_ms,
+        }
     }
 }
 
@@ -355,7 +494,7 @@ const SESSION_GATE_REQUIRED: u8 = 0x80;
 pub struct RiskEngine {
     config: RiskConfig,
     policy_version: RiskPolicyVersion,
-    state: Arc<RwLock<SessionState>>,
+    state: Arc<RwLock<SessionStateInner>>,
     /// Encoded session gate: low bits = SessionStatus, high bit = required.
     /// One atomic so required/status can never be read half-updated.
     session_gate: AtomicU8,
@@ -383,7 +522,7 @@ impl RiskEngine {
             return Err(CoreTypeError::Overflow);
         }
 
-        let state = SessionState::new(&config);
+        let state = SessionStateInner::new(&config);
         Ok(Self {
             config,
             policy_version,
@@ -422,7 +561,7 @@ impl RiskEngine {
         }
         let engine = Self::new(config.clone())?;
         let mut state = engine.state.write().unwrap();
-        *state = SessionState::with_starting_capital(&config, starting_capital);
+        *state = SessionStateInner::with_starting_capital(&config, starting_capital);
         drop(state);
         Ok(engine)
     }
@@ -577,19 +716,15 @@ impl RiskEngine {
 
     /// Shared order-rate window used by every admission path, so
     /// alternating methods cannot bypass the limit.
-    fn rate_limit_reason(&self, state: &mut SessionState, now_ms: u64) -> Option<RejectionReason> {
+    fn rate_limit_reason(&self, state: &mut SessionStateInner, now_ms: u64) -> Option<RejectionReason> {
         let cutoff = now_ms.saturating_sub(1_000);
-        state.order_timestamps.retain(|&ts| ts >= cutoff);
-        self.rate_limit_reason_from_count(state.order_timestamps.len() as u32)
+        let recent = state.order_timestamps.retain_recent_and_count(cutoff);
+        self.rate_limit_reason_from_count(recent)
     }
 
-    fn rate_limit_reason_readonly(&self, state: &SessionState, now_ms: u64) -> Option<RejectionReason> {
+    fn rate_limit_reason_readonly(&self, state: &SessionStateInner, now_ms: u64) -> Option<RejectionReason> {
         let cutoff = now_ms.saturating_sub(1_000);
-        let recent = state
-            .order_timestamps
-            .iter()
-            .filter(|&&ts| ts >= cutoff)
-            .count() as u32;
+        let recent = state.order_timestamps.recent_count(cutoff);
         self.rate_limit_reason_from_count(recent)
     }
 
@@ -605,7 +740,7 @@ impl RiskEngine {
     }
 
     fn cache_decision_if_unmanaged(
-        state: &mut SessionState,
+        state: &mut SessionStateInner,
         cache_allowed: bool,
         key: &str,
         decision: &RiskDecision,
@@ -1623,7 +1758,7 @@ impl RiskEngine {
     }
 
     pub fn get_session_state(&self) -> SessionState {
-        self.state.read().unwrap().clone()
+        self.state.read().unwrap().snapshot()
     }
 
     /// Ratchet the peak with a complete MTM equity (caller must hold the
@@ -1634,7 +1769,7 @@ impl RiskEngine {
     /// `(peak, drawdown, breaker_tripped)`; `breaker_tripped` is true only
     /// when this call newly engaged the lock.
     fn observe_complete_mtm_locked(
-        state: &mut SessionState,
+        state: &mut SessionStateInner,
         equity: Money,
         max_mtm_drawdown: Money,
     ) -> (Money, Option<Money>, bool) {
@@ -1876,7 +2011,7 @@ impl ExposureReductionGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core_types::{Money, Price, Qty};
+    use core_types::{fees::FeePolicyVersion, Money, Price, Qty};
 
     fn create_test_config() -> RiskConfig {
         RiskConfig {
@@ -2630,12 +2765,18 @@ mod tests {
             engine.evaluate_order_with_mtm(&create_test_intent("rl3", OrderSide::Buy, 10, 2500_00), Some(&md), &[]).rejection_reason(),
             Some(RejectionReason::OrderRateLimitExceeded { .. })
         ));
+        // Reduce-only exit shares the same window (rate check precedes inventory).
+        assert!(matches!(
+            engine.evaluate_reduce_only_exit(&create_test_intent("rl3-ro", OrderSide::Sell, 10, 2500_00), Some(&md), now).rejection_reason(),
+            Some(RejectionReason::OrderRateLimitExceeded { .. })
+        ));
 
         // Old timestamps expire from the window.
         let engine2 = RiskEngine::new(create_test_config()).unwrap();
         {
             let mut st = engine2.state.write().unwrap();
-            st.order_timestamps = vec![current_timestamp_ms().saturating_sub(2_000)];
+            st.order_timestamps = OrderRateWindow::new();
+            st.order_timestamps.push(current_timestamp_ms().saturating_sub(2_000));
         }
         assert!(engine2.evaluate_order(&create_test_intent("rl4", OrderSide::Buy, 10, 2500_00), Some(&md)).is_approved());
 
@@ -2645,7 +2786,9 @@ mod tests {
         let engine3 = RiskEngine::new(config3).unwrap();
         {
             let mut st = engine3.state.write().unwrap();
-            st.order_timestamps = vec![u64::MAX, u64::MAX];
+            st.order_timestamps = OrderRateWindow::new();
+            st.order_timestamps.push(u64::MAX);
+            st.order_timestamps.push(u64::MAX);
         }
         assert!(matches!(
             engine3.evaluate_order(&create_test_intent("rl5", OrderSide::Buy, 10, 2500_00), Some(&md)).rejection_reason(),
@@ -2813,5 +2956,301 @@ mod tests {
         assert!(ExposureReductionGuard::validate_reduce_only(10, -11).is_err());
         assert!(ExposureReductionGuard::validate_reduce_only(10, 2).is_err());
         assert!(ExposureReductionGuard::validate_reduce_only(0, -1).is_err());
+    }
+
+    // ---- OPT-P0-03A: bounded VecDeque rate-limit window ----
+
+    /// Naive reference oracle mirroring the previous `Vec::retain` implementation.
+    struct RetainOracle {
+        timestamps: Vec<u64>,
+    }
+
+    impl RetainOracle {
+        fn new() -> Self {
+            Self { timestamps: Vec::new() }
+        }
+
+        fn push(&mut self, ts: u64) {
+            self.timestamps.push(ts);
+        }
+
+        fn check_and_prune(&mut self, now_ms: u64) -> u32 {
+            let cutoff = now_ms.saturating_sub(1_000);
+            self.timestamps.retain(|&ts| ts >= cutoff);
+            self.timestamps.len() as u32
+        }
+
+        fn readonly_count(&self, now_ms: u64) -> u32 {
+            let cutoff = now_ms.saturating_sub(1_000);
+            self.timestamps.iter().filter(|&&ts| ts >= cutoff).count() as u32
+        }
+    }
+
+    fn lcg_next(state: &mut u64) -> u64 {
+        *state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        *state
+    }
+
+    #[test]
+    fn rate_limit_window_matches_retain_oracle_for_out_of_order_and_boundaries() {
+        let mut window = OrderRateWindow::new();
+        let mut oracle = RetainOracle::new();
+        let max_ops = 5u32;
+
+        // Explicit boundary states: 0, exact cutoff, cutoff +/- 1, future and u64::MAX.
+        let explicit_nows: [u64; 14] = [
+            0,
+            1,
+            500,
+            1_000,
+            1_001,
+            2_000,
+            10_000,
+            11_000,
+            11_001,
+            10_500,
+            15_000,
+            14_000,
+            u64::MAX - 1,
+            u64::MAX,
+        ];
+        for &now_ms in &explicit_nows {
+            let cutoff = now_ms.saturating_sub(1_000);
+            let boundary_ts = [
+                0u64,
+                cutoff.saturating_sub(1),
+                cutoff,
+                cutoff.saturating_add(1),
+                now_ms,
+                u64::MAX,
+            ];
+            for ts in boundary_ts {
+                window.push(ts);
+                oracle.push(ts);
+            }
+            assert_eq!(
+                window.recent_count(cutoff),
+                oracle.readonly_count(now_ms),
+                "readonly parity before prune at now_ms={now_ms}"
+            );
+            let readonly = oracle.readonly_count(now_ms);
+            let oracle_pruned = oracle.check_and_prune(now_ms);
+            assert_eq!(readonly, oracle_pruned, "oracle readonly/mutating count at now_ms={now_ms}");
+            let window_count = window.retain_recent_and_count(cutoff);
+            assert_eq!(window_count, oracle_pruned, "mutating parity at now_ms={now_ms}");
+            assert_eq!(
+                window_count < max_ops,
+                oracle_pruned < max_ops,
+                "decision parity at now_ms={now_ms}"
+            );
+            assert_eq!(
+                window.recent_count(cutoff),
+                oracle.readonly_count(now_ms),
+                "readonly parity after prune at now_ms={now_ms}"
+            );
+            assert_eq!(window.as_vec(), oracle.timestamps, "retained contents at now_ms={now_ms}");
+        }
+
+        // Deterministic seeded sequence: monotonic ticks, clock reversals,
+        // out-of-order pushes, exact boundaries and future/u64::MAX timestamps.
+        let mut seed: u64 = 0x0DDB_1A5E_5BAD_5EED;
+        let mut clock: u64 = 5_000;
+        for step in 0..4_000usize {
+            let r = lcg_next(&mut seed);
+            clock = match r % 10 {
+                0 => clock.saturating_add(1),
+                1 => clock.saturating_sub((r >> 8) % 2_500),
+                2 => clock.saturating_add((r >> 8) % 250),
+                3 => 0,
+                4 => u64::MAX,
+                5 => clock.saturating_sub(1),
+                _ => clock.saturating_add((r >> 8) % 1_500),
+            };
+            let cutoff = clock.saturating_sub(1_000);
+            let ts = match (r >> 32) % 6 {
+                0 => u64::MAX,
+                1 => cutoff.saturating_sub(1),
+                2 => cutoff,
+                3 => cutoff.saturating_add(1),
+                4 => clock,
+                _ => (r >> 40) % clock.max(1),
+            };
+            window.push(ts);
+            oracle.push(ts);
+
+            if step % 2 == 0 {
+                assert_eq!(
+                    window.recent_count(cutoff),
+                    oracle.readonly_count(clock),
+                    "step {step}: readonly parity"
+                );
+            }
+            let window_count = window.retain_recent_and_count(cutoff);
+            let oracle_count = oracle.check_and_prune(clock);
+            assert_eq!(window_count, oracle_count, "step {step}: mutating count parity");
+            assert_eq!(
+                window_count < max_ops,
+                oracle_count < max_ops,
+                "step {step}: decision parity"
+            );
+            assert_eq!(
+                window.recent_count(cutoff),
+                oracle_count,
+                "step {step}: readonly parity after prune"
+            );
+            assert_eq!(window.as_vec(), oracle.timestamps, "step {step}: retained contents parity");
+        }
+    }
+
+    #[test]
+    fn rate_limit_window_stays_bounded_across_100k_monotonic_ticks() {
+        let max_order_rate_per_sec = 3u32;
+        let mut window = OrderRateWindow::new();
+        let mut oracle = RetainOracle::new();
+        let mut approved_ops = 0usize;
+        let mut rejected_ops = 0usize;
+
+        for tick in 0..100_000u64 {
+            let now_ms = 1_000 + tick * 17;
+            let cutoff = now_ms.saturating_sub(1_000);
+            let window_recent = window.retain_recent_and_count(cutoff);
+            let oracle_recent = oracle.check_and_prune(now_ms);
+            assert_eq!(window_recent, oracle_recent, "tick {tick}: recent count");
+            assert_eq!(
+                window.recent_count(cutoff),
+                oracle.readonly_count(now_ms),
+                "tick {tick}: readonly count"
+            );
+            let window_allows = window_recent < max_order_rate_per_sec;
+            let oracle_allows = oracle_recent < max_order_rate_per_sec;
+            assert_eq!(window_allows, oracle_allows, "tick {tick}: decision");
+            if window_allows {
+                window.push(now_ms);
+                oracle.push(now_ms);
+                approved_ops += 1;
+            } else {
+                rejected_ops += 1;
+            }
+            assert!(
+                window.len() <= max_order_rate_per_sec as usize,
+                "tick {tick}: window length {} exceeds configured rate {}",
+                window.len(),
+                max_order_rate_per_sec
+            );
+            assert_eq!(window.as_vec(), oracle.timestamps, "tick {tick}: contents");
+        }
+        assert!(approved_ops > 0, "simulation must admit some orders");
+        assert!(rejected_ops > 0, "simulation must exercise rate rejections");
+    }
+
+    #[test]
+    fn future_timestamp_survives_lower_now_ms_fail_closed() {
+        let mut window = OrderRateWindow::new();
+        let mut oracle = RetainOracle::new();
+        for _ in 0..2 {
+            window.push(u64::MAX);
+            oracle.push(u64::MAX);
+        }
+        let mut now_ms = 2_000u64;
+        for step in 0..5 {
+            let cutoff = now_ms.saturating_sub(1_000);
+            assert_eq!(window.recent_count(cutoff), 2, "step {step}: readonly keeps future");
+            assert_eq!(window.retain_recent_and_count(cutoff), 2, "step {step}: prune keeps future");
+            assert_eq!(
+                window.recent_count(cutoff),
+                oracle.readonly_count(now_ms),
+                "step {step}: oracle parity"
+            );
+            assert_eq!(window.as_vec(), oracle.timestamps, "step {step}: future contents");
+            now_ms = now_ms.saturating_sub(250);
+        }
+
+        // Same fail-closed behavior through both admission paths on the engine.
+        let mut config = create_test_config();
+        config.max_order_rate_per_sec = 2;
+        let engine = RiskEngine::new(config).unwrap();
+        {
+            let mut st = engine.state.write().unwrap();
+            st.order_timestamps = OrderRateWindow::new();
+            st.order_timestamps.push(u64::MAX);
+            st.order_timestamps.push(u64::MAX);
+        }
+        let md = create_test_market_data();
+        let now = current_timestamp_ms();
+        let mutating = engine.evaluate_order(
+            &create_test_intent("future-mutating", OrderSide::Buy, 10, 2500_00),
+            Some(&md),
+        );
+        assert!(matches!(
+            mutating.rejection_reason(),
+            Some(RejectionReason::OrderRateLimitExceeded { .. })
+        ));
+        let readonly = engine.evaluate_order_with_pending_buys(
+            &create_test_intent("future-readonly", OrderSide::Buy, 10, 2500_00),
+            Some(&md),
+            &ValidatedMtmEvidence::Complete { equity: Money(10_000_000_00) },
+            now,
+            FeePolicyVersion::LegacyShare20V1,
+            Some(PendingBuyExposure { for_instrument: Money::ZERO, total: Money::ZERO }),
+        );
+        assert!(matches!(
+            readonly.rejection_reason(),
+            Some(RejectionReason::OrderRateLimitExceeded { .. })
+        ));
+        assert_eq!(
+            engine.get_session_state().order_timestamps,
+            vec![u64::MAX, u64::MAX]
+        );
+    }
+
+    #[test]
+    fn readonly_rate_check_matches_mutating_check_and_never_mutates() {
+        let mut config = create_test_config();
+        config.max_order_rate_per_sec = 3;
+        let engine = RiskEngine::new(config).unwrap();
+        let now_ms = 100_000u64;
+        {
+            let mut st = engine.state.write().unwrap();
+            st.order_timestamps = OrderRateWindow::new();
+            for ts in [
+                now_ms.saturating_sub(1_500),
+                now_ms.saturating_sub(1_000),
+                now_ms.saturating_sub(999),
+                now_ms,
+                u64::MAX,
+            ] {
+                st.order_timestamps.push(ts);
+            }
+        }
+        let readonly = {
+            let st = engine.state.read().unwrap();
+            engine.rate_limit_reason_readonly(&st, now_ms)
+        };
+        assert_eq!(
+            readonly,
+            Some(RejectionReason::OrderRateLimitExceeded { current_ops: 4, max_ops: 3 })
+        );
+        // Read-only path left every entry untouched.
+        {
+            let st = engine.state.read().unwrap();
+            assert_eq!(st.order_timestamps.len(), 5);
+        }
+        let mutating = {
+            let mut st = engine.state.write().unwrap();
+            engine.rate_limit_reason(&mut st, now_ms)
+        };
+        assert_eq!(readonly, mutating);
+        let st = engine.state.read().unwrap();
+        assert_eq!(
+            st.order_timestamps.as_vec(),
+            vec![
+                now_ms.saturating_sub(1_000),
+                now_ms.saturating_sub(999),
+                now_ms,
+                u64::MAX,
+            ]
+        );
     }
 }
