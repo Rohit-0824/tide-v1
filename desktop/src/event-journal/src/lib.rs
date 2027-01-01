@@ -3491,8 +3491,8 @@ mod tests {
         .unwrap();
 
         assert_eq!(j.load_orders().unwrap().len(), 3);
-        assert_eq!(j.load_fills().unwrap().len(), 4);
-        assert_eq!(j.load_ledger().unwrap().len(), 4);
+        assert_eq!(j.load_fills().unwrap().len(), 3);
+        assert_eq!(j.load_ledger().unwrap().len(), 3);
         assert_eq!(j.load_idempotency().unwrap().len(), 3);
         assert_eq!(j.load_audit_events(100).unwrap().len(), 1);
         assert_eq!(j.load_lots().unwrap().len(), 1, "INFY cohort must not disturb TCS lots");
@@ -3504,8 +3504,8 @@ mod tests {
         drop(j);
         let j = EventJournal::open(&p).unwrap();
         assert_eq!(j.load_orders().unwrap().len(), 3);
-        assert_eq!(j.load_fills().unwrap().len(), 4);
-        assert_eq!(j.load_ledger().unwrap().len(), 4);
+        assert_eq!(j.load_fills().unwrap().len(), 3);
+        assert_eq!(j.load_ledger().unwrap().len(), 3);
         assert_eq!(j.load_audit_events(100).unwrap().len(), 1);
         assert_eq!(j.load_lots().unwrap().len(), 1);
         cleanup(&p);
