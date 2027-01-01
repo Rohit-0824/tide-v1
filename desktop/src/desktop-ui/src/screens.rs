@@ -592,6 +592,73 @@ pub fn render_offline_feed_demo(
     };
 }
 
+/// Fixed row heights (content height, excluding `item_spacing.y`) and column
+/// widths for the virtualised tables in this module. `ScrollArea::show_rows`
+/// needs a constant row pitch so it can compute the visible row window without
+/// laying out the full history every frame.
+const RETURN_HISTORY_ROW_HEIGHT: f32 = 22.0;
+const AUDIT_TRAIL_ROW_HEIGHT: f32 = 22.0;
+const ORDERS_ROW_HEIGHT: f32 = 36.0;
+const ORDERS_COLUMN_LABELS: [&str; 8] = [
+    "ID",
+    "Instrument",
+    "Side",
+    "Qty",
+    "Filled",
+    "Remaining",
+    "Price",
+    "Status",
+];
+const ORDERS_COLUMN_WIDTHS: [f32; 8] = [88.0, 128.0, 72.0, 84.0, 84.0, 108.0, 128.0, 128.0];
+
+/// Total width of a fixed-width table row, including the `item_spacing.x`
+/// gaps between columns.
+fn fixed_table_width(column_widths: &[f32], gap: f32) -> f32 {
+    column_widths.iter().sum::<f32>() + gap * column_widths.len().saturating_sub(1) as f32
+}
+
+/// Render one fixed-height row of a virtualised table. The row occupies
+/// exactly `size` so `ScrollArea::show_rows` sees the row pitch it computed
+/// and only the visible window is laid out.
+fn table_row(
+    ui: &mut egui::Ui,
+    size: egui::Vec2,
+    id_salt: impl egui::AsIdSalt,
+    striped: bool,
+    add: impl FnOnce(&mut egui::Ui),
+) {
+    let row_rect = egui::Rect::from_min_size(ui.cursor().min, size);
+    if striped {
+        ui.painter()
+            .rect_filled(row_rect, 2.0, ui.visuals().faint_bg_color);
+    }
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .id_salt(id_salt)
+            .max_rect(row_rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        add,
+    );
+}
+
+/// Draw one cell inside an exact-width column rectangle so every row keeps the
+/// same fixed column layout as the pinned header row.
+fn table_cell(
+    ui: &mut egui::Ui,
+    size: egui::Vec2,
+    id_salt: impl egui::AsIdSalt,
+    add: impl FnOnce(&mut egui::Ui),
+) {
+    let (_, cell_rect) = ui.allocate_space(size);
+    let mut cell_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(id_salt)
+            .max_rect(cell_rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    add(&mut cell_ui);
+}
+
 pub fn render_returns(
     ui: &mut egui::Ui,
     tokens: &DesignTokens,
@@ -629,9 +696,56 @@ pub fn render_returns(
     }
     ui.label(RichText::new(format!("Total orders: {}", hist.total_order_count)).color(tokens.on_surface));
     ui.add_space(8.0);
-    for e in &hist.entries {
-        ui.label(RichText::new(format!("{} {} {} qty={} filled={} state={}", e.order_id, e.symbol, e.side, e.qty.0, e.filled_qty.0, e.state)).color(tokens.on_surface));
-    }
+    // Pinned header stays outside the vertical scroll area; the body renders
+    // only the visible row window through `show_rows`.
+    ui.label(
+        RichText::new("Order | Instrument | Side | Qty | Filled | State")
+            .strong()
+            .color(tokens.on_surface),
+    );
+    egui::ScrollArea::vertical()
+        .id_salt("returns_history_scroll")
+        .show_rows(
+            ui,
+            RETURN_HISTORY_ROW_HEIGHT,
+            hist.entries.len(),
+            |ui, row_range| {
+                let row_width = ui.available_width();
+                for row in row_range {
+                    let e = &hist.entries[row];
+                    table_row(
+                        ui,
+                        egui::vec2(row_width, RETURN_HISTORY_ROW_HEIGHT),
+                        ("returns_history_row", row),
+                        false,
+                        |row_ui| {
+                            table_cell(
+                                row_ui,
+                                egui::vec2(row_width, RETURN_HISTORY_ROW_HEIGHT),
+                                ("returns_history_cell", row),
+                                |cell_ui| {
+                                    cell_ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!(
+                                                "{} {} {} qty={} filled={} state={}",
+                                                e.order_id,
+                                                e.symbol,
+                                                e.side,
+                                                e.qty.0,
+                                                e.filled_qty.0,
+                                                e.state
+                                            ))
+                                            .color(tokens.on_surface),
+                                        )
+                                        .extend(),
+                                    );
+                                },
+                            );
+                        },
+                    );
+                }
+            },
+        );
     if !hist.positions.is_empty() {
         ui.add_space(8.0);
         ui.label(RichText::new("Positions").strong().color(tokens.on_surface));
@@ -820,53 +934,168 @@ pub fn render_orders(
             "Orders created by the backend appear here; the UI never fabricates them.",
         );
     } else {
-        // Horizontal containment: the table stays reachable instead of
-        // being clipped at narrow widths.
-        egui::ScrollArea::horizontal().show(ui, |ui| {
-            egui::Grid::new("orders_table")
-                .striped(true)
-                .num_columns(8)
-                .show(ui, |ui| {
-                    for h in [
-                        "ID",
-                        "Instrument",
-                        "Side",
-                        "Qty",
-                        "Filled",
-                        "Remaining",
-                        "Price",
-                        "Status",
-                    ] {
-                        ui.label(RichText::new(h).strong().color(tokens.on_surface));
-                    }
-                    ui.end_row();
-                    for e in &entries {
-                        if ui
-                            .selectable_label(
-                                *selected == Some(e.order_id),
-                                e.order_id.to_string(),
-                            )
-                            .clicked()
+        // Horizontal containment: the table stays reachable instead of being
+        // clipped at narrow widths. The header row is pinned above the vertical
+        // scroll area, and `show_rows` lays out only the visible row window so
+        // long order histories stay bounded per frame.
+        let gap = ui.spacing().item_spacing.x;
+        let table_width = fixed_table_width(&ORDERS_COLUMN_WIDTHS, gap);
+        egui::ScrollArea::horizontal()
+            .id_salt("orders_table_horizontal")
+            .show(ui, |ui| {
+                table_row(
+                    ui,
+                    egui::vec2(table_width, ORDERS_ROW_HEIGHT),
+                    "orders_table_header",
+                    false,
+                    |header_ui| {
+                        for (col, (label, width)) in ORDERS_COLUMN_LABELS
+                            .iter()
+                            .zip(ORDERS_COLUMN_WIDTHS.iter())
+                            .enumerate()
                         {
-                            *selected = Some(e.order_id);
+                            table_cell(
+                                header_ui,
+                                egui::vec2(*width, ORDERS_ROW_HEIGHT),
+                                ("orders_header_cell", col),
+                                |cell_ui| {
+                                    cell_ui.add(
+                                        egui::Label::new(
+                                            RichText::new(*label)
+                                                .strong()
+                                                .color(tokens.on_surface),
+                                        )
+                                        .extend(),
+                                    );
+                                },
+                            );
                         }
-                        ui.label(e.symbol.as_str());
-                        ui.label(e.side.as_str());
-                        ui.label(e.qty.0.to_string());
-                        ui.label(e.filled_qty.0.to_string());
-                        match remaining_qty(e) {
-                            Some(r) => ui.label(r.to_string()),
-                            None => ui.label("Unavailable"),
-                        };
-                        ui.label(format_price_inr(e.price));
-                        ui.label(
-                            RichText::new(e.state.as_str())
-                                .color(order_state_colour(&e.state, tokens)),
-                        );
-                        ui.end_row();
-                    }
-                });
-        });
+                    },
+                );
+                egui::ScrollArea::vertical()
+                    .id_salt("orders_table_vertical")
+                    .show_rows(
+                        ui,
+                        ORDERS_ROW_HEIGHT,
+                        entries.len(),
+                        |ui, row_range| {
+                            for row in row_range {
+                                let e = entries[row];
+                                table_row(
+                                    ui,
+                                    egui::vec2(table_width, ORDERS_ROW_HEIGHT),
+                                    ("orders_row", row),
+                                    // Mirrors the previous Grid striping: the
+                                    // header was row 0, so the first data row
+                                    // (row 0 here) is striped.
+                                    row % 2 == 0,
+                                    |row_ui| {
+                                        table_cell(
+                                            row_ui,
+                                            egui::vec2(ORDERS_COLUMN_WIDTHS[0], ORDERS_ROW_HEIGHT),
+                                            ("orders_id_cell", row),
+                                            |cell_ui| {
+                                                if cell_ui
+                                                    .selectable_label(
+                                                        *selected == Some(e.order_id),
+                                                        e.order_id.to_string(),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    *selected = Some(e.order_id);
+                                                }
+                                            },
+                                        );
+                                        table_cell(
+                                            row_ui,
+                                            egui::vec2(ORDERS_COLUMN_WIDTHS[1], ORDERS_ROW_HEIGHT),
+                                            ("orders_symbol_cell", row),
+                                            |cell_ui| {
+                                                cell_ui.add(
+                                                    egui::Label::new(e.symbol.as_str()).extend(),
+                                                );
+                                            },
+                                        );
+                                        table_cell(
+                                            row_ui,
+                                            egui::vec2(ORDERS_COLUMN_WIDTHS[2], ORDERS_ROW_HEIGHT),
+                                            ("orders_side_cell", row),
+                                            |cell_ui| {
+                                                cell_ui.add(
+                                                    egui::Label::new(e.side.as_str()).extend(),
+                                                );
+                                            },
+                                        );
+                                        table_cell(
+                                            row_ui,
+                                            egui::vec2(ORDERS_COLUMN_WIDTHS[3], ORDERS_ROW_HEIGHT),
+                                            ("orders_qty_cell", row),
+                                            |cell_ui| {
+                                                cell_ui.add(
+                                                    egui::Label::new(e.qty.0.to_string()).extend(),
+                                                );
+                                            },
+                                        );
+                                        table_cell(
+                                            row_ui,
+                                            egui::vec2(ORDERS_COLUMN_WIDTHS[4], ORDERS_ROW_HEIGHT),
+                                            ("orders_filled_cell", row),
+                                            |cell_ui| {
+                                                cell_ui.add(
+                                                    egui::Label::new(e.filled_qty.0.to_string())
+                                                        .extend(),
+                                                );
+                                            },
+                                        );
+                                        table_cell(
+                                            row_ui,
+                                            egui::vec2(ORDERS_COLUMN_WIDTHS[5], ORDERS_ROW_HEIGHT),
+                                            ("orders_remaining_cell", row),
+                                            |cell_ui| match remaining_qty(e) {
+                                                Some(r) => {
+                                                    cell_ui.add(
+                                                        egui::Label::new(r.to_string()).extend(),
+                                                    );
+                                                }
+                                                None => {
+                                                    cell_ui.add(
+                                                        egui::Label::new("Unavailable").extend(),
+                                                    );
+                                                }
+                                            },
+                                        );
+                                        table_cell(
+                                            row_ui,
+                                            egui::vec2(ORDERS_COLUMN_WIDTHS[6], ORDERS_ROW_HEIGHT),
+                                            ("orders_price_cell", row),
+                                            |cell_ui| {
+                                                cell_ui.add(
+                                                    egui::Label::new(format_price_inr(e.price))
+                                                        .extend(),
+                                                );
+                                            },
+                                        );
+                                        table_cell(
+                                            row_ui,
+                                            egui::vec2(ORDERS_COLUMN_WIDTHS[7], ORDERS_ROW_HEIGHT),
+                                            ("orders_status_cell", row),
+                                            |cell_ui| {
+                                                cell_ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(e.state.as_str()).color(
+                                                            order_state_colour(&e.state, tokens),
+                                                        ),
+                                                    )
+                                                    .extend(),
+                                                );
+                                            },
+                                        );
+                                    },
+                                );
+                            }
+                        },
+                    );
+            });
     }
 
     let mut cancel_request = None;
@@ -1974,13 +2203,54 @@ pub fn render_audit_records_filtered(
             }
             ui.add_space(8.0);
             if !filtered_audit.is_empty() {
+                // Pinned headers stay outside the vertical scroll area; only
+                // the visible audit row window is laid out each frame.
                 ui.label(RichText::new("Audit trail").strong().color(tokens.on_surface));
-                for ev in &filtered_audit {
-                    ui.label(
-                        RichText::new(format!("{} | {} | {}", ev.id, ev.event_type, ev.classification))
-                            .color(tokens.on_surface_variant),
+                ui.label(
+                    RichText::new("ID | Event type | Classification")
+                        .strong()
+                        .color(tokens.on_surface),
+                );
+                egui::ScrollArea::vertical()
+                    .id_salt("audit_trail_scroll")
+                    .show_rows(
+                        ui,
+                        AUDIT_TRAIL_ROW_HEIGHT,
+                        filtered_audit.len(),
+                        |ui, row_range| {
+                            let row_width = ui.available_width();
+                            for row in row_range {
+                                let ev = filtered_audit[row];
+                                table_row(
+                                    ui,
+                                    egui::vec2(row_width, AUDIT_TRAIL_ROW_HEIGHT),
+                                    ("audit_trail_row", row),
+                                    false,
+                                    |row_ui| {
+                                        table_cell(
+                                            row_ui,
+                                            egui::vec2(row_width, AUDIT_TRAIL_ROW_HEIGHT),
+                                            ("audit_trail_cell", row),
+                                            |cell_ui| {
+                                                cell_ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(format!(
+                                                            "{} | {} | {}",
+                                                            ev.id,
+                                                            ev.event_type,
+                                                            ev.classification
+                                                        ))
+                                                        .color(tokens.on_surface_variant),
+                                                    )
+                                                    .extend(),
+                                                );
+                                            },
+                                        );
+                                    },
+                                );
+                            }
+                        },
                     );
-                }
             }
             if !filtered_activity.is_empty() {
                 ui.add_space(8.0);
@@ -2695,6 +2965,112 @@ mod tests {
         assert!(text.contains("Accepted"));
         assert!(text.contains("Remaining: 6"), "remaining must be qty minus filled");
         assert!(!text.contains("Unresolved order"), "accepted order must not be marked unresolved");
+    }
+
+    fn large_history(order_count: usize) -> FinancialHistory {
+        let mut hist = test_history();
+        hist.total_order_count = order_count;
+        hist.entries = (0..order_count)
+            .map(|index| FinancialHistoryEntry {
+                order_id: index as u64 + 1,
+                symbol: "RELIANCE".to_string(),
+                side: "Buy".to_string(),
+                price: core_types::Price(2500_00),
+                qty: core_types::Qty(10),
+                filled_qty: core_types::Qty(0),
+                state: "Accepted".to_string(),
+                reserved_capital: Money(0),
+                created_at_ns: 1,
+                updated_at_ns: 2,
+            })
+            .collect();
+        hist
+    }
+
+    #[test]
+    fn orders_table_virtualizes_five_hundred_order_history_with_pinned_header() {
+        let hist = large_history(500);
+        assert_eq!(hist.entries.len(), 500);
+        let text = orders_render_text(&hist, OrderFilter::All, None);
+        for header in [
+            "ID",
+            "Instrument",
+            "Side",
+            "Qty",
+            "Filled",
+            "Remaining",
+            "Price",
+            "Status",
+        ] {
+            assert!(text.contains(header), "pinned orders header missing {header}");
+        }
+        let rendered_rows = text.matches("RELIANCE").count();
+        assert!(rendered_rows > 0, "no order rows rendered");
+        assert!(
+            rendered_rows < 500,
+            "show_rows must render a bounded window, rendered {rendered_rows} of 500 orders"
+        );
+        assert!(
+            text.contains("No open positions"),
+            "sections after the virtualized table must still render"
+        );
+    }
+
+    #[test]
+    fn returns_history_virtualizes_five_hundred_orders_with_pinned_header() {
+        let snap = test_snapshot();
+        let hist = large_history(500);
+        let text = collect_last_frame_ui_text(|ui| {
+            render_returns(ui, &crate::theme::DARK_TOKENS, &snap, Some(&hist));
+        });
+        assert!(text.contains("Total orders: 500"));
+        assert!(text.contains("Order | Instrument | Side | Qty | Filled | State"));
+        let rendered_rows = text.matches("RELIANCE").count();
+        assert!(rendered_rows > 0, "no return history rows rendered");
+        assert!(
+            rendered_rows < 500,
+            "show_rows must render a bounded window, rendered {rendered_rows} of 500 history rows"
+        );
+    }
+
+    fn large_audit_events(count: i64) -> hft_app::ActivityAndAuditEvents {
+        hft_app::ActivityAndAuditEvents {
+            activity: Vec::new(),
+            audit_events: (1..=count)
+                .map(|id| hft_app::AuditEventView {
+                    id,
+                    event_type: "AUDIT_EVT".to_string(),
+                    payload: String::new(),
+                    classification: "SIMULATION_ONLY".to_string(),
+                })
+                .collect(),
+            dropped_event_count: 0,
+        }
+    }
+
+    #[test]
+    fn audit_trail_virtualizes_two_hundred_events_with_pinned_header() {
+        let audit = large_audit_events(200);
+        assert_eq!(audit.audit_events.len(), 200);
+        let mut filter = String::new();
+        let text = collect_last_frame_ui_text(|ui| {
+            render_audit_records_filtered(
+                ui,
+                &crate::theme::DARK_TOKENS,
+                Some(&audit),
+                &mut filter,
+                200,
+            );
+        });
+        assert!(text.contains("Audit trail"), "pinned audit header missing");
+        assert!(text.contains("ID | Event type | Classification"));
+        assert!(text.contains("Audit events: 200 (showing up to 200)"));
+        let rendered_rows = text.matches("AUDIT_EVT").count();
+        assert!(rendered_rows > 0, "no audit rows rendered");
+        assert!(
+            rendered_rows < 200,
+            "show_rows must render a bounded window, rendered {rendered_rows} of 200 audit events"
+        );
     }
 
     fn test_risk() -> RiskStateView {
