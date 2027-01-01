@@ -1969,10 +1969,11 @@ mod tests {
             let mut stmt = conn
                 .prepare(&format!("SELECT * FROM \"{}\" ORDER BY rowid", table))
                 .unwrap();
+            let column_count = stmt.column_count();
             let rows = stmt
                 .query_map([], |row| {
                     let mut values = Vec::new();
-                    for i in 0..row.column_count() {
+                    for i in 0..column_count {
                         values.push(row.get::<_, rusqlite::types::Value>(i).unwrap());
                     }
                     Ok(values)
@@ -2039,6 +2040,7 @@ mod tests {
             "backup has foreign key violations: {}",
             path.display()
         );
+        drop(fk);
         drop(conn);
     }
     #[test]
@@ -3298,6 +3300,8 @@ mod tests {
                 .contains("using index idx_position_lots_symbol_account"),
             "DELETE did not use the new index: {plan_text}"
         );
+        drop(plan_stmt);
+        drop(j);
 
         let backups = pre_migration_backups(&db_path, 8, 9);
         assert_eq!(backups.len(), 1, "expected exactly one pre-v8-to-v9 backup");
@@ -3461,6 +3465,7 @@ mod tests {
                 .contains("using index idx_position_lots_symbol_account"),
             "fresh DELETE did not use the new index: {plan_text}"
         );
+        drop(plan_stmt);
         drop(j);
         cleanup(&p);
     }
