@@ -781,7 +781,7 @@
     ],
     "verification": "scripts/release/operator-guide.md created; scripts/Test-TideReleasePackage.ps1 7/7 passed; W11 reviewed feed_supervisor.rs (unregistered in lib.rs). Cargo builds blocked at 0.997 GiB free physical RAM (<1.0 GiB guard)."
   },
-  "next_actionable": "V6-21 present (FTS5 RAG, NumericFidelityGuard, redaction) - Python 8/8, CI agents suite green; build admission fix 4961702 CI green; next: run full agents suite locally and continue backlog (01C recovery, optimizations)",
+  "next_actionable": "agents.exe built (gnu+MinGW); full agents suite 131/131 PASS (was 122/9, all artifact-gated). Build script now forces gnu+MinGW (f6a0ae7) and drops 1GiB RAM gate (4961702); CI green. next: continue backlog (01C recovery, optimizations, V6-21 Rust fidelity)",
   "v6_14_simulator_calibration": {
     "status": "CLOUD_VERIFIED_STANDALONE",
     "pr_number": 32,
