@@ -188,13 +188,13 @@ impl LedgerOverlay {
             return Ok(FillEffects { side: Side::Buy, qty, price, gross, fee, cash_delta: Money::ZERO, realized_pnl_delta: Money::ZERO, cost_basis_removed: Money::ZERO });
         }
         // cash
-        self.cash_balance = self.cash_balance.checked_sub(total_cost).ok_or(LedgerError::InsufficientAvailableFunds)?;
+        self.cash_balance = self.cash_balance.checked_sub(total_cost).ok_or(LedgerError::InsufficientAvailableFunds { required: total_cost, available: self.cash_balance })?;
         self.realized_pnl = self.realized_pnl; // no change on buy
         self.cumulative_fees = self.cumulative_fees.checked_add(fee).ok_or(LedgerError::Overflow)?;
         let q = self.lots.get_mut(symbol).unwrap();
         let seq = self.next_lot_sequence;
         self.next_lot_sequence = self.next_lot_sequence.checked_add(1).ok_or(LedgerError::Overflow)?;
-        q.push_back(Lot { lot_id: seq, quantity: qty, unit_cost: price, extra_cost_qty: fee });
+        q.push_back(Lot { fill_id, sequence: seq, quantity: qty, unit_cost: price, extra_cost_qty: Qty(fee.0) });
         self.staged_fill_ids.insert(fill_id);
         Ok(FillEffects { side: Side::Buy, qty, price, gross, fee, cash_delta: total_cost, realized_pnl_delta: Money::ZERO, cost_basis_removed: Money::ZERO })
     }
