@@ -1408,51 +1408,51 @@ impl EventJournal {
         Ok(out)
     }
 
-fn decode_order_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<OrderRecord> {
-    let bound_json: Option<String> = r.get::<_, Option<String>>(14)?;
-    let bound_fee_model = match bound_json {
-        Some(json) => Some(
-            BoundFeeModel::from_bounded_json(&json).ok_or_else(|| {
-                rusqlite::Error::FromSqlConversionFailure(
-                    14,
-                    rusqlite::types::Type::Text,
-                    Box::new(JournalError::Constraint(
-                        "bound fee model JSON checksum/validate failure".into(),
-                    )),
-                )
-            })?,
-        ),
-        None => None,
-    };
-    let fee_policy = match r.get::<_, i64>(13)? {
-        0 => FeePolicyVersion::LegacyShare20V1,
-        1 => FeePolicyVersion::NseCashIntradayEstimate2026V1,
-        2 => FeePolicyVersion::BoundRulesV1,
-        version => return Err(rusqlite::Error::IntegralValueOutOfRange(13, version)),
-    };
-    if (fee_policy == FeePolicyVersion::BoundRulesV1 && bound_fee_model.is_none())
-        || (fee_policy != FeePolicyVersion::BoundRulesV1 && bound_fee_model.is_some())
-    {
-        return Err(rusqlite::Error::IntegralValueOutOfRange(14, 0));
+    fn decode_order_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<OrderRecord> {
+        let bound_json: Option<String> = r.get::<_, Option<String>>(14)?;
+        let bound_fee_model = match bound_json {
+            Some(json) => Some(
+                BoundFeeModel::from_bounded_json(&json).ok_or_else(|| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        14,
+                        rusqlite::types::Type::Text,
+                        Box::new(JournalError::Constraint(
+                            "bound fee model JSON checksum/validate failure".into(),
+                        )),
+                    )
+                })?,
+            ),
+            None => None,
+        };
+        let fee_policy = match r.get::<_, i64>(13)? {
+            0 => FeePolicyVersion::LegacyShare20V1,
+            1 => FeePolicyVersion::NseCashIntradayEstimate2026V1,
+            2 => FeePolicyVersion::BoundRulesV1,
+            version => return Err(rusqlite::Error::IntegralValueOutOfRange(13, version)),
+        };
+        if (fee_policy == FeePolicyVersion::BoundRulesV1 && bound_fee_model.is_none())
+            || (fee_policy != FeePolicyVersion::BoundRulesV1 && bound_fee_model.is_some())
+        {
+            return Err(rusqlite::Error::IntegralValueOutOfRange(14, 0));
+        }
+        Ok(OrderRecord {
+            id: sql_id_from(r, 0)?,
+            session_id: sql_id_from(r, 1)?,
+            symbol: r.get(2)?,
+            qty: r.get(3)?,
+            price: r.get(4)?,
+            status: r.get(5)?,
+            side: r.get(6)?,
+            idempotency_key: r.get(7)?,
+            filled_qty: r.get::<_, Option<i64>>(8)?.unwrap_or(0),
+            reserved_amount: r.get::<_, Option<i64>>(9)?.unwrap_or(0),
+            created_at_ns: r.get::<_, Option<i64>>(10)?.unwrap_or(0),
+            updated_at_ns: r.get::<_, Option<i64>>(11)?.unwrap_or(0),
+            reduce_only: r.get::<_, Option<i64>>(12)?.map(|v| v != 0),
+            fee_policy,
+            bound_fee_model,
+        })
     }
-    Ok(OrderRecord {
-        id: sql_id_from(r, 0)?,
-        session_id: sql_id_from(r, 1)?,
-        symbol: r.get(2)?,
-        qty: r.get(3)?,
-        price: r.get(4)?,
-        status: r.get(5)?,
-        side: r.get(6)?,
-        idempotency_key: r.get(7)?,
-        filled_qty: r.get::<_, Option<i64>>(8)?.unwrap_or(0),
-        reserved_amount: r.get::<_, Option<i64>>(9)?.unwrap_or(0),
-        created_at_ns: r.get::<_, Option<i64>>(10)?.unwrap_or(0),
-        updated_at_ns: r.get::<_, Option<i64>>(11)?.unwrap_or(0),
-        reduce_only: r.get::<_, Option<i64>>(12)?.map(|v| v != 0),
-        fee_policy,
-        bound_fee_model,
-    })
-}
 
     pub fn load_orders(&self) -> Result<Vec<OrderRecord>> {
         let mut stmt = self.conn.prepare("SELECT id, session_id, symbol, qty, price, status, side, idempotency_key, filled_qty, reserved_amount, created_at_ns, updated_at_ns, reduce_only, fee_policy, bound_fee_model_json FROM orders ORDER BY id")?;
@@ -4106,6 +4106,215 @@ mod tests {
         assert_eq!(j.load_ledger().unwrap().len(), 3);
         assert_eq!(j.load_audit_events(100).unwrap().len(), 1);
         assert_eq!(j.load_lots().unwrap().len(), 1);
+        cleanup(&p);
+    }
+
+    // ---- OPT-P0-04C: bounded keyset pagination regression coverage ----
+
+    /// Seed `count` sequential legacy-policy orders (ids `1..=count`) beneath a
+    /// single account/session so the `orders.session_id` foreign key holds.
+    fn seed_paged_orders(j: &mut EventJournal, count: u64) {
+        j.record_account(&AccountRecord {
+            id: 1,
+            name: "paged".into(),
+            starting_capital: 1_000_000,
+            cash_balance: 1_000_000,
+            realized_pnl: 0,
+            cumulative_fees: 0,
+            reserved_funds: 0,
+        })
+        .unwrap();
+        j.record_session(SessionRecord {
+            id: 1,
+            name: "paged".into(),
+            account_id: Some(1),
+        })
+        .unwrap();
+        for id in 1..=count {
+            j.record_order(OrderRecord {
+                id,
+                session_id: 1,
+                symbol: format!("SYM{id}"),
+                qty: 1,
+                price: 100,
+                status: "New".into(),
+                side: Some("Buy".into()),
+                idempotency_key: None,
+                filled_qty: 0,
+                reserved_amount: 0,
+                created_at_ns: id as i64,
+                updated_at_ns: id as i64,
+                reduce_only: None,
+                fee_policy: FeePolicyVersion::LegacyShare20V1,
+                bound_fee_model: None,
+            })
+            .unwrap();
+        }
+    }
+
+    fn page_ids(page: &[OrderRecord]) -> Vec<u64> {
+        page.iter().map(|o| o.id).collect()
+    }
+
+    #[test]
+    fn keyset_pagination_pages_descending_without_gaps_or_duplicates() {
+        let p = tmpdb();
+        let mut j = EventJournal::open(&p).unwrap();
+        seed_paged_orders(&mut j, 5);
+
+        let first = j.load_orders_page(None, 2).unwrap();
+        assert_eq!(page_ids(&first), vec![5, 4], "first page is newest-first");
+
+        let second = j.load_orders_page(Some(4), 2).unwrap();
+        assert_eq!(page_ids(&second), vec![3, 2], "cursor resumes strictly below 4");
+
+        let third = j.load_orders_page(Some(2), 2).unwrap();
+        assert_eq!(page_ids(&third), vec![1]);
+
+        let exhausted = j.load_orders_page(Some(1), 2).unwrap();
+        assert!(
+            exhausted.is_empty(),
+            "a cursor past the oldest row yields no further rows"
+        );
+
+        let mut collected = page_ids(&first);
+        collected.extend(page_ids(&second));
+        collected.extend(page_ids(&third));
+        assert_eq!(
+            collected,
+            vec![5, 4, 3, 2, 1],
+            "concatenated pages form a total order with no gaps"
+        );
+        let mut unique = collected.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(
+            unique.len(),
+            collected.len(),
+            "no duplicate rows may appear across pages"
+        );
+        cleanup(&p);
+    }
+
+    #[test]
+    fn keyset_page_limit_is_clamped_and_pages_large_dataset() {
+        let p = tmpdb();
+        let mut j = EventJournal::open(&p).unwrap();
+        seed_paged_orders(&mut j, 201);
+
+        assert_eq!(
+            j.load_orders_page(None, 0).unwrap().len(),
+            1,
+            "a zero limit clamps up to a single row"
+        );
+
+        let capped = j.load_orders_page(None, usize::MAX).unwrap();
+        assert_eq!(
+            capped.len(),
+            200,
+            "an unbounded request clamps down to MAX_ORDERS_PAGE_LIMIT"
+        );
+        assert_eq!(
+            capped.first().unwrap().id,
+            201,
+            "the capped page still starts at the newest id"
+        );
+        assert_eq!(
+            capped.last().unwrap().id,
+            2,
+            "200 newest ids span 201..=2 with no overlap"
+        );
+
+        let tail = j.load_orders_page(Some(2), 200).unwrap();
+        assert_eq!(
+            page_ids(&tail),
+            vec![1],
+            "the final page holds exactly the oldest row"
+        );
+        cleanup(&p);
+    }
+
+    #[test]
+    fn keyset_invalid_cursor_and_empty_journal_are_handled() {
+        let p = tmpdb();
+        let j = EventJournal::open(&p).unwrap();
+        assert!(j.load_orders_page(None, 10).unwrap().is_empty());
+        assert!(
+            j.load_orders_page(Some(1), 10).unwrap().is_empty(),
+            "cursoring an empty journal returns an empty page, not an error"
+        );
+
+        assert!(
+            j.load_orders_page(Some(0), 10).is_err(),
+            "zero is outside the positive persistent identity domain"
+        );
+        assert!(
+            j.load_orders_page(Some(u64::MAX), 10).is_err(),
+            "a cursor above the i64 identity domain must fail closed"
+        );
+        cleanup(&p);
+    }
+
+    #[test]
+    fn keyset_pagination_is_stable_across_reopen() {
+        let p = tmpdb();
+        {
+            let mut j = EventJournal::open(&p).unwrap();
+            seed_paged_orders(&mut j, 4);
+        }
+        let j = EventJournal::open(&p).unwrap();
+        let page = j.load_orders_page(None, 3).unwrap();
+        assert_eq!(
+            page_ids(&page),
+            vec![4, 3, 2],
+            "newest-first ordering is durable across reopen"
+        );
+        let page2 = j.load_orders_page(Some(2), 3).unwrap();
+        assert_eq!(page_ids(&page2), vec![1]);
+        cleanup(&p);
+    }
+
+    #[test]
+    fn keyset_decode_fails_closed_on_tampered_fee_metadata() {
+        let p = tmpdb();
+        let mut j = EventJournal::open(&p).unwrap();
+        seed_paged_orders(&mut j, 0); // account + session only
+
+        // Relax the write-time fee CHECK to simulate a tampered/corrupt database
+        // and prove the read path refuses to surface a mis-modelled order.
+        j.conn
+            .execute_batch("PRAGMA ignore_check_constraints = ON")
+            .unwrap();
+        let relaxed: i64 = j
+            .conn
+            .query_row("PRAGMA ignore_check_constraints", [], |r| r.get(0))
+            .unwrap_or(0);
+        if relaxed != 1 {
+            // The engine will not relax the CHECK, so the corrupt state is
+            // unreachable and the invariant is already enforced at write time.
+            cleanup(&p);
+            return;
+        }
+
+        j.conn
+            .execute(
+                "INSERT INTO orders (id, session_id, symbol, qty, price, status, classification, side, idempotency_key, filled_qty, reserved_amount, created_at_ns, updated_at_ns, reduce_only, fee_policy, bound_fee_model_json) \
+                 VALUES (1, 1, 'TCS', 10, 100, 'New', 'SIMULATION_ONLY', 'Buy', NULL, 0, 0, 0, 0, 0, 2, NULL)",
+                [],
+            )
+            .unwrap();
+        j.conn
+            .execute_batch("PRAGMA ignore_check_constraints = OFF")
+            .unwrap();
+
+        assert!(
+            j.load_orders_page(None, 10).is_err(),
+            "code-2 policy without a bound model must fail closed"
+        );
+        assert!(
+            j.load_orders_page(Some(1), 10).is_err(),
+            "cursor pages must fail closed on the same tampered row"
+        );
         cleanup(&p);
     }
 }
