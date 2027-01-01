@@ -267,12 +267,69 @@ pub struct CohortFillBundle<'a> {
     pub risk: Option<&'a RiskStateRecord>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct MaintenanceReport {
+    pub busy: i32,
+    pub log_frames: i32,
+    pub checkpointed_frames: i32,
+    pub skipped: bool,
+}
+
 pub struct EventJournal {
     conn: Connection,
     _owner: OwnershipGuard,
+    write_dirty: bool,
+    last_checkpoint_at: Option<std::time::Instant>,
 }
 
 impl EventJournal {
+    pub fn idle_maintenance_pass(
+        &mut self,
+        min_interval: std::time::Duration,
+    ) -> Result<MaintenanceReport> {
+        if !self.write_dirty {
+            return Ok(MaintenanceReport {
+                busy: 0,
+                log_frames: 0,
+                checkpointed_frames: 0,
+                skipped: true,
+            });
+        }
+        let now = std::time::Instant::now();
+        if let Some(last) = self.last_checkpoint_at {
+            if now.duration_since(last) < min_interval {
+                return Ok(MaintenanceReport {
+                    busy: 0,
+                    log_frames: 0,
+                    checkpointed_frames: 0,
+                    skipped: true,
+                });
+            }
+        }
+        if !self.conn.is_autocommit() {
+            return Ok(MaintenanceReport {
+                busy: 0,
+                log_frames: 0,
+                checkpointed_frames: 0,
+                skipped: true,
+            });
+        }
+        let mut stmt = self
+            .conn
+            .prepare("PRAGMA wal_checkpoint(PASSIVE)")?;
+        let (busy, log_frames, checkpointed_frames): (i32, i32, i32) =
+            stmt.query_row([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        self.last_checkpoint_at = Some(now);
+        if busy == 0 && log_frames == checkpointed_frames {
+            self.write_dirty = false;
+        }
+        Ok(MaintenanceReport {
+            busy,
+            log_frames,
+            checkpointed_frames,
+            skipped: false,
+        })
+    }
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref().to_path_buf();
         let db_path = path.with_extension("sqlite");
@@ -318,6 +375,7 @@ impl EventJournal {
             Some(SCHEMA_VERSION) => {}
             Some(v) => return Err(JournalError::BadSchema(v)),
         }
+        let migrated = current != Some(SCHEMA_VERSION);
         if current != Some(SCHEMA_VERSION) {
             conn.pragma_update(None, "foreign_keys", "OFF")?;
             let res: Result<()> = (|| {
@@ -429,8 +487,8 @@ impl EventJournal {
                 params![SCHEMA_VERSION],
             )?;
             tx.commit()?;
-                Ok(())
-            })();
+            Ok(())
+        })();
             let restore = conn.pragma_update(None, "foreign_keys", "ON");
             res?;
             restore?;
@@ -446,7 +504,7 @@ impl EventJournal {
         if max_fill > 0 {
             CTR.fetch_max((max_fill as u64).saturating_add(1), Ordering::Relaxed);
         }
-        Ok(Self { conn, _owner: owner })
+        Ok(Self { conn, _owner: owner, write_dirty: migrated, last_checkpoint_at: None })
     }
 
     fn table_columns(conn: &Connection, table: &str) -> Result<HashSet<String>> {
@@ -774,6 +832,7 @@ impl EventJournal {
         let tx = self.conn.transaction()?;
         Self::apply_account_snapshot_tx(&tx, snap)?;
         tx.commit()?;
+        self.write_dirty = true;
         Ok(())
     }
 
@@ -838,6 +897,7 @@ impl EventJournal {
             Self::apply_risk_reservation_tx(&tx, o.id, s.reserved_funds)?;
         }
         tx.commit()?;
+        self.write_dirty = true;
         Ok(())
     }
 
@@ -906,6 +966,7 @@ impl EventJournal {
         let tx = self.conn.transaction()?;
         Self::apply_order_update_tx(&tx, u)?;
         tx.commit()?;
+        self.write_dirty = true;
         Ok(())
     }
 
@@ -919,6 +980,7 @@ impl EventJournal {
         Self::apply_account_snapshot_tx(&tx, snap)?;
         Self::apply_risk_reservation_tx(&tx, u.order_id, snap.reserved_funds)?;
         tx.commit()?;
+        self.write_dirty = true;
         Ok(())
     }
 
@@ -990,6 +1052,7 @@ impl EventJournal {
         let tx = self.conn.transaction()?;
         Self::apply_fill_tx(&tx, &fill, &ledger)?;
         tx.commit()?;
+        self.write_dirty = true;
         Ok(())
     }
 
@@ -1006,6 +1069,7 @@ impl EventJournal {
         let tx = self.conn.transaction()?;
         Self::apply_fill_txn_body(&tx, fill, ledger, upd, snap, lots_symbol, lots_for_symbol, risk)?;
         tx.commit()?;
+        self.write_dirty = true;
         Ok(())
     }
 
@@ -1194,6 +1258,7 @@ impl EventJournal {
         )?
         .execute(params![run_id_sql, seq_sql, digest, receive_ms_sql, cohort.symbol, fills_sql])?;
         tx.commit()?;
+        self.write_dirty = true;
         Ok(true)
     }
 
@@ -1201,6 +1266,7 @@ impl EventJournal {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         Self::apply_risk_state_tx(&tx, s)?;
         tx.commit()?;
+        self.write_dirty = true;
         Ok(())
     }
 
@@ -1293,6 +1359,7 @@ impl EventJournal {
             return Err(JournalError::Constraint("unlock authorization expired".into()));
         }
         tx.commit()?;
+        self.write_dirty = true;
         Ok(())
     }
 
@@ -1739,6 +1806,7 @@ pub mod test_barrier {
             }
         }
         tx.commit()?;
+        journal.write_dirty = true;
         // Optional post-commit barrier: the transaction is already durable, so
         // the parent can terminate this process before derived state is
         // synchronized and verify exactly-once recovery from the journal.
