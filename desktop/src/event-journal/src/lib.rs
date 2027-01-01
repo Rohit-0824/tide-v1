@@ -934,15 +934,37 @@ impl EventJournal {
         if exists > 0 {
             return Err(JournalError::Duplicate(fill.id.0));
         }
-        let policy: i64 = tx.query_row(
-            "SELECT fee_policy FROM orders WHERE id=?1", params![sql_id(fill.order_id)?],
-            |row| row.get(0),
+        let (policy, bound_json): (i64, Option<String>) = tx.query_row(
+            "SELECT fee_policy, bound_fee_model_json FROM orders WHERE id=?1", params![sql_id(fill.order_id)?],
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-        if let Some(components) = fill.fee_components.clone() {
+        let bound_model: Option<BoundFeeModel> = match bound_json {
+            Some(json) => Some(BoundFeeModel::from_bounded_json(&json).ok_or_else(|| {
+                JournalError::Constraint("invalid bound fee model".into())
+            })?),
+            None => None,
+        };
+        if let Some(components) = fill.fee_components {
             let total = components.total().map(|fee| fee.0);
             if total.is_none() || total != fill.fee_amount || total != ledger.fee_amount {
                 return Err(JournalError::Constraint("fill fee components do not reconcile".into()));
             }
+            if let Some(model) = &bound_model {
+                if components.rule_components.is_empty() {
+                    return Err(JournalError::Constraint("missing provenance".into()));
+                }
+                for c in &components.rule_components {
+                    if !model.rules.iter().any(|r| r.rule_id == c.rule_id && r.charge_type == c.charge_type) {
+                        return Err(JournalError::Constraint("mismatched rule_id".into()));
+                    }
+                }
+            }
+        } else if policy != 0 {
+            return Err(JournalError::Constraint("versioned fill is missing fee components".into()));
+        }
+        if bound_model.is_some() && fill.fee_components.is_none() {
+            return Err(JournalError::Constraint("missing provenance".into()));
+        }
         } else if policy != 0 {
             return Err(JournalError::Constraint("versioned fill is missing fee components".into()));
         }
