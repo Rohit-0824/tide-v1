@@ -19,13 +19,15 @@ import hashlib
 import json
 import os
 import re
-from dataclasses import asdict, dataclass
+from collections.abc import Iterator
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 SIMULATION_ONLY = True
 PROVIDERS_OFF = True
 _CORRUPT_JSONL_SOURCE = "corrupt-jsonl"
+_MALFORMED_RECORD_ID = re.compile(r"malformed-line-[1-9][0-9]*(?:-[1-9][0-9]*)*")
 
 _INJECTION_PATTERNS = (
     re.compile(r"ignore\s+(all\s+)?previous\s+instructions", re.IGNORECASE),
@@ -89,6 +91,7 @@ class BiTemporalNewsStore:
 
     def __init__(self) -> None:
         self._records: dict[str, BiTemporalRecord] = {}
+        self._jsonl_quarantine: list[BiTemporalRecord] = []
         self._sha_to_group: dict[str, str] = {}
         self._entity_terms: dict[str, set[str]] = {}
 
@@ -196,9 +199,8 @@ class BiTemporalNewsStore:
         """
         cutoff = _parse_utc(as_of_utc)
         target_ent = entity.strip().upper() if entity else None
-        eligible = [
-            rec for rec in self._records.values() if _parse_utc(rec.observed_at_utc) <= cutoff
-        ]
+        records = self._all_records() if include_quarantined else self._records.values()
+        eligible = [rec for rec in records if _parse_utc(rec.observed_at_utc) <= cutoff]
         superseded_ids: set[str] = set()
         superseded_groups: set[str] = set()
         if resolve_corrections:
@@ -237,7 +239,7 @@ class BiTemporalNewsStore:
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp = target.with_suffix(target.suffix + ".tmp")
         lines: list[str] = []
-        for rec in self._records.values():
+        for rec in self._all_records():
             payload = asdict(rec)
             payload["entities"] = list(rec.entities)
             lines.append(json.dumps(payload, sort_keys=True, ensure_ascii=False))
@@ -247,12 +249,25 @@ class BiTemporalNewsStore:
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, target)
-        return len(self._records)
+        return len(lines)
+
+    def _all_records(self) -> Iterator[BiTemporalRecord]:
+        yield from self._records.values()
+        if self._jsonl_quarantine:
+            # Malformed-line IDs are for auditing only. Allocate their display
+            # IDs after known filing IDs so markers never claim a filing ID.
+            used_ids = set(self._records)
+            for marker in self._jsonl_quarantine:
+                record_id = marker.record_id
+                collision = 0
+                while record_id in used_ids:
+                    collision += 1
+                    record_id = f"{marker.record_id}-{collision}"
+                used_ids.add(record_id)
+                yield marker if record_id == marker.record_id else replace(marker, record_id=record_id)
 
     def _append_quarantined_jsonl(self, record_id: str, digest: str, reason: str) -> None:
-        if record_id in self._records:
-            raise ValueError("duplicate record_id")
-        self._records[record_id] = BiTemporalRecord(
+        marker = BiTemporalRecord(
             record_id=record_id,
             source=_CORRUPT_JSONL_SOURCE,
             published_at_utc="1970-01-01T00:00:00Z",
@@ -264,6 +279,7 @@ class BiTemporalNewsStore:
             quarantined=True,
             quarantine_reason=reason,
         )
+        self._jsonl_quarantine.append(marker)
 
     @classmethod
     def load_jsonl(cls, path: Path) -> BiTemporalNewsStore:
@@ -287,7 +303,7 @@ class BiTemporalNewsStore:
                     digest = str(obj["content_sha256"])
                     reason = str(obj["quarantine_reason"])
                     if not (
-                        record_id
+                        _MALFORMED_RECORD_ID.fullmatch(record_id)
                         and re.fullmatch(r"[0-9a-f]{64}", digest)
                         and reason.startswith("MALFORMED_JSONL:")
                     ):
@@ -312,12 +328,9 @@ class BiTemporalNewsStore:
                 )
             except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
                 digest = compute_content_sha256(stripped)
-                record_id = f"malformed-line-{idx}"
-                collision = 0
-                while record_id in store._records:
-                    collision += 1
-                    record_id = f"malformed-line-{idx}-{collision}"
-                store._append_quarantined_jsonl(record_id, digest, f"MALFORMED_JSONL:{exc}")
+                store._append_quarantined_jsonl(
+                    f"malformed-line-{idx}", digest, f"MALFORMED_JSONL:{exc}",
+                )
         return store
 
     def export_grounded_facts(
@@ -330,7 +343,7 @@ class BiTemporalNewsStore:
         cutoff = _parse_utc(as_of_utc)
         visible = self.query_as_of(as_of_utc, entity=entity, include_quarantined=False)
         all_eligible = [
-            r for r in self._records.values() if _parse_utc(r.observed_at_utc) <= cutoff
+            r for r in self._all_records() if _parse_utc(r.observed_at_utc) <= cutoff
         ]
         if entity:
             target = entity.strip().upper()

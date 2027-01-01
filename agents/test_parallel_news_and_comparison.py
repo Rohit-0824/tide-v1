@@ -217,6 +217,55 @@ class TestBiTemporalNewsEdgeCases(unittest.TestCase):
                 )
                 loaded.save_jsonl(path)
 
+    def test_jsonl_quarantine_cannot_claim_a_valid_record_id(self) -> None:
+        fields = {
+            "source": "exchange",
+            "published_at_utc": "2026-04-01T09:00:00Z",
+            "observed_at_utc": "2026-04-01T09:01:00Z",
+            "entities": ["SYNTH"],
+            "text": "Valid filing.",
+        }
+        cutoff = "2026-04-01T10:00:00Z"
+        stored_marker = {
+            "source": "corrupt-jsonl",
+            "content_sha256": "a" * 64,
+            "quarantine_reason": "MALFORMED_JSONL:synthetic marker",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "lineage.jsonl"
+            for record_id, first_line in (
+                ("malformed-line-1", "{broken"),
+                (
+                    "legacy-filing-id",
+                    json.dumps({**stored_marker, "record_id": "legacy-filing-id"}),
+                ),
+                (
+                    "malformed-line-1",
+                    json.dumps({**stored_marker, "record_id": "malformed-line-1"}),
+                ),
+            ):
+                with self.subTest(record_id=record_id, first_line=first_line):
+                    valid_line = json.dumps({**fields, "record_id": record_id})
+                    path.write_text(f"{first_line}\n{valid_line}\n", encoding="utf-8")
+                    store = news_intel.BiTemporalNewsStore.load_jsonl(path)
+                    for _ in range(2):
+                        visible = store.query_as_of(cutoff)
+                        self.assertEqual([r.record_id for r in visible], [record_id])
+                        audited = store.query_as_of(cutoff, include_quarantined=True)
+                        self.assertEqual(len({r.record_id for r in audited}), 2)
+                        self.assertEqual(sum(r.quarantined for r in audited), 1)
+                        store.save_jsonl(path)
+                        store = news_intel.BiTemporalNewsStore.load_jsonl(path)
+
+            path.write_text("{broken\n", encoding="utf-8")
+            store = news_intel.BiTemporalNewsStore.load_jsonl(path)
+            original = store.ingest(record_id="malformed-line-1", **fields)
+            self.assertEqual(store.query_as_of(cutoff), [original])
+            self.assertEqual(
+                len({r.record_id for r in store.query_as_of(cutoff, include_quarantined=True)}),
+                2,
+            )
+
     def test_injection_and_contradiction_quarantine_and_grounded_fact_cap(self) -> None:
         store = news_intel.BiTemporalNewsStore()
         payloads = [
