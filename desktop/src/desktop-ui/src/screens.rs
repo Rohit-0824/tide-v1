@@ -940,6 +940,8 @@ pub fn render_orders(
         // long order histories stay bounded per frame.
         let gap = ui.spacing().item_spacing.x;
         let table_width = fixed_table_width(&ORDERS_COLUMN_WIDTHS, gap);
+        // Leave room below the scroll viewport for order details and positions.
+        let table_max_height = (ui.available_height() - 180.0).max(ORDERS_ROW_HEIGHT * 3.0);
         egui::ScrollArea::horizontal()
             .id_salt("orders_table_horizontal")
             .show(ui, |ui| {
@@ -974,6 +976,7 @@ pub fn render_orders(
                 );
                 egui::ScrollArea::vertical()
                     .id_salt("orders_table_vertical")
+                    .max_height(table_max_height)
                     .show_rows(
                         ui,
                         ORDERS_ROW_HEIGHT,
