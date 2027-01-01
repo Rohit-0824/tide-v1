@@ -1,5 +1,5 @@
 name: tide-package
-# Hardened manual Windows GNU release candidate packaging for Tide V5.
+# Hardened manual Windows GNU release candidate packaging for Tide V6.
 # Free-tier bounded: manual dispatch only, 30 min timeout, 1-day retention.
 # Produces an UNSIGNED_CANDIDATE pending owner Authenticode signing & native acceptance.
 on:
@@ -25,7 +25,9 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Validate version input
         shell: pwsh
@@ -63,7 +65,7 @@ jobs:
           cargo --version
 
       - name: Cargo registry cache (bounded, no target dir)
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.cargo/registry
@@ -80,20 +82,66 @@ jobs:
           cargo build --release --locked --manifest-path desktop/Cargo.toml --target x86_64-pc-windows-gnu -j 2 -p hft-app --bin hft-app -p desktop-ui --bin desktop-ui 2>&1 | Tee-Object -FilePath release-build.log
           exit $LASTEXITCODE
 
-      - name: Run release perf_bench (1,000 synthetic snapshots)
+      - name: Verify and run release perf_bench (1,000 samples per workload)
         shell: pwsh
         env:
           CARGO_TERM_COLOR: never
           CARGO_INCREMENTAL: '0'
         run: |
+          cargo test --release --locked --manifest-path desktop/Cargo.toml --target x86_64-pc-windows-gnu -j 2 -p hft-app --example perf_bench
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $raw = & cargo run --release --locked --manifest-path desktop/Cargo.toml --target x86_64-pc-windows-gnu -j 2 -p hft-app --example perf_bench
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $jsonText = ($raw -join "`n").Trim()
           [IO.File]::WriteAllText((Join-Path $PWD 'perf-bench.json'), $jsonText + "`n", [Text.UTF8Encoding]::new($false))
           Write-Output $jsonText
-          $perf = $jsonText | ConvertFrom-Json
-          if ($perf.samples -ne 1000 -or $perf.live_trading_enabled -ne $false) {
+          if ($null -eq $raw -or @($raw).Count -ne 1) {
+            throw 'perf_bench must emit one JSON object on a single stdout line.'
+          }
+          $perf = $jsonText | ConvertFrom-Json -AsHashtable -ErrorAction Stop
+          if ($perf.benchmark -cne 'control_service_w1_w8_synthetic' -or
+              $perf.mode -cne 'SIMULATION_ONLY' -or
+              $perf.samples -isnot [long] -or $perf.samples -ne 1000 -or
+              $perf.p99_target_us -isnot [long] -or $perf.p99_target_us -ne 10000 -or
+              $perf.live_trading_enabled -isnot [bool] -or $perf.live_trading_enabled) {
             throw 'perf_bench invariant failed.'
+          }
+          $expectedWorkloads = @(
+            'W1_MARKET_DATA_INGESTION', 'W2_ORDER_PROCESSING', 'W2A_ORDER_PROCESSING_CPU', 'W3_RISK_CHECK',
+            'W4_VALUATION_MTM_READ', 'W5_READ_AUDIT_PATH', 'W6_SERVICE_LIFECYCLE',
+            'W7_TIER0_AI_EXPLANATION'
+          )
+          if (($perf.workloads.workload -join ',') -cne ($expectedWorkloads -join ',')) {
+            throw 'perf_bench workload identity or count is invalid.'
+          }
+          foreach ($workload in $perf.workloads) {
+            $ordered = @($workload.p50_us, $workload.p95_us, $workload.p99_us, $workload.max_us)
+            if ($workload.samples -isnot [long] -or $workload.samples -ne $perf.samples -or
+                @($ordered | Where-Object { $_ -isnot [long] -or $_ -lt 0 }).Count -ne 0 -or
+                $workload.p50_us -gt $workload.p95_us -or
+                $workload.p95_us -gt $workload.p99_us -or
+                $workload.p99_us -gt $workload.max_us -or
+                $workload.meets_10ms_p99_target -isnot [bool] -or
+                $workload.meets_10ms_p99_target -ne ($workload.p99_us -le $perf.p99_target_us)) {
+              throw "Invalid benchmark latency receipt for $($workload.workload)."
+            }
+          }
+          $slowest = ($perf.workloads.p99_us | Measure-Object -Maximum).Maximum
+          if ($perf.worst_workload_p99_us -isnot [long] -or $perf.worst_workload_p99_us -ne $slowest -or
+              $perf.meets_10ms_p99_target_all_workloads -isnot [bool] -or
+              $perf.meets_10ms_p99_target_all_workloads -ne ($slowest -le $perf.p99_target_us)) {
+            throw 'perf_bench aggregate latency receipt is inconsistent.'
+          }
+          if ($perf.memory.workload -cne 'W8_RSS_MEMORY_BASELINE' -or
+              $perf.memory.elapsed_since_start_us -isnot [long] -or
+              $perf.memory.elapsed_since_start_us -le 0 -or $perf.memory.rss_gate_target_mb -isnot [long] -or $perf.memory.rss_gate_target_mb -ne 400 -or
+              $perf.memory.rss_status -cne 'UNAVAILABLE' -or
+              !$perf.memory.Contains('peak_rss_bytes') -or $null -ne $perf.memory.peak_rss_bytes -or
+              !$perf.memory.Contains('meets_rss_gate_target') -or $null -ne $perf.memory.meets_rss_gate_target) {
+            throw 'perf_bench W8 RSS status or elapsed time is inconsistent.'
+          }
+          if (!$perf.meets_10ms_p99_target_all_workloads) {
+            Write-Warning "Synthetic p99 target missed (worst workload: $slowest microseconds)."
           }
 
       - name: Inspect DLL dependencies, startup checks, and assemble package
@@ -221,12 +269,12 @@ jobs:
 
           $perfRaw = Get-Content -LiteralPath 'perf-bench.json' -Raw
           $testLogLines = @(
-            "Tide V5 Unsigned Release Candidate Test Log",
+            "Tide V6 Unsigned Release Candidate Test Log",
             "Version: $ver",
             "Classification: SIMULATION_ONLY",
             "Signing: UNSIGNED_PENDING_OWNER_AUTHENTICODE",
             "Git SHA: $($env:GIT_SHA)",
-            "Reference T12 9-crate CI: run 51026551289 (390/390 passed, 0 target-resolved RustSec findings)",
+            "CI baseline: cloud-verified p99<=10ms target, RSS<=400 MB gate",
             "PE header check: PASS (desktop-ui.exe=$($guiBytes.Length) bytes, hft-app.exe=$($cliBytes.Length) bytes)",
             "test-barrier marker absent: PASS",
             "hft-app --help exit: $helpExit",
@@ -346,7 +394,7 @@ jobs:
 
       - name: Upload bounded packaging receipts and checksums
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: tide-package-receipts-${{ github.run_id }}
           path: |
@@ -363,7 +411,7 @@ jobs:
 
       - name: Upload unsigned Windows candidate zip
         if: success()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: tide-unsigned-candidate-${{ github.run_id }}
           path: Tide-${{ inputs.version }}-windows-x86_64-gnu.zip

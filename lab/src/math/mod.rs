@@ -17,6 +17,7 @@ pub mod distribution;
 pub mod drawdown;
 pub mod moments;
 pub mod overfitting;
+pub mod purged_cv;
 pub mod returns;
 pub mod rolling;
 
@@ -32,6 +33,11 @@ pub use drawdown::{
 };
 pub use moments::{raw_kurtosis, sharpe_ratio, skewness};
 pub use overfitting::{dsr, min_btl, min_trl, pbo, psr, EULER_MASCHERONI};
+pub use purged_cv::{
+    build_purged_fold, cpcv_combination_count, cpcv_fold_stats, cpcv_path_count, fold_range_summary,
+    folds_partition_intervals, generate_combinations, iter_cpcv, partition_groups, purged_k_fold,
+    CpcvFoldStats, FoldRangeSummary, ObservationInterval, PartitionFold,
+};
 pub use returns::{
     arithmetic_returns, arithmetic_returns_paise, compounded_return, cumulative_log_return,
     log_returns, log_returns_paise,

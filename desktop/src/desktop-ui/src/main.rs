@@ -7,23 +7,26 @@ use desktop_ui::{
 };
 use desktop_ui::evaluation::{EvaluationHandle, EvaluationResult, EvaluationStatus};
 use desktop_ui::screens::{
-    render_advanced_mode, render_audit_records_filtered, render_connections,
+    render_advanced_mode, render_ai_explanation, render_audit_records_filtered, render_connections,
     render_emergency_recovery, render_experiment_registry_cached, render_financial_news,
     render_first_time_setup_interactive, render_home, render_live_trading_authorization,
-    render_market_depth, render_orders, render_returns, render_safety, render_settings_controls,
-    render_strategy, render_view_matrix, ExperimentRegistryCache, FinancialNewsCache, OrderFilter,
-    SetupChecklistState, StrategyAction, StrategyForm, UiSettingsState,
+    render_market_depth, render_orders, render_qualification, render_returns, render_safety,
+    render_settings_controls, render_strategy, render_view_matrix, ExperimentRegistryCache,
+    FinancialNewsCache, OrderFilter, SetupChecklistState, StrategyAction, StrategyForm,
+    UiSettingsState,
 };
 use eframe::egui;
 use hft_app::{AppConfig, ControlEventKind};
 use hft_app::auth::Passphrase;
 use zeroize::{Zeroize, Zeroizing};
+mod ai_explanation;
 mod replay_panel;
+use ai_explanation::AiExplanationState;
 use replay_panel::ReplayPanel;
 
-fn clear_password_undo(response: &egui::Response) {
-    // Masking prevents display and clipboard copying, but TextEdit also keeps
-    // an undo history of the underlying buffer unless it is explicitly cleared.
+fn clear_private_text_undo(response: &egui::Response) {
+    // TextEdit keeps a separate undo history even after its backing buffer
+    // is cleared. Private form text must not return after re-authentication.
     if let Some(mut state) = egui::TextEdit::load_state(&response.ctx, response.id) {
         state.clear_undoer();
         egui::TextEdit::store_state(&response.ctx, response.id, state);
@@ -37,8 +40,10 @@ enum View {
     LiveTradingAuthorization,
     EmergencyRecovery,
     AdvancedMode,
+    Qualification,
     MarketDepth,
     AuditRecords,
+    AiExplanation,
     FinancialNews,
     ViewMatrix,
 }
@@ -135,6 +140,9 @@ struct DemoApp {
     experiment_cache: ExperimentRegistryCache,
     news_path: String,
     news_cache: FinancialNewsCache,
+    ai: AiExplanationState,
+    qualification: Option<hft_app::QualificationStatusView>,
+    qualification_requested: bool,
     emergency_awaiting: Option<(u64, Instant)>,
     /// Correlation sentinel for the explicit offline-feed-demo action,
     /// mirroring the other sentinels: a reply is stored only when its id
@@ -288,6 +296,19 @@ impl DemoApp {
                         self.error = None;
                     }
                 }
+            }
+            BridgeReply::AiExplanation { id, explanation } => {
+                self.ai.complete(id, Ok(explanation));
+            }
+            BridgeReply::AiExplanationFailed { id } => {
+                self.ai.complete(
+                    id,
+                    Err("Explanation unavailable. Check the topic and facts, then retry."),
+                );
+            }
+            BridgeReply::QualificationStatus { id: _, view } => {
+                self.qualification = Some(view);
+                self.qualification_requested = false;
             }
             BridgeReply::OfflineFeedDemo { id, result } => {
                 // Explicit user action result; store for display only when
@@ -469,6 +490,7 @@ impl DemoApp {
         for reply in replies {
             self.apply_reply(reply);
         }
+        self.ai.expire(Instant::now(), COMMAND_AWAIT_TIMEOUT);
         // Strategy evaluation replies (separate worker; no trading authority).
         for reply in self.evaluation.poll() {
             if self.evaluation_id == Some(reply.id) {
@@ -686,6 +708,7 @@ impl DemoApp {
         self.audit_order_filter.clear();
         self.experiment_cache = ExperimentRegistryCache::default();
         self.news_cache = FinancialNewsCache::default();
+        self.ai.clear();
         self.awaiting_offline_feed_demo = None;
         self.unlock_awaiting = None;
         self.ro_awaiting = None;
@@ -744,7 +767,7 @@ impl DemoApp {
                         .password(true)
                         .char_limit(hft_app::auth::MAX_PASSWORD_BYTES),
                 );
-                clear_password_undo(&field);
+                clear_private_text_undo(&field);
                 if !self.owner_enrolled {
                     ui.label("Confirm passphrase");
                     let field = ui.add_sized(
@@ -753,7 +776,7 @@ impl DemoApp {
                             .password(true)
                             .char_limit(hft_app::auth::MAX_PASSWORD_BYTES),
                     );
-                    clear_password_undo(&field);
+                    clear_private_text_undo(&field);
                     ui.label("Use a unique passphrase between 15 and 1024 bytes.");
                 }
                 let ready = self.auth_pending.is_none()
@@ -852,6 +875,9 @@ impl DemoApp {
             experiment_cache: ExperimentRegistryCache::default(),
             news_path: format!("{}\\news\\records.jsonl", data_dir),
             news_cache: FinancialNewsCache::default(),
+            ai: AiExplanationState::default(),
+            qualification: None,
+            qualification_requested: false,
             emergency_awaiting: None,
             awaiting_offline_feed_demo: None,
             unlock_awaiting: None,
@@ -1009,7 +1035,7 @@ impl eframe::App for DemoApp {
                             let field = ui.add(egui::TextEdit::singleline(&mut *self.unlock_password)
                                 .password(true)
                                 .char_limit(hft_app::auth::MAX_PASSWORD_BYTES));
-                            clear_password_undo(&field);
+                            clear_private_text_undo(&field);
                             let can_request = self.unlock_authorized
                                 && !self.unlock_password.is_empty()
                                 && self.unlock_password.len() <= hft_app::auth::MAX_PASSWORD_BYTES
@@ -1037,6 +1063,13 @@ impl eframe::App for DemoApp {
                         }
                     }
                     View::AdvancedMode => render_advanced_mode(ui, tokens, risk, &snapshot, market, self.history.as_ref(), self.activity.len()),
+                    View::Qualification => {
+                        if self.qualification.is_none() && !self.qualification_requested {
+                            self.qualification_requested = true;
+                            self.bridge.send_request(BridgeRequest::ReadQualificationStatus);
+                        }
+                        render_qualification(ui, tokens, self.qualification.as_ref())
+                    }
                     View::Primary(i) => match *i {
                         0 => {
                             run_offline_demo = render_home(
@@ -1324,6 +1357,47 @@ impl eframe::App for DemoApp {
                             self.news_cache.refresh(&self.news_path, news_cap);
                         }
                     }
+                    View::AiExplanation => {
+                        ui.heading(egui::RichText::new("AI Explanation (read-only, SIMULATION_ONLY, PROVIDERS_OFF)").color(tokens.on_surface));
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new("Enter a topic and optional facts (JSON) to request a deterministic explanation. Output never authorizes live trading and never mutates OMS or risk state.").color(tokens.on_surface_variant));
+                        ui.add_space(8.0);
+                        ui.label("Topic:");
+                        let topic = ui.add(egui::TextEdit::singleline(&mut self.ai.topic)
+                            .char_limit(hft_app::ai_provider::MAX_TOPIC_BYTES));
+                        clear_private_text_undo(&topic);
+                        ui.add_space(6.0);
+                        ui.label("Facts (JSON object, optional):");
+                        let facts = ui.add(egui::TextEdit::multiline(&mut self.ai.facts_json)
+                            .char_limit(hft_app::ai_provider::MAX_EXPLANATION_BYTES));
+                        clear_private_text_undo(&facts);
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(!self.ai.is_pending(), egui::Button::new("Explain"))
+                                .clicked()
+                            {
+                                if let Some(id) = self.bridge.send_request(BridgeRequest::Explain {
+                                    topic: self.ai.topic.clone(),
+                                    facts_json: self.ai.facts_json.clone(),
+                                }) {
+                                    self.ai.begin(id, Instant::now());
+                                } else {
+                                    self.ai.error = Some("Service busy. Retry.");
+                                }
+                            }
+                            if ui.button("Clear").clicked() {
+                                self.ai.clear();
+                            }
+                        });
+                        if self.ai.is_pending() {
+                            ui.label("Waiting for the offline explanation.");
+                        }
+                        if let Some(error) = self.ai.error {
+                            ui.label(egui::RichText::new(error).color(tokens.error));
+                        }
+                        render_ai_explanation(ui, tokens, self.ai.explanation.as_ref());
+                    }
                     View::ViewMatrix => render_view_matrix(ui, tokens),
                 }
                 if run_offline_demo && self.awaiting_offline_feed_demo.is_none() {
@@ -1339,8 +1413,45 @@ impl eframe::App for DemoApp {
                 if emergency_requested {
                     status_indicator(ui, tokens, StatusKind::Error, "Emergency stop requested");
                 }
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
+                        ui.add_space(8.0);
+                        ui.label("Snapshot-grounded presets (read-only):");
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button("Account equity").clicked() {
+                                if let Some(snap) = &self.snapshot {
+                                    self.ai.topic = "What is my current account equity?".into();
+                                    self.ai.facts_json = format!(
+                                        r#"{{"account_equity_paise": {}, "available_funds_paise": {}, "cash_balance_paise": {}}}"#,
+                                        snap.account_equity.map_or(0, |m| m.0),
+                                        snap.available_funds.map_or(0, |m| m.0),
+                                        snap.cash_balance.map_or(0, |m| m.0)
+                                    );
+                                }
+                            }
+                            if ui.button("Risk status").clicked() {
+                                if let Some(risk) = &self.risk {
+                                    self.ai.topic = "What is my current risk status?".into();
+                                    self.ai.facts_json = format!(
+                                        r#"{{"risk_status": "{}", "max_daily_loss_paise": {}, "max_position_exposure_paise": {}, "available_funds_paise": {}}}"#,
+                                        risk.risk_status,
+                                        risk.max_daily_loss.0,
+                                        risk.max_position_exposure.0,
+                                        risk.available_funds.map_or(0, |f| f.0)
+                                    );
+                                }
+                            }
+                            if ui.button("Daily PnL").clicked() {
+                                if let Some(snap) = &self.snapshot {
+                                    self.ai.topic = "What is my daily PnL?".into();
+                                    self.ai.facts_json = format!(
+                                        r#"{{"daily_pnl_paise": {}, "realized_pnl_paise": {}}}"#,
+                                        snap.net_pnl.map_or(0, |f| f.0),
+                                        snap.realized_pnl.map_or(0, |f| f.0)
+                                    );
+                                }
+                            }
+                        });
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
                     if ui.button("First-Time Setup").clicked() {
                         self.view = View::FirstTimeSetup;
                     }
@@ -1353,6 +1464,9 @@ impl eframe::App for DemoApp {
                     if ui.button("Advanced Mode").clicked() {
                         self.view = View::AdvancedMode;
                     }
+                    if ui.button("Qualification").clicked() {
+                        self.view = View::Qualification;
+                    }
                     if ui.button("Trading Desk").clicked() {
                         self.view = View::Primary(0);
                     }
@@ -1364,6 +1478,9 @@ impl eframe::App for DemoApp {
                     }
                     if ui.button("Financial News").clicked() {
                         self.view = View::FinancialNews;
+                    }
+                    if ui.button("AI Explanation").clicked() {
+                        self.view = View::AiExplanation;
                     }
                     if ui.button("View Matrix").clicked() {
                         self.view = View::ViewMatrix;
@@ -1533,10 +1650,16 @@ fn export_audit_csv(
         return "Audit export unavailable: choose a destination file.".to_string();
     }
     let path = std::path::Path::new(path);
-    if path.exists() && !overwrite {
+    // Reject UNC and device paths (CON, NUL, COM1, LPT1, etc.).
+    let path_str = path.to_string_lossy();
+    if path_str.starts_with("\\\\")
+        || matches!(
+            path.file_name().and_then(|n| n.to_str()),
+            Some("CON" | "NUL" | "CONIN$" | "CONOUT$" | "COM1" | "COM2" | "LPT1" | "LPT2")
+        )
+    {
         return format!(
-            "Audit export refused: {} already exists. Enable overwrite or choose another file.",
-            path.display()
+            "Audit export refused: path '{path_str}' is a reserved device or UNC path."
         );
     }
     let mut out = String::new();
@@ -1552,12 +1675,36 @@ fn export_audit_csv(
             csv_field(&ev.classification),
         ));
     }
-    match std::fs::write(path, &out) {
-        Ok(()) => format!(
-            "Exported {count} of {} redacted audit records to {}.",
-            audit.audit_events.len(),
-            path.display()
-        ),
+    let result = if overwrite {
+        std::fs::write(path, &out)
+    } else {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+        {
+            Ok(mut file) => std::io::Write::write_all(&mut file, out.as_bytes()),
+            Err(e) => {
+                return format!(
+                    "Audit export refused: {} already exists. Enable overwrite or choose another file.",
+                    path.display()
+                );
+            }
+        }
+    };
+    match result {
+        Ok(()) => {
+            // Read-back verification: confirm the file was written correctly.
+            match std::fs::read_to_string(path) {
+                Ok(written) if written == out => format!(
+                    "Exported {count} of {} redacted audit records to {}.",
+                    audit.audit_events.len(),
+                    path.display()
+                ),
+                Ok(_) => "Audit export failed: read-back verification mismatch.".to_string(),
+                Err(e) => format!("Audit export failed: read-back verification error: {e}"),
+            }
+        }
         Err(e) => format!("Audit export failed: {e}"),
     }
 }

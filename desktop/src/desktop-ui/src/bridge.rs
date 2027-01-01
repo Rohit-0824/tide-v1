@@ -28,7 +28,9 @@ use hft_app::authenticated_control::{
     spawn_operator_service, OperatorHandle, OperatorReply, OperatorRequest,
 };
 use hft_app::{AppConfig, ControlCommand, ControlEvent, ControlResponse, EVENT_CHANNEL_CAPACITY};
+use hft_app::ai_provider::{GroundedContext, GroundedValue, MAX_EXPLANATION_BYTES, MAX_TOPIC_BYTES, ProviderUnavailable};
 use session_lock::{SessionLockMonitor, SessionSnapshot, SessionState};
+use std::collections::BTreeMap;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError};
 use std::thread;
 use std::time::Duration;
@@ -75,6 +77,7 @@ pub enum BridgeRequest {
     ReadActivityAndAuditEvents {
         limit: usize,
     },
+    ReadQualificationStatus,
     EngageEmergencyLock,
     UnlockEmergency {
         password: Passphrase,
@@ -88,6 +91,10 @@ pub enum BridgeRequest {
     },
     RunOfflineFeedDemo,
     Replay(hft_app::ReplayCommand),
+    Explain {
+        topic: String,
+        facts_json: String,
+    },
 }
 
 /// Replies produced by the worker thread and consumed nonblocking by the
@@ -173,6 +180,17 @@ pub enum BridgeReply {
     Error {
         id: u64,
         message: String,
+    },
+    AiExplanation {
+        id: u64,
+        explanation: hft_app::ai_provider::Explanation,
+    },
+    AiExplanationFailed {
+        id: u64,
+    },
+    QualificationStatus {
+        id: u64,
+        view: hft_app::QualificationStatusView,
     },
 }
 
@@ -394,6 +412,7 @@ fn call(
     outgoing: OutgoingRequest,
 ) -> BridgeReply {
     let id = outgoing.id;
+    let is_explanation = matches!(&outgoing.request, BridgeRequest::Explain { .. });
     let request = match outgoing.request {
         BridgeRequest::EnrollOwner {
             password,
@@ -423,9 +442,12 @@ fn call(
             },
             None => return BridgeReply::AuthExpired { id },
         },
-        other => OperatorRequest::Command {
-            capability: capability.clone(),
-            command: request_to_command(other),
+        other => match request_to_command(other) {
+            Ok(command) => OperatorRequest::Command {
+                capability: capability.clone(),
+                command,
+            },
+            Err(_) => return BridgeReply::AiExplanationFailed { id },
         },
     };
     let credential_check = matches!(
@@ -433,7 +455,7 @@ fn call(
         OperatorRequest::Login(_) | OperatorRequest::Enroll { .. } | OperatorRequest::Unlock { .. }
     );
     let enrolling = matches!(&request, OperatorRequest::Enroll { .. });
-    match handle.call_at(outgoing.session, request) {
+    let reply = match handle.call_at(outgoing.session, request) {
         Ok(OperatorReply::Enrolled) => BridgeReply::OwnerEnrolled { id },
         Ok(OperatorReply::SignedIn(cap)) => {
             *capability = Some(cap);
@@ -470,14 +492,23 @@ fn call(
             id,
             message: "Unexpected operator response".into(),
         },
+    };
+    // Explain failures stay in the AI view and obey its request ID. A session
+    // expiry still reaches the authentication path and clears private views.
+    match reply {
+        BridgeReply::Error { id, .. } if is_explanation => BridgeReply::AiExplanationFailed { id },
+        reply => reply,
     }
 }
 
-fn request_to_command(request: BridgeRequest) -> ControlCommand {
-    match request {
+fn request_to_command(
+    request: BridgeRequest,
+) -> Result<ControlCommand, ProviderUnavailable> {
+    let command = match request {
         BridgeRequest::ReadGenerationSnapshot => ControlCommand::ReadGenerationSnapshot,
         BridgeRequest::ReadAccountSnapshot => ControlCommand::ReadAccountSnapshot,
         BridgeRequest::ReadRiskState => ControlCommand::ReadRiskState,
+        BridgeRequest::ReadQualificationStatus => ControlCommand::ReadQualificationStatus,
         BridgeRequest::StartSimulation => ControlCommand::StartSimulation,
         BridgeRequest::PauseSimulation => ControlCommand::PauseSimulation,
         BridgeRequest::ResumeSimulation => ControlCommand::ResumeSimulation,
@@ -512,12 +543,111 @@ fn request_to_command(request: BridgeRequest) -> ControlCommand {
         },
         BridgeRequest::RunOfflineFeedDemo => ControlCommand::RunOfflineFeedDemo,
         BridgeRequest::Replay(command) => ControlCommand::Replay(command),
+        BridgeRequest::Explain { topic, facts_json } => {
+            return parse_grounded_context(&topic, &facts_json)
+                .map(|context| ControlCommand::Explain { context });
+        }
+    };
+    Ok(command)
+}
+
+/// Parse a `GroundedContext` from a topic string and JSON facts object.
+/// Enforces byte-length limits before parsing and fails closed on invalid
+/// JSON, non-object roots, or unsupported values. Blank facts_json yields
+/// empty facts (not an error).
+fn parse_grounded_context(topic: &str, facts_json: &str) -> Result<GroundedContext, ProviderUnavailable> {
+    if topic.len() > MAX_TOPIC_BYTES {
+        return Err(ProviderUnavailable::SchemaViolation(format!(
+            "topic byte size {} exceeds max {}",
+            topic.len(),
+            MAX_TOPIC_BYTES
+        )));
+    }
+    if !facts_json.trim().is_empty() && facts_json.len() > MAX_EXPLANATION_BYTES {
+        return Err(ProviderUnavailable::SchemaViolation(format!(
+            "facts_json byte size {} exceeds max {}",
+            facts_json.len(),
+            MAX_EXPLANATION_BYTES
+        )));
+    }
+    let mut facts: BTreeMap<String, GroundedValue> = BTreeMap::new();
+    if !facts_json.trim().is_empty() {
+        let value: serde_json::Value = serde_json::from_str(facts_json).map_err(|e| {
+            ProviderUnavailable::SchemaViolation(format!("invalid JSON: {e}"))
+        })?;
+        let map = match value {
+            serde_json::Value::Object(map) => map,
+            _ => {
+                return Err(ProviderUnavailable::SchemaViolation(
+                    "facts_json root must be a JSON object".into(),
+                ))
+            }
+        };
+        for (k, v) in map {
+            if let Some(gv) = json_to_grounded_value_with_key(&k, &v) {
+                facts.insert(k, gv);
+            }
+        }
+    }
+    Ok(GroundedContext {
+        schema_version: hft_app::ai_provider::AI_PROVIDER_SCHEMA_VERSION,
+        topic: topic.to_string(),
+        simulation_only: true,
+        snapshot_sha256: None,
+        facts,
+    })
+}
+
+/// Convert a `serde_json::Value` to a `GroundedValue`, key-aware for paise
+/// typing. Keys suffixed `_paise` or `_p` map integers to IntPaise; all other
+/// non-negative integers default to Count. Objects, arrays, and non-finite
+/// floats are dropped (return None).
+fn json_to_grounded_value_with_key(key: &str, v: &serde_json::Value) -> Option<GroundedValue> {
+    match v {
+        serde_json::Value::Null => Some(GroundedValue::Unavailable),
+        serde_json::Value::Bool(b) => Some(GroundedValue::Bool(*b)),
+        serde_json::Value::Number(n) => {
+            if n.is_i64() {
+                let i = n.as_i64()?;
+                let is_paise_key = key.ends_with("_paise") || key.ends_with("_p");
+                if is_paise_key || i < 0 {
+                    Some(GroundedValue::IntPaise(i))
+                } else {
+                    Some(GroundedValue::Count(i as u64))
+                }
+            } else if n.is_u64() {
+                let is_paise_key = key.ends_with("_paise") || key.ends_with("_p");
+                if is_paise_key {
+                    match n.as_i64() {
+                        Some(i) => Some(GroundedValue::IntPaise(i)),
+                        None => None,
+                    }
+                } else {
+                    Some(GroundedValue::Count(n.as_u64()?))
+                }
+            } else if n.is_f64() {
+                let f = n.as_f64()?;
+                if f.is_finite() {
+                    Some(GroundedValue::Float(f))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        }
+        serde_json::Value::String(s) => Some(GroundedValue::Text(s.clone())),
+        _ => None,
     }
 }
 
 fn map_response(id: u64, response: ControlResponse) -> BridgeReply {
     match response {
         ControlResponse::Replay(view) => BridgeReply::Replay { id, view },
+        ControlResponse::Explanation(explanation) => BridgeReply::AiExplanation {
+            id,
+            explanation,
+        },
         ControlResponse::GenerationSnapshot(bundle) => BridgeReply::GenerationSnapshot {
             id,
             bundle: *bundle,
@@ -544,6 +674,10 @@ fn map_response(id: u64, response: ControlResponse) -> BridgeReply {
             snapshot,
         },
         ControlResponse::RiskState(risk) => BridgeReply::RiskState { id, risk: *risk },
+        ControlResponse::QualificationStatus(view) => BridgeReply::QualificationStatus {
+            id,
+            view: *view,
+        },
         ControlResponse::FinancialHistory(history) => BridgeReply::FinancialHistory {
             id,
             history: *history,
@@ -691,5 +825,107 @@ mod tests {
         assert!(bridge
             .send_request(BridgeRequest::EngageEmergencyLock)
             .is_some());
+    }
+
+    #[test]
+    fn grounded_value_int_paise_vs_count_typing() {
+        // _paise key -> IntPaise even for non-negative i64
+        assert!(matches!(
+            json_to_grounded_value_with_key("pnl_paise", &serde_json::json!(2533)),
+            Some(GroundedValue::IntPaise(2533))
+        ));
+        assert!(matches!(
+            json_to_grounded_value_with_key("pnl_p", &serde_json::json!(-2533)),
+            Some(GroundedValue::IntPaise(-2533))
+        ));
+        // default non-negative i64 -> Count
+        assert!(matches!(
+            json_to_grounded_value_with_key("trade_count", &serde_json::json!(4)),
+            Some(GroundedValue::Count(4))
+        ));
+        // negative i64 without paise key -> IntPaise
+        assert!(matches!(
+            json_to_grounded_value_with_key("delta", &serde_json::json!(-5)),
+            Some(GroundedValue::IntPaise(-5))
+        ));
+        // u64 -> Count
+        assert!(matches!(
+            json_to_grounded_value_with_key("shares", &serde_json::json!(100u64)),
+            Some(GroundedValue::Count(100))
+        ));
+        // f64 -> Float
+        assert!(matches!(
+            json_to_grounded_value_with_key("price", &serde_json::json!(100.5)),
+            Some(GroundedValue::Float(100.5))
+        ));
+        // string -> Text
+        assert!(matches!(
+            json_to_grounded_value_with_key("symbol", &serde_json::json!("RELIANCE")),
+            Some(GroundedValue::Text(_))
+        ));
+        // null -> Unavailable
+        assert!(matches!(
+            json_to_grounded_value_with_key("missing", &serde_json::Value::Null),
+            Some(GroundedValue::Unavailable)
+        ));
+        // nested object/array dropped
+        assert!(json_to_grounded_value_with_key("nested", &serde_json::json!({"a": 1})).is_none());
+        assert!(json_to_grounded_value_with_key("list", &serde_json::json!([1, 2])).is_none());
+    }
+
+    #[test]
+    fn parse_grounded_context_blank_facts_is_empty() {
+        let ctx = parse_grounded_context("topic", "").unwrap();
+        assert!(ctx.facts.is_empty());
+        assert_eq!(ctx.topic, "topic");
+        assert!(ctx.simulation_only);
+    }
+
+    #[test]
+    fn parse_grounded_context_malformed_json_fails() {
+        let err = parse_grounded_context("topic", "{bad").unwrap_err();
+        assert!(matches!(err, ProviderUnavailable::SchemaViolation(_)));
+    }
+
+    #[test]
+    fn parse_grounded_context_non_object_root_fails() {
+        let err = parse_grounded_context("topic", "[1,2]").unwrap_err();
+        assert!(matches!(err, ProviderUnavailable::SchemaViolation(_)));
+    }
+
+    #[test]
+    fn parse_grounded_context_oversize_rejected_before_parse() {
+        let oversize = "x".repeat(MAX_EXPLANATION_BYTES + 1);
+        let err = parse_grounded_context("topic", &oversize).unwrap_err();
+        assert!(matches!(err, ProviderUnavailable::SchemaViolation(_)));
+    }
+
+    #[test]
+    fn parse_grounded_context_oversize_topic_rejected() {
+        let oversize_topic = "x".repeat(MAX_TOPIC_BYTES + 1);
+        let err = parse_grounded_context(&oversize_topic, "{}").unwrap_err();
+        assert!(matches!(err, ProviderUnavailable::SchemaViolation(_)));
+    }
+
+    #[test]
+    fn parse_grounded_context_valid_object_facts() {
+        let ctx = parse_grounded_context(
+            "topic",
+            r#"{"trade_count": 4, "pnl_paise": -2533, "symbol": "RELIANCE"}"#,
+        )
+        .unwrap();
+        assert_eq!(ctx.facts.len(), 3);
+        assert!(matches!(
+            ctx.facts.get("trade_count"),
+            Some(GroundedValue::Count(4))
+        ));
+        assert!(matches!(
+            ctx.facts.get("pnl_paise"),
+            Some(GroundedValue::IntPaise(-2533))
+        ));
+        assert!(matches!(
+            ctx.facts.get("symbol"),
+            Some(GroundedValue::Text(_))
+        ));
     }
 }

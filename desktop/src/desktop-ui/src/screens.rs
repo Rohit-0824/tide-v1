@@ -8,6 +8,7 @@ use crate::evaluation::{
     DatasetChoice, EvaluationRequest, EvaluationResult, EvaluationStatus, LabPolicyChoice,
 };
 use crate::format::{format_money_inr, format_pnl_inr, format_price_inr, format_qty};
+use crate::ohlc_chart::{OhlcSeries, render_ohlc_chart};
 use crate::theme::DesignTokens;
 use core_types::{Money, Price};
 use eframe::egui::{self, RichText};
@@ -327,6 +328,11 @@ pub fn render_market_visual(
         )
         .color(tokens.on_surface_variant),
     );
+    // OHLC/LTTB chart contract (V6-44): renders observed OHLC data only;
+    // nothing is synthesized or extrapolated. An empty series shows the
+    // empty-state message until historical OHLC data is bound.
+    let empty_series = OhlcSeries::new("UNBOUND".to_string());
+    render_ohlc_chart(ui, tokens, &empty_series, 300);
 }
 
 /// Dedicated market depth screen (V05): separates observed liquidity from
@@ -1790,7 +1796,8 @@ pub fn render_view_matrix(ui: &mut egui::Ui, tokens: &DesignTokens) {
                 for entry in crate::components::VIEW_DISPOSITIONS {
                     let kind = match entry.disposition {
                         crate::components::ViewDisposition::Implemented => StatusKind::Ok,
-                        crate::components::ViewDisposition::Deferred => StatusKind::Warning,
+                        crate::components::ViewDisposition::Partial
+                        | crate::components::ViewDisposition::Deferred => StatusKind::Warning,
                         crate::components::ViewDisposition::Blocked => StatusKind::Error,
                     };
                     ui.label(entry.index.to_string());
@@ -2240,6 +2247,90 @@ pub fn render_advanced_mode(
     );
     ui.add_space(8.0);
     ui.label(RichText::new(format!("Live trading enabled: {} (must be false)", risk.live_trading_enabled)).color(tokens.on_surface_variant));
+    ui.label(RichText::new("Unimplemented professional features are marked unavailable.").color(tokens.on_surface_variant));
+}
+
+/// Render the Qualification dossier screen (KILO-06 / V6-18). Read-only
+/// projection of the backend's honest qualification status. Displays
+/// gate outcomes, reviewer status, rejected variants, holdout-touch status,
+/// calibration disclosure, and fail-closed blocked reasons. Zero execution
+/// controls, zero mutation. SIMULATION_ONLY.
+pub fn render_qualification(
+    ui: &mut egui::Ui,
+    tokens: &DesignTokens,
+    view: Option<&hft_app::QualificationStatusView>,
+) {
+    ui.heading(RichText::new("Qualification (read-only, SIMULATION_ONLY)").color(tokens.on_surface));
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new("Offline qualification dossier. No execution authority, no promotion controls.")
+            .color(tokens.on_surface_variant),
+    );
+    ui.add_space(8.0);
+    match view {
+        Some(v) => {
+            ui.label(RichText::new(format!("Status: {}", v.qualification_status)).color(tokens.on_surface));
+            ui.label(RichText::new(format!("Qualified strategies: {}", v.qualified_strategy_count)).color(tokens.on_surface));
+            ui.label(RichText::new(format!("Registered strategies: {}", v.registered_strategy_count)).color(tokens.on_surface));
+            ui.label(RichText::new(format!("Eligible dataset available: {}", v.eligible_dataset_available)).color(tokens.on_surface_variant));
+            ui.label(RichText::new(format!("Independent review complete: {}", v.independent_review_complete)).color(tokens.on_surface_variant));
+            ui.label(RichText::new(format!("Reason: {}", v.reason)).color(tokens.on_surface_variant));
+            if let Some(err) = &v.manifest_load_error {
+                ui.label(RichText::new(format!("Manifest error: {}", err)).color(tokens.on_surface_variant));
+            }
+            ui.add_space(4.0);
+            ui.label(RichText::new(format!("Schema: {}", v.schema_version)).color(tokens.on_surface_variant));
+            ui.label(RichText::new(format!("Simulation only: {}", v.simulation_only)).color(tokens.on_surface_variant));
+            ui.label(RichText::new(format!("Authorizes live trading: {}", v.authorizes_live_trading)).color(tokens.on_surface_variant));
+            ui.label(RichText::new(format!("Mutates OMS/risk: {}", v.mutates_oms_or_risk)).color(tokens.on_surface_variant));
+        }
+        None => {
+            ui.label(RichText::new("Status: Unavailable").color(tokens.on_surface_variant));
+            ui.label(RichText::new("Qualification data has not been loaded yet.").color(tokens.on_surface_variant));
+        }
+    }
+    ui.add_space(8.0);
+    ui.label(RichText::new("Unimplemented professional features are marked unavailable.").color(tokens.on_surface_variant));
+}
+
+/// Render the AI explanation screen (V6-27). Displays a deterministic
+/// Tier 0 template explanation produced from a user-supplied topic and
+/// facts. Zero OMS/risk authority, SIMULATION_ONLY, PROVIDERS_OFF default.
+pub fn render_ai_explanation(
+    ui: &mut egui::Ui,
+    tokens: &DesignTokens,
+    explanation: Option<&hft_app::ai_provider::Explanation>,
+) {
+    ui.heading(RichText::new("AI Explanation (read-only, SIMULATION_ONLY, PROVIDERS_OFF)").color(tokens.on_surface));
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new("Deterministic offline template provider (0 MB LLM memory). Output never authorizes live trading and never mutates OMS or risk state.")
+            .color(tokens.on_surface_variant),
+    );
+    ui.add_space(8.0);
+    if let Some(exp) = explanation {
+        ui.separator();
+        ui.add_space(6.0);
+        ui.label(RichText::new(format!("Provider: {} ({:?})", exp.provider_id, exp.provider_tier)).color(tokens.on_surface_variant));
+        ui.add_space(4.0);
+        ui.label(RichText::new(&exp.summary).monospace());
+        ui.add_space(4.0);
+        if !exp.cited_fields.is_empty() {
+            ui.label(RichText::new(format!("Cited fields: {}", exp.cited_fields.join(", "))).color(tokens.on_surface_variant));
+        }
+        if !exp.caveats.is_empty() {
+            ui.label(RichText::new(format!("Caveats: {}", exp.caveats.join("; "))).color(tokens.on_surface_variant));
+        }
+        if exp.fallback_used {
+            ui.label(RichText::new(format!("Fallback used: {}", exp.fallback_reason.as_deref().unwrap_or("unknown"))).color(tokens.on_surface_variant));
+        }
+        if exp.simulation_only {
+            ui.label(RichText::new("Classification: SIMULATION_ONLY").color(tokens.on_surface_variant));
+        }
+    } else {
+        empty_state(ui, tokens, "No explanation yet", "Enter a topic and click Explain in the shell.");
+    }
+    ui.add_space(8.0);
     ui.label(RichText::new("Unimplemented professional features are marked unavailable.").color(tokens.on_surface_variant));
 }
 

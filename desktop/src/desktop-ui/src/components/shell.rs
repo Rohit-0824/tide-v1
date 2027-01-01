@@ -61,6 +61,7 @@ pub const REFERENCE_SCREEN_LABELS: &[&str] = &[
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ViewDisposition {
     Implemented,
+    Partial,
     Deferred,
     Blocked,
 }
@@ -69,6 +70,7 @@ impl ViewDisposition {
     pub fn label(self) -> &'static str {
         match self {
             ViewDisposition::Implemented => "Implemented",
+            ViewDisposition::Partial => "Partial",
             ViewDisposition::Deferred => "Deferred",
             ViewDisposition::Blocked => "Blocked",
         }
@@ -104,7 +106,7 @@ pub const VIEW_DISPOSITIONS: &[ViewMatrixEntry] = &[
     ViewMatrixEntry { index: 16, label: "View Matrix", route: "ViewMatrix", disposition: ViewDisposition::Implemented, reason: "Shell-routed disposition table for all 22 target views (V6-45)." },
     ViewMatrixEntry { index: 17, label: "Financial News & Filings", route: "FinancialNews", disposition: ViewDisposition::Implemented, reason: "Read-only local bi-temporal news/filings view showing observed time, corrections, and disputed claims (V6-41/V6-45)." },
     ViewMatrixEntry { index: 18, label: "Sign-In & Session Lock", route: "Gate", disposition: ViewDisposition::Implemented, reason: "Local owner passphrase gate and OS workstation lock monitor." },
-    ViewMatrixEntry { index: 19, label: "AI Intelligence / Explanations", route: "N/A", disposition: ViewDisposition::Blocked, reason: "BLOCKED_DEPENDENCY: awaiting V6-21 PR #48 merge approval (V6-27)." },
+    ViewMatrixEntry { index: 19, label: "AI Intelligence / Explanations", route: "AiExplanation", disposition: ViewDisposition::Partial, reason: "Offline Tier 0 explanation form. Snapshot grounding, the Q-driven drawer and uncertainty visualization remain pending (V6-27)." },
     ViewMatrixEntry { index: 20, label: "Live Trading Authorization", route: "LiveTradingAuthorization", disposition: ViewDisposition::Blocked, reason: "SIMULATION_ONLY / permanently disabled until regulatory & broker gates." },
     ViewMatrixEntry { index: 21, label: "Live Broker Feed & Order Routing", route: "N/A", disposition: ViewDisposition::Blocked, reason: "PROVIDERS_OFF default; no live broker adapter authorized." },
     ViewMatrixEntry { index: 22, label: "Native Windows Acceptance / Installer", route: "N/A", disposition: ViewDisposition::Deferred, reason: "V6-33 NEEDS_OWNER: Win+L, DPI, installer validation outside coding-only pass." },
@@ -129,7 +131,9 @@ impl Default for ShellState {
 
 /// Approved design contract: collapse the navigation at 1040 px.
 fn is_narrow(ui: &Ui) -> bool {
-    ui.ctx().input(|i| i.raw.screen_rect.map_or(1920.0, |r| r.width())) < 1040.0
+    ui.ctx()
+        .input(|i| i.raw.screen_rect.map_or(1920.0, |r| r.width()))
+        < 1040.0
 }
 
 fn sidebar_width(ui: &Ui) -> f32 {
@@ -168,7 +172,7 @@ pub fn navigation_sidebar(
             item.label.to_string()
         };
         let response = ui.selectable_label(is_selected, text);
-        if response.clicked() && !is_selected {
+        if response.clicked() {
             *selected = index;
             changed = true;
         }
@@ -228,13 +232,15 @@ pub fn application_shell<F, G>(
     CentralPanel::default().show(ui, |ui| {
         // Every view is scrollable: content must stay reachable on small
         // displays and at high DPI instead of being clipped below the fold.
-        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            // Wrap at the visible width, never at the wider content cap: text
-            // must stay readable and reachable on narrow windows.
-            let visible = ui.available_width();
-            ui.set_max_width(visible.min(crate::theme::CONTENT_MAX_WIDTH));
-            content(ui);
-        });
+        ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                // Wrap at the visible width, never at the wider content cap: text
+                // must stay readable and reachable on narrow windows.
+                let visible = ui.available_width();
+                ui.set_max_width(visible.min(crate::theme::CONTENT_MAX_WIDTH));
+                content(ui);
+            });
     });
 
     let outcome = confirmation_dialog(ui.ctx(), tokens, &mut state.emergency_dialog);
@@ -276,7 +282,12 @@ mod tests {
     #[test]
     fn view_dispositions_cover_all_22_targets() {
         assert_eq!(VIEW_DISPOSITIONS.len(), 22);
-        assert!(VIEW_DISPOSITIONS.iter().any(|e| e.label.contains("AI Intelligence") && e.disposition == ViewDisposition::Blocked));
-        assert!(VIEW_DISPOSITIONS.iter().any(|e| e.label.contains("Native Windows Acceptance") && e.disposition == ViewDisposition::Deferred));
+        assert!(VIEW_DISPOSITIONS
+            .iter()
+            .any(|e| e.route == "AiExplanation" && e.disposition == ViewDisposition::Partial));
+        assert!(VIEW_DISPOSITIONS
+            .iter()
+            .any(|e| e.label.contains("Native Windows Acceptance")
+                && e.disposition == ViewDisposition::Deferred));
     }
 }

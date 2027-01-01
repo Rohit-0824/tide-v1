@@ -212,6 +212,9 @@ def write_comparison_report(decision: ComparisonDecision, output_path: Path) -> 
         "evaluations": [asdict(ev) for ev in decision.evaluations],
     }
     tmp = target.with_suffix(target.suffix + ".tmp")
-    tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    with tmp.open("w", encoding="utf-8") as f:
+        f.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(tmp, target)
     return target

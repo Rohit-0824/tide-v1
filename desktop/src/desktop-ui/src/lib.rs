@@ -13,16 +13,17 @@ pub mod bridge;
 pub mod components;
 pub mod evaluation;
 pub mod format;
+pub mod ohlc_chart;
 pub mod screens;
 pub mod theme;
 
 pub use screens::{
-    render_advanced_mode, render_audit_records, render_audit_records_filtered, render_connections,
+    render_advanced_mode, render_ai_explanation, render_audit_records, render_audit_records_filtered, render_connections,
     render_emergency_recovery, render_experiment_registry_cached,
     render_experiment_registry_summary, render_financial_news, render_first_time_setup,
     render_first_time_setup_interactive, render_home, render_live_trading_authorization,
     render_market_depth, render_market_visual, render_orders, render_pnl_waterfall,
-    render_positions, render_returns, render_safety, render_settings, render_settings_controls,
+    render_positions, render_qualification, render_returns, render_safety, render_settings, render_settings_controls,
     render_strategy, render_view_matrix, ExperimentRegistryCache, ExperimentSummaryRow,
     FinancialNewsCache, NewsRecordView, OrderFilter, SetupChecklistState, UiExperienceMode,
     UiSettingsState,
