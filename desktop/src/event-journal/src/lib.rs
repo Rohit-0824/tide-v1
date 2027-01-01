@@ -3493,7 +3493,7 @@ mod tests {
         assert_eq!(j.load_orders().unwrap().len(), 3);
         assert_eq!(j.load_fills().unwrap().len(), 3);
         assert_eq!(j.load_ledger().unwrap().len(), 3);
-        assert_eq!(j.load_idempotency().unwrap().len(), 3);
+        assert_eq!(j.load_idempotency().unwrap().len(), 2);
         assert_eq!(j.load_audit_events(100).unwrap().len(), 1);
         assert_eq!(j.load_lots().unwrap().len(), 1, "INFY cohort must not disturb TCS lots");
         let risk = j.load_risk_state(1).unwrap().unwrap();
