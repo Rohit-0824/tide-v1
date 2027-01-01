@@ -148,6 +148,71 @@ pub struct ValuedFinancialSummary {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct LedgerOverlay {
+    pub lots: HashMap<String, VecDeque<Lot>>,
+    pub staged_fill_ids: HashSet<u64>,
+    pub next_lot_sequence: u64,
+    pub cash_balance: Money,
+    pub realized_pnl: Money,
+    pub cumulative_fees: Money,
+    pub touched: HashSet<String>,
+}
+
+impl LedgerOverlay {
+    pub fn new(account: &LedgerAccount) -> Self {
+        Self {
+            lots: HashMap::new(),
+            staged_fill_ids: HashSet::new(),
+            next_lot_sequence: account.next_lot_sequence,
+            cash_balance: account.cash_balance,
+            realized_pnl: account.realized_pnl,
+            cumulative_fees: account.cumulative_fees,
+            touched: HashSet::new(),
+        }
+    }
+    pub fn touched_lots(&mut self, account: &LedgerAccount, symbol: &str) {
+        if !self.lots.contains_key(symbol) {
+            self.lots.insert(symbol.to_string(), account.lots.get(symbol).cloned().unwrap_or_default());
+            self.touched.insert(symbol.to_string());
+        }
+    }
+    pub fn stage_charged_fill(&mut self, account: &mut LedgerAccount, fill_id: u64, symbol: &str, qty: Qty, price: Price, fee: Money) -> LedgerResult<FillEffects> {
+        self.touched_lots(account, symbol);
+        // share core arithmetic by delegating to a cloned account? Use direct
+        // For simplicity, apply to overlay lots and scalars via same math as apply_buy/apply_sell is side-aware.
+        // We'll implement buy path only here as charged fill assumes buy side in staging context.
+        let gross = money_from_i128(price.0 as i128 * qty.0 as i128).ok_or(LedgerError::Overflow)?;
+        let total_cost = gross.checked_add(fee).ok_or(LedgerError::Overflow)?;
+        if qty.0 == 0 {
+            self.staged_fill_ids.insert(fill_id);
+            return Ok(FillEffects { side: Side::Buy, qty, price, gross, fee, cash_delta: Money::ZERO, realized_pnl_delta: Money::ZERO, cost_basis_removed: Money::ZERO });
+        }
+        // cash
+        self.cash_balance = self.cash_balance.checked_sub(total_cost).ok_or(LedgerError::InsufficientAvailableFunds)?;
+        self.realized_pnl = self.realized_pnl; // no change on buy
+        self.cumulative_fees = self.cumulative_fees.checked_add(fee).ok_or(LedgerError::Overflow)?;
+        let q = self.lots.get_mut(symbol).unwrap();
+        let seq = self.next_lot_sequence;
+        self.next_lot_sequence = self.next_lot_sequence.checked_add(1).ok_or(LedgerError::Overflow)?;
+        q.push_back(Lot { lot_id: seq, quantity: qty, unit_cost: price, extra_cost_qty: fee });
+        self.staged_fill_ids.insert(fill_id);
+        Ok(FillEffects { side: Side::Buy, qty, price, gross, fee, cash_delta: total_cost, realized_pnl_delta: Money::ZERO, cost_basis_removed: Money::ZERO })
+    }
+    pub fn commit_overlay(self, account: &mut LedgerAccount) {
+        for (sym, q) in self.lots {
+            account.lots.insert(sym, q);
+        }
+        account.next_lot_sequence = self.next_lot_sequence;
+        account.cash_balance = self.cash_balance;
+        account.realized_pnl = self.realized_pnl;
+        account.cumulative_fees = self.cumulative_fees;
+        for fid in self.staged_fill_ids {
+            account.applied_fill_ids.insert(fid);
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct LedgerAccount {
     pub account_id: u64,
     pub starting_capital: Money,
