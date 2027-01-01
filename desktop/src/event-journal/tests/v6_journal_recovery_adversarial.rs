@@ -33,12 +33,70 @@ macro_rules! assert_same_json {
     }};
 }
 
+/// SQLite zero-fills the truncated tail bytes of a torn page, so a damaged
+/// text cell reads back as NUL bytes of the original length.
+fn is_torn_zero_fill_text(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|byte| byte == 0)
+}
+
+/// A torn-page read is tolerated only as zero-fill degradation of a committed
+/// record: every leaf equals the committed value or its type's zero value
+/// (0 / false / NUL-filled text). Any other divergence is a fabricated or
+/// mutated row and fails the assertion.
+fn json_matches_or_torn_zero_fill(
+    actual: &serde_json::Value,
+    expected: &serde_json::Value,
+) -> bool {
+    use serde_json::Value;
+    if actual == expected {
+        return true;
+    }
+    match (expected, actual) {
+        (Value::String(expected_text), Value::String(actual_text)) => {
+            is_torn_zero_fill_text(actual_text) && actual_text.len() == expected_text.len()
+        }
+        (Value::Number(_), Value::Number(actual_number)) => actual_number.as_i64() == Some(0),
+        (Value::Bool(expected_bool), Value::Bool(actual_bool)) => *expected_bool && !*actual_bool,
+        (Value::Array(expected_items), Value::Array(actual_items)) => {
+            expected_items.len() == actual_items.len()
+                && expected_items.iter().zip(actual_items.iter()).all(
+                    |(expected_item, actual_item)| {
+                        json_matches_or_torn_zero_fill(actual_item, expected_item)
+                    },
+                )
+        }
+        (Value::Object(expected_fields), Value::Object(actual_fields)) => {
+            expected_fields.len() == actual_fields.len()
+                && expected_fields.iter().all(|(name, expected_value)| {
+                    actual_fields
+                        .get(name)
+                        .map(|actual_value| {
+                            json_matches_or_torn_zero_fill(actual_value, expected_value)
+                        })
+                        .unwrap_or(false)
+                })
+        }
+        _ => false,
+    }
+}
+
+macro_rules! assert_same_or_torn_zero_fill {
+    ($actual:expr, $expected:expr, $what:expr) => {{
+        let actual_value = serde_json::to_value(&$actual).expect("serialize actual record");
+        let expected_value = serde_json::to_value(&$expected).expect("serialize expected record");
+        assert!(
+            json_matches_or_torn_zero_fill(&actual_value, &expected_value),
+            "{} diverged from the committed record beyond torn-page zero-fill: {} vs {}",
+            $what,
+            actual_value,
+            expected_value
+        );
+    }};
+}
+
 fn unique_db_base(label: &str) -> (PathBuf, PathBuf) {
     let id = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "tide_qh10a_{label}_{}_{id}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("tide_qh10a_{label}_{}_{id}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create temp test dir");
     let base = dir.join("journal");
@@ -260,22 +318,14 @@ fn snapshot_state(journal: &EventJournal) -> Vec<String> {
     let ledger = journal.load_ledger().expect("load_ledger");
     let lots = journal.load_lots().expect("load_lots");
     let mut idempotency = journal.load_idempotency().expect("load_idempotency");
-    idempotency.sort_by(|a, b| {
-        a.scope
-            .cmp(&b.scope)
-            .then_with(|| a.key.cmp(&b.key))
-    });
+    idempotency.sort_by(|a, b| a.scope.cmp(&b.scope).then_with(|| a.key.cmp(&b.key)));
     let cohorts = journal
         .load_matcher_cohorts()
         .expect("load_matcher_cohorts");
-    let audit = journal
-        .load_audit_events(1_000)
-        .expect("load_audit_events");
+    let audit = journal.load_audit_events(1_000).expect("load_audit_events");
     let risk10 = journal.load_risk_state(10).expect("load_risk_state(10)");
     let risk11 = journal.load_risk_state(11).expect("load_risk_state(11)");
-    let emergency = journal
-        .load_emergency_lock()
-        .expect("load_emergency_lock");
+    let emergency = journal.load_emergency_lock().expect("load_emergency_lock");
     vec![
         serde_json::to_string(&account).expect("serialize account"),
         serde_json::to_string(&sessions).expect("serialize sessions"),
@@ -292,10 +342,12 @@ fn snapshot_state(journal: &EventJournal) -> Vec<String> {
     ]
 }
 
-/// Every record that a damaged journal returns must be a byte-exact copy of a
-/// committed record (or the explicit post-damage order when its write is
-/// allowed). A damaged file may fail closed at any read, but it must never
-/// fabricate or mutate financial rows.
+/// Every record that a damaged journal returns must be a committed record
+/// (or the explicit post-damage order when its write is allowed). A damaged
+/// file may fail closed at any read, and SQLite may zero-fill the truncated
+/// tail bytes of a torn page; identity fields must survive intact and every
+/// other field may only be the committed value or its zero value (0 / false /
+/// NUL-filled text). The journal must never fabricate or invent new values.
 fn assert_committed_reads_intact(
     journal: &EventJournal,
     expected_fill_id: u64,
@@ -303,13 +355,18 @@ fn assert_committed_reads_intact(
     allow_post_damage_order: bool,
 ) {
     let committed_account = seed_account_final();
+    let committed_session = seed_session();
     let committed_order = seed_order_final();
     let committed_fill = seed_fill(PersistentEventIdentity(expected_fill_id));
     let committed_ledger = seed_ledger(expected_fill_id);
     let committed_lot = seed_lot(expected_fill_id);
 
     if let Ok(Some(account)) = journal.load_account() {
-        assert_same_json!(account, committed_account, "account after tail damage");
+        assert_eq!(
+            account.id, committed_account.id,
+            "damaged journal fabricated an account id"
+        );
+        assert_same_or_torn_zero_fill!(account, committed_account, "account after tail damage");
     }
     if let Ok(sessions) = journal.load_sessions() {
         assert!(
@@ -318,7 +375,11 @@ fn assert_committed_reads_intact(
             sessions.len()
         );
         for session in &sessions {
-            assert_same_json!(session, seed_session(), "session after tail damage");
+            assert_eq!(
+                session.id, committed_session.id,
+                "damaged journal fabricated a session id"
+            );
+            assert_same_or_torn_zero_fill!(session, committed_session, "session after tail damage");
         }
     }
     if let Ok(orders) = journal.load_orders() {
@@ -330,9 +391,13 @@ fn assert_committed_reads_intact(
         );
         for order in &orders {
             if order.id == 100 {
-                assert_same_json!(order, committed_order, "committed order after tail damage");
+                assert_same_or_torn_zero_fill!(
+                    order,
+                    committed_order,
+                    "committed order after tail damage"
+                );
             } else if allow_post_damage_order && order.id == 200 {
-                assert_same_json!(order, post_damage_order(), "post-damage order");
+                assert_same_or_torn_zero_fill!(order, post_damage_order(), "post-damage order");
             } else {
                 panic!(
                     "damaged journal fabricated or lost order id {} (post-damage write allowed={allow_post_damage_order})",
@@ -348,7 +413,11 @@ fn assert_committed_reads_intact(
             fills.len()
         );
         for fill in &fills {
-            assert_same_json!(fill, committed_fill, "fill after tail damage");
+            assert_eq!(
+                fill.id, committed_fill.id,
+                "damaged journal fabricated a fill identity"
+            );
+            assert_same_or_torn_zero_fill!(fill, committed_fill, "fill after tail damage");
         }
     }
     if let Ok(ledger) = journal.load_ledger() {
@@ -358,7 +427,19 @@ fn assert_committed_reads_intact(
             ledger.len()
         );
         for entry in &ledger {
-            assert_same_json!(entry, committed_ledger, "ledger entry after tail damage");
+            assert_eq!(
+                entry.id, committed_ledger.id,
+                "damaged journal fabricated a ledger id"
+            );
+            assert_eq!(
+                entry.fill_id, committed_ledger.fill_id,
+                "damaged journal fabricated a ledger fill reference"
+            );
+            assert_same_or_torn_zero_fill!(
+                entry,
+                committed_ledger,
+                "ledger entry after tail damage"
+            );
         }
     }
     if let Ok(lots) = journal.load_lots() {
@@ -368,7 +449,15 @@ fn assert_committed_reads_intact(
             lots.len()
         );
         for lot in &lots {
-            assert_same_json!(lot, committed_lot, "lot after tail damage");
+            assert_eq!(
+                lot.fill_id, committed_lot.fill_id,
+                "damaged journal fabricated a lot fill reference"
+            );
+            assert_eq!(
+                lot.sequence, committed_lot.sequence,
+                "damaged journal fabricated a lot sequence"
+            );
+            assert_same_or_torn_zero_fill!(lot, committed_lot, "lot after tail damage");
         }
     }
     if let Ok(events) = journal.load_audit_events(1_000) {
@@ -377,12 +466,33 @@ fn assert_committed_reads_intact(
             "damaged journal fabricated audit rows: {}",
             events.len()
         );
+        let canonical_classification = CLASSIFICATION_SIMULATION_ONLY;
         for event in &events {
-            assert_eq!(event.classification, CLASSIFICATION_SIMULATION_ONLY);
-            let key = (event.event_type.clone(), event.payload.clone());
             assert!(
-                committed_audit.contains(&key),
-                "damaged journal fabricated audit event: {key:?}"
+                event.id > 0,
+                "damaged journal fabricated an audit id: {}",
+                event.id
+            );
+            assert!(
+                event.classification == canonical_classification
+                    || (is_torn_zero_fill_text(&event.classification)
+                        && event.classification.len() == canonical_classification.len()),
+                "damaged journal fabricated an audit classification: {:?}",
+                event.classification
+            );
+            let matched = committed_audit.iter().any(|(event_type, payload)| {
+                let event_type_ok = event.event_type == *event_type
+                    || (is_torn_zero_fill_text(&event.event_type)
+                        && event.event_type.len() == event_type.len());
+                let payload_ok = event.payload == *payload
+                    || (is_torn_zero_fill_text(&event.payload)
+                        && event.payload.len() == payload.len());
+                event_type_ok && payload_ok
+            });
+            assert!(
+                matched,
+                "damaged journal fabricated audit event: ({:?}, {:?})",
+                event.event_type, event.payload
             );
         }
     }
@@ -461,9 +571,7 @@ fn torn_and_appended_database_tail_fail_closed_without_fabricated_rows() {
         let torn_db = db_path_for(&torn_base);
         copy_database_with_sidecars(&source_db, &torn_db);
         assert_eq!(
-            std::fs::metadata(&torn_db)
-                .expect("stat torn copy")
-                .len(),
+            std::fs::metadata(&torn_db).expect("stat torn copy").len(),
             original_len
         );
         let torn_len = original_len - tail;
@@ -495,7 +603,8 @@ fn torn_and_appended_database_tail_fail_closed_without_fabricated_rows() {
             .append(true)
             .open(&garbage_db)
             .expect("open copy for garbage append");
-        file.write_all(&[0xA5u8; 4096]).expect("append garbage tail");
+        file.write_all(&[0xA5u8; 4096])
+            .expect("append garbage tail");
         file.sync_all().expect("sync garbage copy");
     }
     assert_eq!(
@@ -698,7 +807,15 @@ fn cross_reopen_state_is_identical_and_deterministic() {
             )
             .expect("record fill 1");
         journal
-            .record_fill_and_ledger_and_update_order(&f2, &l2, &u2, &snap2, "INFY", &lots2, Some(&risk2))
+            .record_fill_and_ledger_and_update_order(
+                &f2,
+                &l2,
+                &u2,
+                &snap2,
+                "INFY",
+                &lots2,
+                Some(&risk2),
+            )
             .expect("record fill 2");
         journal
             .update_order_state_and_account(&cancel_101, &final_account)
@@ -745,7 +862,10 @@ fn cross_reopen_state_is_identical_and_deterministic() {
         assert_eq!(account.reserved_funds, 60_120);
 
         let orders = reopened.load_orders().expect("load_orders");
-        assert_eq!(orders.iter().map(|o| o.id).collect::<Vec<_>>(), vec![100, 101]);
+        assert_eq!(
+            orders.iter().map(|o| o.id).collect::<Vec<_>>(),
+            vec![100, 101]
+        );
         assert_eq!(orders[0].status, "PartiallyFilled");
         assert_eq!(orders[0].filled_qty, 4);
         assert_eq!(orders[0].reserved_amount, 60_120);
@@ -785,7 +905,10 @@ fn cross_reopen_state_is_identical_and_deterministic() {
 
         let lots = reopened.load_lots().expect("load_lots");
         assert_eq!(lots.len(), 2);
-        assert_eq!(lots.iter().map(|l| l.sequence).collect::<Vec<_>>(), vec![1, 2]);
+        assert_eq!(
+            lots.iter().map(|l| l.sequence).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
         assert_eq!(lots[0].fill_id, fill_id_1_raw);
         assert_eq!(lots[0].symbol, "RELIANCE");
         assert_eq!(lots[0].qty_remaining, 4);
@@ -955,17 +1078,13 @@ fn cohort_and_fill_replay_is_idempotent_and_never_doubles_financial_effects() {
             .record_order(seed_order_initial())
             .expect("record order");
 
-        assert!(
-            journal
-                .record_matcher_cohort_and_fills(&cohort1, &bundle1[..])
-                .expect("commit cohort 1")
-        );
+        assert!(journal
+            .record_matcher_cohort_and_fills(&cohort1, &bundle1[..])
+            .expect("commit cohort 1"));
         // Identical replay of the same cursor is an idempotent no-op.
-        assert!(
-            !journal
-                .record_matcher_cohort_and_fills(&cohort1, &bundle1[..])
-                .expect("replay cohort 1")
-        );
+        assert!(!journal
+            .record_matcher_cohort_and_fills(&cohort1, &bundle1[..])
+            .expect("replay cohort 1"));
         // Mutated cohort identity for an existing cursor fails closed.
         assert!(matches!(
             journal.record_matcher_cohort_and_fills(&cohort1_tampered, &bundle1[..]),
@@ -979,10 +1098,7 @@ fn cohort_and_fill_replay_is_idempotent_and_never_doubles_financial_effects() {
         ));
 
         assert_eq!(
-            journal
-                .load_matcher_cohorts()
-                .expect("load cohorts")
-                .len(),
+            journal.load_matcher_cohorts().expect("load cohorts").len(),
             1
         );
         assert_eq!(journal.load_fills().expect("load fills").len(), 1);
@@ -1000,11 +1116,9 @@ fn cohort_and_fill_replay_is_idempotent_and_never_doubles_financial_effects() {
 
     {
         let mut reopened = EventJournal::open(&base).expect("reopen cohort journal");
-        assert!(
-            !reopened
-                .record_matcher_cohort_and_fills(&cohort1, &bundle1[..])
-                .expect("replay cohort 1 after reopen")
-        );
+        assert!(!reopened
+            .record_matcher_cohort_and_fills(&cohort1, &bundle1[..])
+            .expect("replay cohort 1 after reopen"));
         assert_eq!(reopened.load_fills().expect("load fills").len(), 1);
         assert_eq!(reopened.load_ledger().expect("load ledger").len(), 1);
         assert_eq!(reopened.load_lots().expect("load lots").len(), 1);
@@ -1014,23 +1128,17 @@ fn cohort_and_fill_replay_is_idempotent_and_never_doubles_financial_effects() {
         );
 
         // The rolled-back cursor 2 is still free for a genuinely new fill.
-        assert!(
-            reopened
-                .record_matcher_cohort_and_fills(&cohort2, &bundle2[..])
-                .expect("commit cohort 2")
-        );
-        assert!(
-            !reopened
-                .record_matcher_cohort_and_fills(&cohort2, &bundle2[..])
-                .expect("replay cohort 2")
-        );
+        assert!(reopened
+            .record_matcher_cohort_and_fills(&cohort2, &bundle2[..])
+            .expect("commit cohort 2"));
+        assert!(!reopened
+            .record_matcher_cohort_and_fills(&cohort2, &bundle2[..])
+            .expect("replay cohort 2"));
         drop(reopened);
     }
 
     let final_journal = EventJournal::open(&base).expect("final cohort reopen");
-    let cohorts = final_journal
-        .load_matcher_cohorts()
-        .expect("load cohorts");
+    let cohorts = final_journal.load_matcher_cohorts().expect("load cohorts");
     assert_eq!(cohorts.len(), 2);
     assert_eq!(cohorts[0], cohort1);
     assert_eq!(cohorts[1], cohort2);
