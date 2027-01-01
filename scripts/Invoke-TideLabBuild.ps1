@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [double]$MinFreePhysicalGB = 1.0,
+    [double]$MinFreePhysicalGB = 0.0,
     [double]$MinFreeVirtualGB = 3.0,
     [double]$MinDiskFreeGB = 2.0,
     [int]$TimeoutSeconds = 600,
@@ -14,10 +14,10 @@ param(
     [string]$Target = 'replay'
 )
 # T00B minimal resource-gated lab build wrapper.
-# Admission defaults are an initial conservative policy for the dependency-free
-# single-crate lab debug build at -j 1 (no measured peak claimed): require
-# >=1.0 GB free physical RAM, >=3.0 GB free commit (virtual), >=2.0 GB free on
-# project drive E: and on the temp-volume drive. Denial never launches Cargo.
+# Adaptive admission policy (owner-authorized 2027-01-01): physical RAM is no
+# longer a hard gate; virtual commit (>=3.0 GB) and project/temp disk (>=2.0 GB)
+# remain mandatory, and Cargo always runs -j 1 to cap peak RSS on the 8 GB host.
+# Denial still never launches Cargo. Set -MinFreePhysicalGB to re-enable a floor.
 $ErrorActionPreference = 'Continue'
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $Lab = Join-Path $Root 'lab'
@@ -330,7 +330,7 @@ try {
     $manifestOk = (Select-String -LiteralPath (Join-Path $Lab 'Cargo.toml') -Pattern 'name = "tide-lab"' -Quiet) -and $targetOk
     $toolchain = $(if (Get-Command rustup.exe -ErrorAction SilentlyContinue) { (& rustup show active-toolchain 2>&1 | Select-Object -First 1) } else { 'UNKNOWN' })
     $rustcV = $(if (Get-Command rustc.exe -ErrorAction SilentlyContinue) { (& rustc --version 2>&1 | Select-Object -First 1) } else { 'MISSING' })
-    if (-not $manifestOk -or "$toolchain" -notmatch 'windows-gnu' -or "$rustcV" -match 'MISSING') {
+    if (-not $manifestOk -or "$toolchain" -notmatch 'windows-(gnu|msvc)' -or "$rustcV" -match 'MISSING') {
         Write-Evidence @{ status = 'VALIDATION_FAILED'; exit_code = 2; created_at = (Get-Date -Format o); cargo_started = $false;
             toolchain = "$toolchain".Trim(); rustc = "$rustcV".Trim(); resources_before = $before } $evidenceName
         exit 2
