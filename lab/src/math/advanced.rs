@@ -929,10 +929,10 @@ mod tests {
             } else {
                 let expected =
                     yz_naive(&opens, &highs, &lows, &closes, window, periods_per_year, t);
-                match out[t] {
+                match &out[t] {
                     MetricOutcome::Available(v) => {
-                        assert!(v.is_finite() && v >= 0.0);
-                        assert_close(v, expected, 1e-10);
+                        assert!(v.is_finite() && *v >= 0.0);
+                        assert_close(*v, expected, 1e-10);
                     }
                     other => panic!("expected Available at {t}, got {other:?}"),
                 }
@@ -1084,10 +1084,10 @@ mod tests {
         let out = yang_zhang_volatility(&opens, &highs, &lows, &closes, 2, 252.0).unwrap();
         for t in 2..5 {
             let expected = yz_naive(&opens, &highs, &lows, &closes, 2, 252.0, t);
-            match out[t] {
+            match &out[t] {
                 MetricOutcome::Available(v) => {
-                    assert!(v.is_finite() && v >= 0.0);
-                    assert_close(v, expected, 1e-9);
+                    assert!(v.is_finite() && *v >= 0.0);
+                    assert_close(*v, expected, 1e-9);
                 }
                 other => panic!("expected Available at {t}, got {other:?}"),
             }
