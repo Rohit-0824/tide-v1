@@ -16,7 +16,7 @@
 use core_types::Money;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -46,6 +46,7 @@ struct Job {
 /// One pooled worker: a dedicated channel slot plus its OS thread.
 struct Worker<T: ProviderTransport> {
     tx: mpsc::SyncSender<Job>,
+    busy: Arc<AtomicBool>,
     _transport: Arc<T>,
     handle: Option<thread::JoinHandle<()>>,
 }
@@ -58,9 +59,8 @@ struct AiWorkerPoolInner<T: ProviderTransport> {
 /// Bounded, lazy 2-worker AI thread pool.
 ///
 /// Zero threads are spawned under `ProvidersOff` or `Tier0Only`. Workers are
-/// created lazily on the first external call. Each worker owns a dedicated
-/// `sync_channel(1)` job slot: `try_send` fails immediately when the worker is
-/// busy, so the pool never spawns a 3rd thread and never wedges.
+/// created lazily on the first external call. Each worker stays reserved until
+/// its call returns; a free channel slot alone does not mean a worker is idle.
 pub struct AiWorkerPool<T: ProviderTransport> {
     inner: Arc<Mutex<AiWorkerPoolInner<T>>>,
 }
@@ -93,18 +93,21 @@ impl<T: ProviderTransport + 'static> AiWorkerPool<T> {
         if inner.workers.is_empty() {
             for i in 0..MAX_IN_FLIGHT_CALLS {
                 let (tx, rx) = mpsc::sync_channel::<Job>(1);
+                let busy = Arc::new(AtomicBool::new(false));
+                let worker_busy = Arc::clone(&busy);
                 let transport_for_thread = Arc::clone(&transport);
                 let transport_for_worker = Arc::clone(&transport);
                 let handle = thread::Builder::new()
                     .name(format!("tide-ai-worker-{}", i))
                     .spawn(move || {
-                        worker_loop(transport_for_thread, rx);
+                        worker_loop(transport_for_thread, rx, worker_busy);
                     })
                     .map_err(|e| {
                         ProviderUnavailable::TransportError(format!("thread spawn failed: {e}"))
                     })?;
                 inner.workers.push(Worker {
                     tx,
+                    busy,
                     _transport: transport_for_worker,
                     handle: Some(handle),
                 });
@@ -113,14 +116,20 @@ impl<T: ProviderTransport + 'static> AiWorkerPool<T> {
 
         let (result_tx, result_rx) = mpsc::channel();
         for worker in &mut inner.workers {
+            if worker
+                .busy
+                .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+                .is_err()
+            {
+                continue;
+            }
             match worker.tx.try_send(Job {
                 payload: payload.clone(),
                 timeout,
                 result_tx: result_tx.clone(),
             }) {
                 Ok(()) => return Ok(result_rx),
-                Err(mpsc::TrySendError::Full(_)) => continue, // worker busy
-                Err(mpsc::TrySendError::Disconnected(_)) => continue,
+                Err(_) => worker.busy.store(false, Ordering::Release),
             }
         }
 
@@ -139,9 +148,23 @@ impl<T: ProviderTransport> Drop for AiWorkerPool<T> {
 }
 
 /// Worker main loop: pull jobs off the dedicated channel until it closes.
-fn worker_loop<T: ProviderTransport + 'static>(transport: Arc<T>, rx: mpsc::Receiver<Job>) {
+fn worker_loop<T: ProviderTransport + 'static>(
+    transport: Arc<T>,
+    rx: mpsc::Receiver<Job>,
+    busy: Arc<AtomicBool>,
+) {
+    struct ReleaseReservation<'a>(&'a AtomicBool);
+    impl Drop for ReleaseReservation<'_> {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::Release);
+        }
+    }
+
     for job in rx {
+        let reservation = ReleaseReservation(&busy);
         let res = transport.call(&job.payload, job.timeout);
+        // A caller receiving the result can immediately submit again.
+        drop(reservation);
         let _ = job.result_tx.send(res);
     }
 }
@@ -1612,10 +1635,9 @@ pub fn verify_numeric_fidelity(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Arc, Barrier};
 
     struct MockTransport {
-        block_barrier: Option<Arc<Barrier>>,
+        gate: Option<(mpsc::Sender<()>, Mutex<mpsc::Receiver<()>>)>,
         call_count: AtomicU64,
         thread_ids: std::sync::Mutex<Vec<std::thread::ThreadId>>,
     }
@@ -1623,15 +1645,15 @@ mod tests {
     impl MockTransport {
         fn new() -> Self {
             Self {
-                block_barrier: None,
+                gate: None,
                 call_count: AtomicU64::new(0),
                 thread_ids: std::sync::Mutex::new(Vec::new()),
             }
         }
 
-        fn with_barrier(barrier: Arc<Barrier>) -> Self {
+        fn with_gate(started: mpsc::Sender<()>, release: mpsc::Receiver<()>) -> Self {
             Self {
-                block_barrier: Some(barrier),
+                gate: Some((started, Mutex::new(release))),
                 call_count: AtomicU64::new(0),
                 thread_ids: std::sync::Mutex::new(Vec::new()),
             }
@@ -1642,8 +1664,9 @@ mod tests {
         fn call(&self, payload: &str, _timeout: Duration) -> Result<String, ProviderUnavailable> {
             self.call_count.fetch_add(1, Ordering::AcqRel);
             self.thread_ids.lock().unwrap().push(std::thread::current().id());
-            if let Some(b) = &self.block_barrier {
-                b.wait();
+            if let Some((started, release)) = &self.gate {
+                let _ = started.send(());
+                let _ = release.lock().unwrap().recv();
             }
             Ok(format!("response for {payload}"))
         }
@@ -1682,11 +1705,13 @@ mod tests {
 
     #[test]
     fn test_saturation_fail_fast_recovers() {
-        let barrier = Arc::new(Barrier::new(2));
-        let transport = Arc::new(MockTransport::with_barrier(Arc::clone(&barrier)));
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let transport = Arc::new(MockTransport::with_gate(started_tx, release_rx));
         let pool: AiWorkerPool<MockTransport> = AiWorkerPool::new();
+        let wait = Duration::from_secs(5);
 
-        // Submit 2 calls that will block on the barrier
+        // Wait until the first worker has dequeued its job before submitting again.
         let rx1 = pool
             .submit(
                 Arc::clone(&transport),
@@ -1694,6 +1719,7 @@ mod tests {
                 Duration::from_millis(5000),
             )
             .unwrap();
+        started_rx.recv_timeout(wait).unwrap();
         let rx2 = pool
             .submit(
                 Arc::clone(&transport),
@@ -1701,6 +1727,7 @@ mod tests {
                 Duration::from_millis(5000),
             )
             .unwrap();
+        started_rx.recv_timeout(wait).unwrap();
 
         // 3rd call should fail fast
         let result = pool.submit(
@@ -1713,12 +1740,17 @@ mod tests {
             Err(ProviderUnavailable::TransportError(_))
         ));
 
-        // Release the barrier so both workers complete
-        barrier.wait();
-        barrier.wait();
+        // Dropping the sender releases both workers, including on test failure.
+        drop(release_tx);
 
-        let _ = rx1.recv_timeout(Duration::from_millis(1000));
-        let _ = rx2.recv_timeout(Duration::from_millis(1000));
+        assert_eq!(
+            rx1.recv_timeout(wait).unwrap().unwrap(),
+            "response for job1"
+        );
+        assert_eq!(
+            rx2.recv_timeout(wait).unwrap().unwrap(),
+            "response for job2"
+        );
 
         // Pool should be recovered: a new submission should succeed
         let rx3 = pool.submit(
@@ -1726,8 +1758,10 @@ mod tests {
             "job3-retry".to_string(),
             Duration::from_millis(1000),
         );
-        assert!(rx3.is_ok());
-        let _ = rx3.unwrap().recv_timeout(Duration::from_millis(1000));
+        assert_eq!(
+            rx3.unwrap().recv_timeout(wait).unwrap().unwrap(),
+            "response for job3-retry"
+        );
     }
 
     #[test]
