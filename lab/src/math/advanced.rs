@@ -17,6 +17,100 @@ fn validate_finite_slice(values: &[f64]) -> Result<(), MathError> {
     Ok(())
 }
 
+/// Conventional Gaussian consistency factor for median absolute deviation.
+pub const MAD_NORMAL_CONSISTENCY: f64 = 1.4826;
+
+fn sorted_median(values: &[f64]) -> f64 {
+    let mid = values.len() / 2;
+    if values.len() % 2 == 0 {
+        values[mid - 1].midpoint(values[mid])
+    } else {
+        values[mid]
+    }
+}
+
+/// Median of the absolute distances from the sample median, in input units.
+/// Requires at least two finite observations; unrepresentable distances are errors.
+pub fn median_absolute_deviation(values: &[f64]) -> Result<MetricOutcome<f64>, MathError> {
+    validate_finite_slice(values)?;
+    if values.len() < 2 {
+        return Ok(MetricOutcome::Unavailable(
+            UnavailableReason::InsufficientObservations { required: 2, actual: values.len() },
+        ));
+    }
+
+    let mut deviations = values.to_vec();
+    deviations.sort_unstable_by(f64::total_cmp);
+    let median = sorted_median(&deviations);
+    for value in &mut deviations {
+        *value = (*value - median).abs();
+        if !value.is_finite() {
+            return Err(MathError::NumericalOverflow);
+        }
+    }
+    deviations.sort_unstable_by(f64::total_cmp);
+    Ok(MetricOutcome::Available(sorted_median(&deviations)))
+}
+
+/// Median absolute deviation multiplied by a finite, strictly positive scale.
+pub fn median_absolute_deviation_scaled(
+    values: &[f64],
+    scale: f64,
+) -> Result<MetricOutcome<f64>, MathError> {
+    if !scale.is_finite() || scale <= 0.0 {
+        return Err(MathError::InvalidParameter { name: "scale" });
+    }
+    match median_absolute_deviation(values)? {
+        MetricOutcome::Available(mad) => {
+            let scaled = mad * scale;
+            if !scaled.is_finite() {
+                return Err(MathError::NumericalOverflow);
+            }
+            Ok(MetricOutcome::Available(scaled))
+        }
+        unavailable => Ok(unavailable),
+    }
+}
+
+#[cfg(test)]
+mod mad_tests {
+    use super::*;
+
+    #[test]
+    fn mad_is_order_independent_and_robust_to_one_outlier() {
+        for sample in [[1.0, 2.0, 3.0, 4.0, 5.0], [500.0, 4.0, 2.0, 1.0, 3.0]] {
+            assert_eq!(median_absolute_deviation(&sample), Ok(MetricOutcome::Available(1.0)));
+            assert_eq!(
+                median_absolute_deviation_scaled(&sample, MAD_NORMAL_CONSISTENCY),
+                Ok(MetricOutcome::Available(1.4826))
+            );
+        }
+    }
+
+    #[test]
+    fn mad_preserves_subnormal_midpoints_and_checks_overflow() {
+        let tiny = f64::from_bits(1);
+        assert_eq!(median_absolute_deviation(&[-tiny, tiny]), Ok(MetricOutcome::Available(tiny)));
+        assert_eq!(
+            median_absolute_deviation(&[-f64::MAX, f64::MAX]),
+            Ok(MetricOutcome::Available(f64::MAX))
+        );
+        assert_eq!(median_absolute_deviation(&[-f64::MAX, f64::MAX, f64::MAX]), Err(MathError::NumericalOverflow));
+        assert_eq!(median_absolute_deviation_scaled(&[-f64::MAX, f64::MAX], 2.0), Err(MathError::NumericalOverflow));
+    }
+
+    #[test]
+    fn mad_distinguishes_invalid_and_insufficient_input() {
+        assert_eq!(median_absolute_deviation(&[]), Err(MathError::EmptyInput));
+        assert_eq!(median_absolute_deviation(&[1.0, f64::NAN]), Err(MathError::NonFiniteInput { index: 1 }));
+        assert_eq!(median_absolute_deviation_scaled(&[1.0, 2.0], -1.0), Err(MathError::InvalidParameter { name: "scale" }));
+        assert_eq!(
+            median_absolute_deviation(&[1.0]),
+            Ok(MetricOutcome::Unavailable(UnavailableReason::InsufficientObservations { required: 2, actual: 1 }))
+        );
+    }
+}
+
 /// Sortino ratio against minimum acceptable return `mar`.
 /// Downside deviation uses all `n` observations (`sqrt(sum(min(0, r_i - mar)^2) / n)`).
 pub fn sortino_ratio(returns: &[f64], mar: f64) -> Result<MetricOutcome<f64>, MathError> {

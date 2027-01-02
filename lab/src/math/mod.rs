@@ -22,8 +22,9 @@ pub mod returns;
 pub mod rolling;
 
 pub use advanced::{
-    benjamini_hochberg_fdr, expected_shortfall, historical_var, net_profit_factor,
-    page_hinkley_drift, sortino_ratio,
+    benjamini_hochberg_fdr, expected_shortfall, historical_var, median_absolute_deviation,
+    median_absolute_deviation_scaled, net_profit_factor, page_hinkley_drift, sortino_ratio,
+    MAD_NORMAL_CONSISTENCY,
 };
 pub use correlation::{covariance, pearson_correlation};
 pub use dispersion::{mean, std_dev, variance};
